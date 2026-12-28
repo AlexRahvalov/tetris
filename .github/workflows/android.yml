@@ -108,14 +108,35 @@ jobs:
           path: tetris-online-v${{ steps.meta.outputs.version }}.apk
           retention-days: 30
 
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const ver = process.env.APP_VERSION;
+            let body = "";
+            if (fs.existsSync("CHANGELOG.md")) {
+              const md = fs.readFileSync("CHANGELOG.md", "utf8");
+              const escaped = ver.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              const re = new RegExp(`## \\[${escaped}\\][^\\n]*\\n([\\s\\S]*?)(?=\\n## \\[|$)`);
+              const m = md.match(re);
+              if (m) body = m[1].trim();
+            }
+            if (!body) {
+              body = "Сборка Android APK `v" + ver + "`.";
+            }
+            body += `\n\n---\nСкачайте \`tetris-online-v${ver}.apk\` ниже и установите на Android.`;
+            fs.writeFileSync("/tmp/release-notes.md", body + "\n");
+          '
+
       - name: Publish SemVer release
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.meta.outputs.version }}
           name: Tetris Online v${{ steps.meta.outputs.version }}
-          body: |
-            Автоматическая сборка Android APK по SemVer (`v${{ steps.meta.outputs.version }}`).
-            Скачайте файл `tetris-online-v${{ steps.meta.outputs.version }}.apk` ниже и установите на Android.
+          body_path: /tmp/release-notes.md
           files: tetris-online-v${{ steps.meta.outputs.version }}.apk
           prerelease: ${{ steps.meta.outputs.prerelease }}
