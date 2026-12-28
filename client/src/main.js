@@ -1,7 +1,9 @@
 import './styles.css';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
 import { AppLauncher } from '@capacitor/app-launcher';
+
+const AppUpdater = registerPlugin('AppUpdater');
 import {
   BOARD_WIDTH,
   BOARD_HEIGHT,
@@ -725,11 +727,50 @@ $('btn-tg-login').addEventListener('click', async () => {
 
 $('btn-check-update').addEventListener('click', () => runUpdateCheck(true));
 $('btn-update-close').addEventListener('click', () => $('update-banner').classList.add('hidden'));
-$('btn-update-download').addEventListener('click', () => {
-  if (state.updateInfo?.apkUrl) {
-    openExternalUrl(state.updateInfo.apkUrl);
-  } else if (state.updateInfo?.releaseUrl) {
-    openExternalUrl(state.updateInfo.releaseUrl);
+$('btn-update-download').addEventListener('click', async () => {
+  const info = state.updateInfo;
+  if (!info?.apkUrl) {
+    if (info?.releaseUrl) openExternalUrl(info.releaseUrl);
+    return;
+  }
+
+  if (!Capacitor.isNativePlatform()) {
+    openExternalUrl(info.apkUrl);
+    return;
+  }
+
+  const btn = $('btn-update-download');
+  const sub = $('update-sub');
+  btn.disabled = true;
+  btn.textContent = '0%';
+  sub.textContent = 'Скачивание APK во временную папку...';
+
+  let listener = null;
+  try {
+    listener = await AppUpdater.addListener('downloadProgress', (prog) => {
+      const pct = prog?.percent ?? 0;
+      btn.textContent = `${pct}%`;
+      sub.textContent = `Загружено ${pct}%...`;
+    });
+
+    const res = await AppUpdater.downloadAndInstall({
+      url: info.apkUrl,
+      fileName: info.apkName || `tetris-online-v${info.version}.apk`
+    });
+
+    if (res?.status === 'needs_permission') {
+      sub.textContent = 'Разрешите установку из этого источника и нажмите «Обновить» снова.';
+      btn.textContent = 'Обновить';
+    } else {
+      sub.textContent = 'Открыт установщик. После запуска временный файл удалится сам.';
+      btn.textContent = 'Готово';
+    }
+  } catch (err) {
+    sub.textContent = err?.message || 'Не удалось скачать APK';
+    btn.textContent = 'Повторить';
+  } finally {
+    btn.disabled = false;
+    if (listener?.remove) listener.remove();
   }
 });
 
@@ -1038,6 +1079,10 @@ async function bootstrap() {
   const verEl = $('app-version');
   if (verEl && typeof __APP_VERSION__ !== 'undefined') {
     verEl.textContent = `v${__APP_VERSION__}`;
+  }
+
+  if (Capacitor.isNativePlatform()) {
+    AppUpdater.cleanupTempApks().catch(() => {});
   }
 
   runUpdateCheck(false);
