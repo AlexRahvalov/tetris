@@ -68,56 +68,100 @@ public class AppUpdaterPlugin extends Plugin {
     public void openTelegramLink(PluginCall call) {
         String tgUrl = call.getString("tgUrl");
         String httpsUrl = call.getString("httpsUrl");
-        Context context = getContext();
+        Context ctx = getActivity() != null ? getActivity() : getContext();
+        int nonBrowserFlag = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ? Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER
+                : 0;
+        StringBuilder errs = new StringBuilder();
 
-        // 1. Try native tg:// intent directly (bypasses Android 11+ resolveActivity issues)
+        String[] tgPackages = new String[] {
+            "org.telegram.messenger",
+            "org.telegram.messenger.web",
+            "org.thunderdog.challegram",
+            "org.telegram.plus",
+            "com.radolyn.ayugram",
+            "nekox.messenger",
+            "xyz.nextalone.nagram",
+            "app.nicegram",
+            "org.vidogram.messenger"
+        };
+
+        // 1. Try explicit Telegram packages with tg:// first (guaranteed never to open a browser)
         if (tgUrl != null && !tgUrl.trim().isEmpty()) {
-            try {
-                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(tgUrl));
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                context.startActivity(intent);
-                JSObject ret = new JSObject();
-                ret.put("ok", true);
-                ret.put("method", "tg_app");
-                call.resolve(ret);
-                return;
-            } catch (Exception ignored) {
-                // Try explicit Telegram package names
-            }
-
-            String[] tgPackages = new String[] {
-                "org.telegram.messenger",
-                "org.telegram.messenger.web",
-                "org.thunderdog.challegram",
-                "nekox.messenger",
-                "xyz.nextalone.nagram"
-            };
             for (String pkg : tgPackages) {
                 try {
                     Intent pkgIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(tgUrl));
                     pkgIntent.setPackage(pkg);
                     pkgIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    context.startActivity(pkgIntent);
+                    ctx.startActivity(pkgIntent);
                     JSObject ret = new JSObject();
                     ret.put("ok", true);
                     ret.put("method", "tg_pkg:" + pkg);
                     call.resolve(ret);
                     return;
-                } catch (Exception ignored) {
-                    // try next package
+                } catch (Exception e) {
+                    // package not installed or cannot handle
                 }
+            }
+
+            // 2. Try generic tg:// with FLAG_ACTIVITY_REQUIRE_NON_BROWSER (covers any other Telegram fork)
+            try {
+                Intent tgIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(tgUrl));
+                tgIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | nonBrowserFlag);
+                ctx.startActivity(tgIntent);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("method", "tg_non_browser");
+                call.resolve(ret);
+                return;
+            } catch (Exception e) {
+                errs.append("tg_non_browser=").append(e.getClass().getSimpleName()).append("; ");
             }
         }
 
-        // 2. Fallback to external browser with https://t.me/...
+        // 3. Try https://t.me/... with explicit Telegram packages
         if (httpsUrl != null && !httpsUrl.trim().isEmpty()) {
+            for (String pkg : tgPackages) {
+                try {
+                    Intent pkgHttps = new Intent(Intent.ACTION_VIEW, Uri.parse(httpsUrl));
+                    pkgHttps.setPackage(pkg);
+                    pkgHttps.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(pkgHttps);
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("method", "https_pkg:" + pkg);
+                    call.resolve(ret);
+                    return;
+                } catch (Exception ignored) {
+                    // try next
+                }
+            }
+
+            // 4. Try https://t.me/... with FLAG_ACTIVITY_REQUIRE_NON_BROWSER (Android App Link to native app only)
+            if (nonBrowserFlag != 0) {
+                try {
+                    Intent appLinkIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(httpsUrl));
+                    appLinkIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | nonBrowserFlag);
+                    ctx.startActivity(appLinkIntent);
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("method", "https_app_link");
+                    call.resolve(ret);
+                    return;
+                } catch (Exception e) {
+                    errs.append("https_app_link=").append(e.getClass().getSimpleName()).append("; ");
+                }
+            }
+
+            // 5. Last resort: external browser
             try {
                 Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(httpsUrl));
                 webIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                context.startActivity(webIntent);
+                ctx.startActivity(webIntent);
                 JSObject ret = new JSObject();
                 ret.put("ok", true);
                 ret.put("method", "external_browser");
+                ret.put("debug", errs.toString());
                 call.resolve(ret);
                 return;
             } catch (Exception e) {

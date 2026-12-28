@@ -164,29 +164,31 @@ function deriveTgDeepLink(url) {
 async function openTelegramAuthUrl(httpsUrl, tgUrl) {
   const resolvedTg = tgUrl || deriveTgDeepLink(httpsUrl);
   if (Capacitor.isNativePlatform()) {
-    // Use our own native Java plugin that invokes startActivity(Intent.ACTION_VIEW) directly
+    // Use our own native Java plugin with explicit Telegram packages + FLAG_ACTIVITY_REQUIRE_NON_BROWSER
     try {
       const res = await AppUpdater.openTelegramLink({
         tgUrl: resolvedTg || '',
         httpsUrl: httpsUrl || ''
       });
-      if (res?.ok) return res.method || 'tg_app';
-    } catch {
-      // fallback to AppLauncher
-    }
-    if (resolvedTg) {
-      try {
-        await AppLauncher.openUrl({ url: resolvedTg });
-        return 'applauncher_tg';
-      } catch {
-        // continue
+      if (res?.ok) {
+        return res.debug ? `${res.method} (${res.debug.trim()})` : res.method || 'tg_app';
       }
-    }
-    try {
-      await Browser.open({ url: httpsUrl });
-      return 'browser';
-    } catch {
-      // ignore
+    } catch (err) {
+      // fallback to AppLauncher
+      if (resolvedTg) {
+        try {
+          await AppLauncher.openUrl({ url: resolvedTg });
+          return 'applauncher_tg';
+        } catch {
+          // continue
+        }
+      }
+      try {
+        await Browser.open({ url: httpsUrl });
+        return `browser (${err?.message || 'fallback'})`;
+      } catch {
+        // ignore
+      }
     }
   }
   if (resolvedTg) {
@@ -1069,8 +1071,14 @@ $('btn-poster-home').addEventListener('click', () => {
   showScreen('lobby');
 });
 
-// --- Whole-screen Light Minimalism Gestures + Hold-to-Soft-Drop ---
+// --- Whole-screen Gestures with Strict Deadzone & Angle-Based Axis Locking ---
 const gameScreen = $('screen-game');
+const GESTURE_DEADZONE = 14; // px before locking an axis
+const HORIZ_LOCK_DEG = 35;   // <= 35 deg from X axis -> hard-lock horizontal
+const VERT_LOCK_DEG = 60;    // >= 60 deg from X axis -> hard-lock vertical
+const STEP_X = 30;           // px per column shift
+const STEP_Y = 34;           // px per soft-drop step when dragging slowly down
+
 let dragState = null;
 let holdDropTimer = null;
 
@@ -1092,14 +1100,16 @@ gameScreen.addEventListener('pointerdown', (e) => {
     startX: e.clientX,
     startY: e.clientY,
     stepX: e.clientX,
-    axis: null,
+    stepY: e.clientY,
+    axis: null, // 'x' | 'y' — locked until pointerup
     moved: false,
+    softDroppedByDrag: false,
     startTime: performance.now()
   };
 
   clearTimeout(holdDropTimer);
   holdDropTimer = setTimeout(() => {
-    if (dragState && !dragState.moved) {
+    if (dragState && !dragState.moved && !dragState.axis) {
       state.softDropActive = true;
       vibrate(8);
     }
@@ -1110,35 +1120,75 @@ gameScreen.addEventListener('pointermove', (e) => {
   if (!dragState || dragState.id !== e.pointerId || !state.running || state.paused || engine.gameOver) return;
   const dx = e.clientX - dragState.startX;
   const dy = e.clientY - dragState.startY;
+  const dist = Math.hypot(dx, dy);
 
-  if (!dragState.axis && Math.max(Math.abs(dx), Math.abs(dy)) > 14) {
-    dragState.axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+  // Stay inside deadzone until initial vector is clear
+  if (!dragState.axis) {
+    if (dist < GESTURE_DEADZONE) return;
+
     dragState.moved = true;
     clearTimeout(holdDropTimer);
     holdDropTimer = null;
+
+    const angleDeg = (Math.atan2(Math.abs(dy), Math.abs(dx)) * 180) / Math.PI;
+    if (angleDeg <= HORIZ_LOCK_DEG) {
+      dragState.axis = 'x';
+      dragState.stepX = dragState.startX;
+    } else if (angleDeg >= VERT_LOCK_DEG) {
+      dragState.axis = 'y';
+      dragState.stepY = dragState.startY;
+    } else if (dist >= 28) {
+      // Diagonal arc (35..60 deg): safely prefer horizontal so thumb arcs never cause accidental Hard Drops
+      dragState.axis = 'x';
+      dragState.stepX = dragState.startX;
+    } else {
+      return;
+    }
   }
 
+  // Hard axis lock: while 'x', vertical actions are completely ignored until finger lifts
   if (dragState.axis === 'x') {
-    const stepX = 30;
-    while (Math.abs(e.clientX - dragState.stepX) >= stepX) {
+    while (Math.abs(e.clientX - dragState.stepX) >= STEP_X) {
       const dir = Math.sign(e.clientX - dragState.stepX);
-      dragState.stepX += dir * stepX;
+      dragState.stepX += dir * STEP_X;
       performAction(dir > 0 ? 'right' : 'left');
+    }
+  } else if (dragState.axis === 'y') {
+    // Slow deliberate downward drag steps the piece smoothly; fast downward flick triggers Hard Drop on pointerup
+    const elapsed = performance.now() - dragState.startTime;
+    if (elapsed > 220 && e.clientY - dragState.stepY >= STEP_Y) {
+      while (e.clientY - dragState.stepY >= STEP_Y) {
+        dragState.stepY += STEP_Y;
+        dragState.softDroppedByDrag = true;
+        performAction('down');
+      }
     }
   }
 });
 
 gameScreen.addEventListener('pointerup', (e) => {
   if (!dragState || dragState.id !== e.pointerId) return;
+  const dx = e.clientX - dragState.startX;
   const dy = e.clientY - dragState.startY;
+  const dt = performance.now() - dragState.startTime;
   const axis = dragState.axis;
-  const wasSoftDrop = state.softDropActive;
+  const moved = dragState.moved;
+  const wasSoftDrop = state.softDropActive || dragState.softDroppedByDrag;
   clearTouch();
 
   if (wasSoftDrop) return;
-  if (!axis) performAction('rotate');
-  else if (axis === 'y' && dy > 44) performAction('drop');
-  else if (axis === 'y' && dy < -44) performAction('hold');
+
+  if (!axis && !moved && Math.hypot(dx, dy) < GESTURE_DEADZONE && dt < 260) {
+    performAction('rotate');
+  } else if (axis === 'y') {
+    // Require clearly vertical flick for Hard Drop / Hold
+    const isClearlyVertical = Math.abs(dy) > Math.abs(dx) * 1.6;
+    if (isClearlyVertical && dy > 56 && dt < 320) {
+      performAction('drop');
+    } else if (isClearlyVertical && dy < -52 && dt < 350) {
+      performAction('hold');
+    }
+  }
 });
 
 gameScreen.addEventListener('pointercancel', clearTouch);
