@@ -4,14 +4,14 @@ export const BOARD_HEIGHT = 20;
 export const PIECE_TYPES = ['I', 'O', 'T', 'S', 'Z', 'J', 'L'];
 
 export const PIECE_COLORS = {
-  I: '#22d3ee',
-  O: '#facc15',
-  T: '#c084fc',
-  S: '#4ade80',
-  Z: '#f87171',
-  J: '#60a5fa',
-  L: '#fb923c',
-  G: '#64748b' // Garbage cell
+  I: '#0a9fc4',
+  O: '#f5b800',
+  T: '#7b36c9',
+  S: '#178a45',
+  Z: '#d9291c',
+  J: '#1d3fd6',
+  L: '#f27a12',
+  G: '#6f6a5e' // Garbage cell
 };
 
 // Piece matrices in spawn orientation (rotation 0)

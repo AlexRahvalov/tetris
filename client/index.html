@@ -6,254 +6,327 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#0b1020" />
+    <meta name="theme-color" content="#f2eee4" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <link rel="manifest" href="./manifest.json" />
-    <title>Tetris Online — Классика и Баттл</title>
+    <title>Тетрис — Классика и Баттл</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Sofia+Sans+Extra+Condensed:wght@700;800;900&family=Sofia+Sans+Semi+Condensed:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
     <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
   </head>
-  <body>
-    <div id="app">
+  <body lang="ru">
+    <div id="app" lang="ru">
       <!-- UPDATE BANNER -->
       <div id="update-banner" class="update-banner hidden">
-        <div>
+        <div class="update-copy">
           <strong id="update-title">Доступно обновление</strong>
-          <small id="update-sub">Новая версия на GitHub</small>
+          <span id="update-sub">Новая версия на GitHub</span>
         </div>
         <div class="update-actions">
-          <button id="btn-update-download" class="btn btn-primary btn-sm">Обновить</button>
-          <button id="btn-update-close" class="icon-btn icon-btn-sm" aria-label="Скрыть">✕</button>
+          <button id="btn-update-download" class="pill-btn">Обновить</button>
+          <button id="btn-update-close" class="text-icon-btn" aria-label="Скрыть">✕</button>
         </div>
       </div>
 
-      <!-- AUTH SCREEN -->
+      <!-- AUTH SCREEN (Light Minimalism) -->
       <section id="screen-auth" class="screen active">
-        <div class="auth-card">
-          <div class="brand">
-            <div class="brand-blocks" aria-hidden="true">
-              <span style="--c:#22d3ee"></span>
-              <span style="--c:#c084fc"></span>
-              <span style="--c:#facc15"></span>
-              <span style="--c:#4ade80"></span>
-            </div>
-            <h1>TETRIS ONLINE</h1>
-            <p class="subtitle">Классика и Баттл 1 на 1 в реальном времени</p>
+        <div class="auth-top">
+          <div class="version-bar">
+            <span id="app-version" class="muted-label">v0.1.0-dev.6</span>
+            <button id="btn-check-update" class="text-btn">Проверить обновления</button>
           </div>
 
-          <div class="auth-actions">
-            <button id="btn-tg-login" class="btn btn-telegram">
-              <span>Войти через Telegram</span>
-            </button>
+          <div class="auth-hero">
+            <div class="swiss-mark" aria-hidden="true">
+              <span style="background: #0a9fc4"></span>
+              <span style="background: #f5b800"></span>
+              <span style="background: #d9291c"></span>
+              <span style="background: #1d3fd6"></span>
+            </div>
+            <h1 class="poster-title">ТЕТРИС</h1>
+            <p class="lead-sub">Классика и баттл 1×1 в реальном времени</p>
+          </div>
+        </div>
 
-            <div id="tg-auth-status" class="status-box hidden"></div>
+        <div class="auth-bottom">
+          <div id="tg-auth-status" class="notice-strip hidden"></div>
 
-            <div class="divider"><span>или быстрый старт</span></div>
-
+          <div class="flat-field">
+            <label for="input-guest-name" class="field-label">Никнейм для гостя</label>
             <input
               id="input-guest-name"
               type="text"
               maxlength="20"
-              placeholder="Ваш никнейм (например, Alex)"
+              placeholder="Например, Alex"
               autocomplete="nickname"
             />
-            <button id="btn-guest-login" class="btn btn-primary">
-              Играть как гость
-            </button>
           </div>
 
-          <details class="server-settings">
+          <details class="server-fold">
             <summary>Адрес сервера</summary>
             <input
               id="input-server-url"
               type="url"
-              placeholder="Авто (текущий адрес)"
+              placeholder="https://tetris.example.com"
               autocomplete="off"
             />
-            <p class="hint">
-              Для Android APK укажите адрес вашего сервера, например
-              <code>https://tetris.example.com</code>.
+            <p class="field-hint">
+              Оставьте пустым для автоподключения в браузере или укажите адрес сервера в Android APK.
             </p>
           </details>
 
-          <button id="btn-auth-offline" class="btn btn-ghost">
-            Потренироваться офлайн (без сервера)
-          </button>
-
-          <div class="version-row">
-            <span id="app-version" class="version-label"></span>
-            <button id="btn-check-update" class="link-btn">Проверить обновления</button>
+          <div class="action-stack">
+            <button id="btn-guest-login" class="action-row action-md">
+              <span>Играть как гость</span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </button>
+            <button id="btn-auth-offline" class="action-row action-sm">
+              <span>Тренировка офлайн</span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </button>
           </div>
         </div>
+
+        <button id="btn-tg-login" class="slab-btn slab-blue">
+          <span>Войти через Telegram</span>
+          <span class="slab-arrow" aria-hidden="true">→</span>
+        </button>
       </section>
 
-      <!-- LOBBY SCREEN -->
+      <!-- LOBBY SCREEN (Faithful B · Light Minimalism) -->
       <section id="screen-lobby" class="screen">
-        <header class="topbar">
-          <div class="profile-chip">
-            <div id="profile-avatar" class="avatar">?</div>
-            <div>
-              <div id="profile-name" class="profile-name">Игрок</div>
-              <div id="profile-meta" class="profile-meta">Рейтинг: 1000</div>
-            </div>
-          </div>
-          <div class="topbar-actions">
-            <button id="btn-open-leaders" class="icon-btn" title="Рейтинг">🏆</button>
-            <button id="btn-logout" class="icon-btn" title="Выйти">↩</button>
-          </div>
-        </header>
-
-        <main class="lobby-content">
-          <div class="mode-switch" role="tablist" aria-label="Режим игры">
-            <button class="mode-tab active" data-mode="classic">
-              <strong>Классика</strong>
-              <small>На очки, без помех</small>
+        <div class="lobby-top">
+          <header class="lobby-bar">
+            <button id="btn-open-profile" class="profile-trigger">
+              <span id="profile-name" class="profile-name">Игрок</span>
+              <span id="profile-meta" class="profile-status">Офлайн режим</span>
             </button>
-            <button class="mode-tab" data-mode="battle">
-              <strong>Баттл 1×1</strong>
-              <small>Мусорные линии сопернику</small>
-            </button>
-          </div>
+            <button id="btn-logout" class="text-btn bold">Выйти</button>
+          </header>
 
-          <div class="lobby-card">
-            <button id="btn-quick-match" class="btn btn-primary btn-lg">
-              ⚔️ Найти соперника
-            </button>
-
-            <div class="room-row">
-              <button id="btn-create-room" class="btn btn-secondary">
-                Создать комнату
+          <div class="record-block">
+            <div id="stat-best" class="big-number record-number">0</div>
+            <div class="record-meta">
+              <span class="bold-label">Рекорд</span>
+              <button id="btn-open-leaders" class="text-btn bold">
+                Таблица лидеров <span aria-hidden="true">→</span>
               </button>
-              <div class="join-group">
-                <input
-                  id="input-room-code"
-                  type="text"
-                  maxlength="4"
-                  placeholder="КОД"
-                  autocomplete="off"
-                />
-                <button id="btn-join-room" class="btn btn-secondary">Войти</button>
+            </div>
+            <p id="stat-wl" class="wl-line">0 побед &nbsp;&nbsp; 0 поражений</p>
+          </div>
+        </div>
+
+        <div class="lobby-bottom">
+          <div id="lobby-status" class="notice-strip hidden"></div>
+
+          <div class="mode-radios" role="radiogroup" aria-label="Режим">
+            <button class="mode-option active" role="radio" aria-checked="true" data-mode="classic">
+              <span>Классика</span>
+              <span class="mode-mark mode-mark-classic" aria-hidden="true"></span>
+            </button>
+            <button class="mode-option" role="radio" aria-checked="false" data-mode="battle">
+              <span>Баттл</span>
+              <span class="mode-mark mode-mark-battle" aria-hidden="true"></span>
+            </button>
+            <p id="mode-description" class="mode-desc">
+              Оба играют параллельно на очки, без помех
+            </p>
+          </div>
+
+          <div class="lobby-actions">
+            <button id="btn-play-solo" class="action-row action-md">
+              <span>Одиночная игра</span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </button>
+            <div class="split-row">
+              <button id="btn-create-room" class="split-btn">Создать комнату</button>
+              <button id="btn-open-join" class="split-btn split-right">Войти по коду</button>
+            </div>
+          </div>
+        </div>
+
+        <button id="btn-quick-match" class="slab-btn slab-blue">
+          <span>Найти соперника</span>
+          <span class="slab-arrow" aria-hidden="true">→</span>
+        </button>
+      </section>
+
+      <!-- GAME SCREEN (Faithful B · Light Minimalism) -->
+      <section id="screen-game" class="screen">
+        <div class="game-shell">
+          <header class="game-top">
+            <div class="score-wrap">
+              <div id="hud-score" class="big-number game-score">0</div>
+              <div id="game-room-label" class="room-pill hidden"></div>
+            </div>
+            <div id="opponent-top" class="opp-top hidden">
+              <span id="opponent-label" class="opp-label">Соперник</span>
+              <div id="opponent-score" class="big-number opp-num">0</div>
+            </div>
+          </header>
+
+          <div class="game-stage">
+            <div class="board-wrap">
+              <div id="garbage-bar" class="garbage-bar hidden">
+                <div id="garbage-fill" class="garbage-fill"></div>
               </div>
+              <canvas id="canvas-board" width="300" height="600"></canvas>
+              <div id="toast" class="toast hidden"></div>
             </div>
 
-            <button id="btn-play-solo" class="btn btn-ghost">
-              🎮 Одиночная игра
+            <aside class="game-rail">
+              <div class="rail-section">
+                <span class="rail-label">Далее</span>
+                <canvas id="canvas-next" width="56" height="150"></canvas>
+              </div>
+
+              <div id="opponent-mini-wrap" class="rail-section hidden">
+                <span id="opponent-name" class="rail-label opp-mini-name">Соперник</span>
+                <canvas id="canvas-opponent" width="50" height="100"></canvas>
+              </div>
+
+              <div class="rail-metrics">
+                <div class="rail-metric">
+                  <div id="hud-level" class="big-number rail-num">1</div>
+                  <span class="rail-label">Уровень</span>
+                </div>
+                <div class="rail-metric">
+                  <div id="hud-lines" class="big-number rail-num">0</div>
+                  <span class="rail-label">Линии</span>
+                </div>
+              </div>
+
+              <button id="btn-hold-rail" class="rail-hold" aria-label="Запас: отложить или вернуть фигуру">
+                <canvas id="canvas-hold" width="56" height="44"></canvas>
+                <span class="rail-label">Запас</span>
+              </button>
+            </aside>
+          </div>
+
+          <footer class="game-footer">
+            <ul class="gesture-hints" aria-label="Жесты">
+              <li class="g-hint" data-gesture="shift">
+                <span class="g-icon" aria-hidden="true">↔</span>
+                <span>Вести</span>
+              </li>
+              <li class="g-hint" data-gesture="rotate">
+                <span class="g-icon" aria-hidden="true">↻</span>
+                <span>Поворот</span>
+              </li>
+              <li class="g-hint" data-gesture="drop">
+                <span class="g-icon" aria-hidden="true">↓</span>
+                <span>Сброс</span>
+              </li>
+              <li class="g-hint" data-gesture="hold">
+                <span class="g-icon" aria-hidden="true">↑</span>
+                <span>Запас</span>
+              </li>
+            </ul>
+            <div class="footer-btns">
+              <button id="btn-mute" class="footer-icon-btn" aria-label="Звук" title="Звук">🔊</button>
+              <button id="btn-pause" class="footer-icon-btn footer-pause" aria-label="Пауза" title="Пауза">
+                <svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor" aria-hidden="true">
+                  <rect x="5" y="4" width="5" height="16" />
+                  <rect x="14" y="4" width="5" height="16" />
+                </svg>
+              </button>
+            </div>
+          </footer>
+        </div>
+      </section>
+
+      <!-- POSTER OVERLAY: PAUSE / RESULT -->
+      <section id="poster-game" class="poster poster-yellow hidden" role="dialog" aria-modal="true">
+        <div class="poster-inner">
+          <h2 id="poster-title" class="poster-head">Пауза</h2>
+          <p id="poster-sub" class="poster-sub"></p>
+
+          <div class="poster-score-area">
+            <div id="poster-score" class="big-number poster-big-score">0</div>
+            <div id="poster-opp-line" class="poster-opp-line hidden">
+              Соперник: <strong id="poster-opp-score">0</strong>
+            </div>
+          </div>
+
+          <div class="poster-actions">
+            <button id="btn-poster-primary" class="action-row action-xl">
+              <span id="btn-poster-primary-text">Продолжить</span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </button>
+            <button id="btn-poster-restart" class="action-row action-sm hidden">
+              <span>Начать заново</span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </button>
+            <button id="btn-poster-home" class="action-row action-sm">
+              <span id="btn-poster-home-text">На главный экран</span>
+              <span class="arrow" aria-hidden="true">→</span>
             </button>
           </div>
-
-          <div id="lobby-status" class="status-box hidden"></div>
-
-          <div class="stats-grid">
-            <div class="stat-pill">
-              <span class="stat-label">Рекорд</span>
-              <strong id="stat-best">0</strong>
-            </div>
-            <div class="stat-pill">
-              <span class="stat-label">Побед</span>
-              <strong id="stat-wins">0</strong>
-            </div>
-            <div class="stat-pill">
-              <span class="stat-label">Поражений</span>
-              <strong id="stat-losses">0</strong>
-            </div>
-          </div>
-        </main>
+        </div>
       </section>
 
-      <!-- GAME SCREEN -->
-      <section id="screen-game" class="screen">
-        <header class="game-header">
-          <button id="btn-leave-game" class="icon-btn" title="В меню">←</button>
-          <div class="game-badge">
-            <span id="game-mode-label">КЛАССИКА</span>
-            <span id="game-room-label" class="room-tag hidden"></span>
-          </div>
-          <div class="topbar-actions">
-            <button id="btn-mute" class="icon-btn" title="Звук">🔊</button>
-            <button id="btn-pause" class="icon-btn" title="Пауза">⏸</button>
-          </div>
-        </header>
+      <!-- POSTER OVERLAY: JOIN BY CODE -->
+      <section id="poster-code" class="poster poster-ground hidden" role="dialog" aria-modal="true">
+        <div class="poster-inner">
+          <h2 class="poster-head">Код комнаты</h2>
+          <p class="poster-sub">Введите 4-значный код от друга</p>
 
-        <div class="game-layout">
-          <aside class="side-col side-left">
-            <div class="mini-panel">
-              <span class="panel-title">HOLD</span>
-              <canvas id="canvas-hold" width="76" height="60"></canvas>
-            </div>
-
-            <div class="mini-panel stats-panel">
-              <div><span class="panel-title">ОЧКИ</span><strong id="hud-score">0</strong></div>
-              <div><span class="panel-title">ЛИНИИ</span><strong id="hud-lines">0</strong></div>
-              <div><span class="panel-title">УРОВЕНЬ</span><strong id="hud-level">1</strong></div>
-            </div>
-          </aside>
-
-          <div class="board-wrap">
-            <div id="garbage-bar" class="garbage-bar hidden">
-              <div id="garbage-fill" class="garbage-fill"></div>
-            </div>
-            <canvas id="canvas-board" width="300" height="600"></canvas>
-            <div id="toast" class="toast hidden"></div>
+          <div class="code-input-wrap">
+            <input
+              id="input-room-code"
+              type="text"
+              maxlength="4"
+              placeholder="ABCD"
+              autocomplete="off"
+              class="poster-code-input"
+            />
+            <div id="code-error" class="notice-strip error hidden"></div>
           </div>
 
-          <aside class="side-col side-right">
-            <div class="mini-panel">
-              <span class="panel-title">ДАЛЕЕ</span>
-              <canvas id="canvas-next" width="76" height="190"></canvas>
-            </div>
-
-            <div id="opponent-panel" class="mini-panel hidden">
-              <span id="opponent-name" class="panel-title opp-name">Соперник</span>
-              <canvas id="canvas-opponent" width="70" height="140"></canvas>
-              <strong id="opponent-score" class="opp-score">0</strong>
-            </div>
-          </aside>
-        </div>
-
-        <div class="touch-controls">
-          <div class="ctrl-row">
-            <button class="ctrl-btn" data-action="left" aria-label="Влево">◀</button>
-            <button class="ctrl-btn" data-action="down" aria-label="Вниз">▼</button>
-            <button class="ctrl-btn" data-action="right" aria-label="Вправо">▶</button>
-            <button class="ctrl-btn ctrl-accent" data-action="rotate" aria-label="Поворот">⟳</button>
-          </div>
-          <div class="ctrl-row ctrl-row-bottom">
-            <button class="ctrl-btn ctrl-secondary" data-action="hold">HOLD</button>
-            <button class="ctrl-btn ctrl-drop" data-action="drop">⬇ СБРОС</button>
+          <div class="poster-actions">
+            <button id="btn-join-room" class="action-row action-xl">
+              <span>Войти</span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </button>
+            <button id="btn-close-code" class="action-row action-sm">
+              <span>Назад</span>
+            </button>
           </div>
         </div>
       </section>
 
-      <!-- MODAL: GAME OVER / RESULT -->
-      <div id="modal-result" class="modal hidden">
-        <div class="modal-card">
-          <h2 id="result-title">Игра окончена</h2>
-          <p id="result-subtitle" class="subtitle"></p>
-          <div class="result-scores">
-            <div>
-              <span class="panel-title">ВАШ СЧЁТ</span>
-              <strong id="result-your-score">0</strong>
-            </div>
-            <div id="result-opp-wrap" class="hidden">
-              <span class="panel-title">СОПЕРНИК</span>
-              <strong id="result-opp-score">0</strong>
-            </div>
-          </div>
-          <div class="modal-actions">
-            <button id="btn-result-again" class="btn btn-primary">Сыграть ещё</button>
-            <button id="btn-result-menu" class="btn btn-secondary">В меню</button>
+      <!-- POSTER OVERLAY: SEARCH / ROOM WAIT -->
+      <section id="poster-wait" class="poster poster-blue hidden" role="dialog" aria-modal="true">
+        <div class="poster-inner">
+          <h2 id="wait-title" class="poster-head">Поиск</h2>
+          <p id="wait-sub" class="poster-sub">Ищем соперника...</p>
+          <div id="wait-code" class="big-number poster-big-score hidden">ABCD</div>
+
+          <div class="poster-actions">
+            <button id="btn-cancel-wait" class="action-row action-lg">
+              <span>Отменить</span>
+            </button>
           </div>
         </div>
-      </div>
+      </section>
 
-      <!-- MODAL: LEADERBOARD -->
-      <div id="modal-leaders" class="modal hidden">
-        <div class="modal-card">
-          <h2>Таблица лидеров</h2>
+      <!-- POSTER OVERLAY: LEADERBOARD -->
+      <section id="poster-leaders" class="poster poster-ground hidden" role="dialog" aria-modal="true">
+        <div class="poster-inner">
+          <h2 class="poster-head">Лидеры</h2>
           <div id="leaders-list" class="leaders-list">Загрузка...</div>
-          <button id="btn-close-leaders" class="btn btn-secondary">Закрыть</button>
+          <div class="poster-actions">
+            <button id="btn-close-leaders" class="action-row action-md">
+              <span>Назад</span>
+            </button>
+          </div>
         </div>
-      </div>
+      </section>
     </div>
 
     <script type="module" src="./src/main.js"></script>

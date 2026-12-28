@@ -65,6 +65,71 @@ public class AppUpdaterPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void openTelegramLink(PluginCall call) {
+        String tgUrl = call.getString("tgUrl");
+        String httpsUrl = call.getString("httpsUrl");
+        Context context = getContext();
+
+        // 1. Try native tg:// intent directly (bypasses Android 11+ resolveActivity issues)
+        if (tgUrl != null && !tgUrl.trim().isEmpty()) {
+            try {
+                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(tgUrl));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(intent);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("method", "tg_app");
+                call.resolve(ret);
+                return;
+            } catch (Exception ignored) {
+                // Try explicit Telegram package names
+            }
+
+            String[] tgPackages = new String[] {
+                "org.telegram.messenger",
+                "org.telegram.messenger.web",
+                "org.thunderdog.challegram",
+                "nekox.messenger",
+                "xyz.nextalone.nagram"
+            };
+            for (String pkg : tgPackages) {
+                try {
+                    Intent pkgIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(tgUrl));
+                    pkgIntent.setPackage(pkg);
+                    pkgIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    context.startActivity(pkgIntent);
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("method", "tg_pkg:" + pkg);
+                    call.resolve(ret);
+                    return;
+                } catch (Exception ignored) {
+                    // try next package
+                }
+            }
+        }
+
+        // 2. Fallback to external browser with https://t.me/...
+        if (httpsUrl != null && !httpsUrl.trim().isEmpty()) {
+            try {
+                Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(httpsUrl));
+                webIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(webIntent);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("method", "external_browser");
+                call.resolve(ret);
+                return;
+            } catch (Exception e) {
+                call.reject("Не удалось открыть Telegram: " + e.getMessage());
+                return;
+            }
+        }
+
+        call.reject("Пустая ссылка Telegram");
+    }
+
+    @PluginMethod
     public void openInstallPermissionSettings(PluginCall call) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
