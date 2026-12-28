@@ -581,14 +581,14 @@ button:disabled {
 }
 
 .leader-item.is-top {
-  font-weight: 700;
-}
-
-.leader-item.is-new {
   background: var(--piece-o);
   color: var(--ink);
   font-weight: 700;
   border-bottom-color: var(--ink);
+}
+
+.leader-item.is-new {
+  font-weight: 700;
 }
 
 .leader-rank {
@@ -626,7 +626,7 @@ button:disabled {
   color: var(--muted);
 }
 
-.leader-item.is-new .leader-date {
+.leader-item.is-top .leader-date {
   color: var(--ink);
 }
 
