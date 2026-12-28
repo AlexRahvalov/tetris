@@ -114,16 +114,18 @@ jobs:
             const fs = require("fs");
             const file = "client/android/app/build.gradle";
             let g = fs.readFileSync(file, "utf8");
-            const signingBlock = `
-    signingConfigs {
-        tetris {
-            storeFile file("tetris-signing.jks")
-            storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
-            keyAlias System.getenv("ANDROID_KEY_ALIAS")
-            keyPassword System.getenv("ANDROID_KEY_PASSWORD")
-        }
-    }
-`;
+            const signingBlock = [
+              "",
+              "    signingConfigs {",
+              "        tetris {",
+              "            storeFile file(\"tetris-signing.jks\")",
+              "            storePassword System.getenv(\"ANDROID_KEYSTORE_PASSWORD\")",
+              "            keyAlias System.getenv(\"ANDROID_KEY_ALIAS\")",
+              "            keyPassword System.getenv(\"ANDROID_KEY_PASSWORD\")",
+              "        }",
+              "    }",
+              ""
+            ].join("\n");
             g = g.replace(/android\s*\{/, (m) => m + "\n" + signingBlock);
             g = g.replace(/buildTypes\s*\{/, (m) => m + `\n        debug { signingConfig signingConfigs.tetris }`);
             fs.writeFileSync(file, g);
