@@ -109,20 +109,20 @@ async function openExternalUrl(url, preferNativeScheme = null) {
     if (tgUrl) {
       try {
         await AppLauncher.openUrl({ url: tgUrl });
-        return;
+        return 'tg://';
       } catch {
         // Telegram scheme not available, fall through to https
       }
     }
     try {
       await AppLauncher.openUrl({ url });
-      return;
+      return 'intent-https';
     } catch {
       // fall through to Browser plugin
     }
     try {
       await Browser.open({ url });
-      return;
+      return 'browser';
     } catch {
       // ignore
     }
@@ -130,9 +130,10 @@ async function openExternalUrl(url, preferNativeScheme = null) {
   if (tgUrl) {
     window.location.href = tgUrl;
     setTimeout(() => window.open(url, '_blank', 'noopener,noreferrer'), 600);
-    return;
+    return 'web-tg';
   }
   window.open(url, '_blank', 'noopener,noreferrer');
+  return 'web';
 }
 
 async function runUpdateCheck(manual = false) {
@@ -453,7 +454,7 @@ function gameLoop(now) {
   if (!state.paused && !engine.gameOver) {
     state.dropAcc += dt;
     const baseInterval = engine.getDropInterval();
-    const interval = state.softDropActive ? Math.min(45, baseInterval / 8) : baseInterval;
+    const interval = state.softDropActive ? Math.min(75, baseInterval / 5) : baseInterval;
     if (state.dropAcc >= interval) {
       state.dropAcc -= interval;
       const res = engine.stepDown();
@@ -695,13 +696,14 @@ $('btn-tg-login').addEventListener('click', async () => {
     const resolvedTgLink = tgLink || deriveTgDeepLink(deepLink);
     const statusBox = $('tg-auth-status');
     statusBox.classList.remove('hidden', 'error');
-    statusBox.innerHTML = `Открываем Telegram... Нажмите <b>Start</b> в боте.<br><a id="tg-manual-link" href="${resolvedTgLink || deepLink}">Открыть Telegram вручную</a>`;
+    const result = await openExternalUrl(deepLink, resolvedTgLink);
+    statusBox.innerHTML =
+      `Открыт Telegram (${result}). Нажмите <b>Start</b> в боте.<br>` +
+      `<a id="tg-manual-link" href="${resolvedTgLink || deepLink}">Открыть Telegram вручную</a>`;
     $('tg-manual-link')?.addEventListener('click', (e) => {
       e.preventDefault();
       openExternalUrl(deepLink, resolvedTgLink);
     });
-
-    await openExternalUrl(deepLink, resolvedTgLink);
 
     clearInterval(state.tgPollTimer);
     state.tgPollTimer = setInterval(async () => {
@@ -958,6 +960,7 @@ boardCanvas.addEventListener('pointerdown', (e) => {
     lastY: e.clientY,
     accX: 0,
     accY: 0,
+    axis: null, // 'x' | 'y'
     moved: false,
     startTime: now
   };
@@ -965,45 +968,47 @@ boardCanvas.addEventListener('pointerdown', (e) => {
   holdDropTimer = setTimeout(() => {
     if (dragState && !dragState.moved) {
       state.softDropActive = true;
-      vibrate(10);
+      vibrate(8);
     }
-  }, 170);
+  }, 240);
 });
 
 boardCanvas.addEventListener('pointermove', (e) => {
   if (!dragState || !state.running || state.paused || engine.gameOver) return;
   e.preventDefault();
   const rect = boardCanvas.getBoundingClientRect();
-  const stepX = Math.max(18, (rect.width / BOARD_WIDTH) * 0.85);
-  const stepY = Math.max(18, (rect.height / BOARD_HEIGHT) * 0.9);
+  const stepX = Math.max(30, (rect.width / BOARD_WIDTH) * 1.15);
+  const stepY = Math.max(32, (rect.height / BOARD_HEIGHT) * 1.35);
 
+  const totalDx = e.clientX - dragState.startX;
+  const totalDy = e.clientY - dragState.startY;
   const dx = e.clientX - dragState.lastX;
   const dy = e.clientY - dragState.lastY;
   dragState.lastX = e.clientX;
   dragState.lastY = e.clientY;
-  dragState.accX += dx;
-  dragState.accY += dy;
 
-  if (
-    Math.abs(e.clientX - dragState.startX) > 12 ||
-    Math.abs(e.clientY - dragState.startY) > 12
-  ) {
+  if (!dragState.axis && (Math.abs(totalDx) > 14 || Math.abs(totalDy) > 14)) {
+    dragState.axis = Math.abs(totalDx) >= Math.abs(totalDy) ? 'x' : 'y';
     dragState.moved = true;
     clearTimeout(holdDropTimer);
     holdDropTimer = null;
   }
 
-  while (dragState.accX >= stepX) {
-    performAction('right');
-    dragState.accX -= stepX;
-  }
-  while (dragState.accX <= -stepX) {
-    performAction('left');
-    dragState.accX += stepX;
-  }
-  while (dragState.accY >= stepY) {
-    performAction('down');
-    dragState.accY -= stepY;
+  if (dragState.axis === 'x') {
+    dragState.accX += dx;
+    if (dragState.accX >= stepX) {
+      performAction('right');
+      dragState.accX -= stepX;
+    } else if (dragState.accX <= -stepX) {
+      performAction('left');
+      dragState.accX += stepX;
+    }
+  } else if (dragState.axis === 'y') {
+    dragState.accY += dy;
+    if (dragState.accY >= stepY) {
+      performAction('down');
+      dragState.accY -= stepY;
+    }
   }
 });
 
@@ -1021,9 +1026,9 @@ boardCanvas.addEventListener('pointerup', (e) => {
 
   if (wasHoldingDrop) return;
 
-  if (!wasMoved && Math.abs(totalDx) < 14 && Math.abs(totalDy) < 14 && dt < 220) {
+  if (!wasMoved && Math.abs(totalDx) < 16 && Math.abs(totalDy) < 16 && dt < 240) {
     performAction('rotate');
-  } else if (totalDy > 65 && totalDy > Math.abs(totalDx) * 1.6 && dt < 220) {
+  } else if (totalDy > 95 && totalDy > Math.abs(totalDx) * 2 && dt < 200) {
     performAction('drop');
   }
 });
