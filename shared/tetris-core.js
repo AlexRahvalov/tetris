@@ -78,6 +78,8 @@ const I_KICKS = {
 
 const LINE_CLEAR_POINTS = [0, 100, 300, 500, 800];
 const BATTLE_GARBAGE_TABLE = [0, 0, 1, 2, 4];
+export const LOCK_DELAY_MS = 500;
+export const MAX_LOCK_RESETS = 15;
 
 // Deterministic PRNG (Mulberry32) so both players share identical piece sequence
 export function createRng(seed) {
@@ -142,10 +144,17 @@ export class TetrisEngine {
     this.board = createEmptyBoard();
     this.queue = [];
     this.bag = [];
+    this.lastBagPiece = null;
+    this.lastLockedType = null;
 
     this.current = null;
     this.holdType = null;
     this.canHold = true;
+
+    this.gravityAcc = 0;
+    this.lockTimer = 0;
+    this.lockResets = 0;
+    this.lowestY = -2;
 
     this.score = 0;
     this.lines = 0;
@@ -166,13 +175,40 @@ export class TetrisEngine {
       const j = Math.floor(this.rng() * (i + 1));
       [bag[i], bag[j]] = [bag[j], bag[i]];
     }
+    // Prevent two identical pieces in a row across 7-bag boundaries
+    if (this.lastBagPiece !== null && bag[0] === this.lastBagPiece) {
+      const swapIdx = 1 + Math.floor(this.rng() * (bag.length - 1));
+      [bag[0], bag[swapIdx]] = [bag[swapIdx], bag[0]];
+    }
+    this.lastBagPiece = bag[bag.length - 1];
     this.bag.push(...bag);
   }
 
-  _ensureQueue(minSize = 6) {
+  _ensureQueue(minSize = 7) {
     while (this.queue.length < minSize) {
       if (this.bag.length === 0) this._refillBag();
       this.queue.push(this.bag.shift());
+    }
+  }
+
+  _resetLockState(initialY) {
+    this.gravityAcc = 0;
+    this.lockTimer = 0;
+    this.lockResets = 0;
+    this.lowestY = initialY;
+  }
+
+  _onPieceMovedOrRotated(movedDown = false) {
+    if (!this.current) return;
+    if (movedDown && this.current.y > this.lowestY) {
+      this.lowestY = this.current.y;
+      this.lockTimer = 0;
+      this.lockResets = 0;
+      return;
+    }
+    if (this.lockTimer > 0 && this.lockResets < MAX_LOCK_RESETS) {
+      this.lockTimer = 0;
+      this.lockResets++;
     }
   }
 
@@ -190,12 +226,18 @@ export class TetrisEngine {
     }
 
     this.current = piece;
+    this._resetLockState(y);
     return true;
   }
 
-  spawnNext() {
+  spawnNext(avoidType = this.lastLockedType) {
     this._ensureQueue();
-    const nextType = this.queue.shift();
+    let idx = 0;
+    if (avoidType) {
+      const altIdx = this.queue.findIndex((t) => t !== avoidType);
+      if (altIdx > 0) idx = altIdx;
+    }
+    const [nextType] = this.queue.splice(idx, 1);
     this._ensureQueue();
     this.canHold = true;
     return this._spawnPiece(nextType);
@@ -218,6 +260,11 @@ export class TetrisEngine {
     return false;
   }
 
+  isGrounded() {
+    if (this.gameOver || !this.current) return false;
+    return this._collides(this.current.matrix, this.current.x, this.current.y + 1);
+  }
+
   move(dx, dy = 0) {
     if (this.gameOver || !this.current) return false;
     const nx = this.current.x + dx;
@@ -226,6 +273,7 @@ export class TetrisEngine {
       this.current.x = nx;
       this.current.y = ny;
       if (dy > 0) this.score += dy;
+      this._onPieceMovedOrRotated(dy > 0);
       return true;
     }
     return false;
@@ -233,7 +281,10 @@ export class TetrisEngine {
 
   rotate(dir = 1) {
     if (this.gameOver || !this.current) return false;
-    if (this.current.type === 'O') return true;
+    if (this.current.type === 'O') {
+      this._onPieceMovedOrRotated(false);
+      return true;
+    }
 
     const fromRot = this.current.rot;
     const toRot = (fromRot + (dir === 1 ? 1 : 3)) % 4;
@@ -245,10 +296,12 @@ export class TetrisEngine {
       const nx = this.current.x + kx;
       const ny = this.current.y + ky;
       if (!this._collides(rotated, nx, ny)) {
+        const movedDown = ny > this.current.y;
         this.current.matrix = rotated;
         this.current.x = nx;
         this.current.y = ny;
         this.current.rot = toRot;
+        this._onPieceMovedOrRotated(movedDown);
         return true;
       }
     }
@@ -267,11 +320,14 @@ export class TetrisEngine {
   hold() {
     if (this.gameOver || !this.current || !this.canHold) return false;
     const activeType = this.current.type;
+    if (this.holdType === activeType) return false;
+
     if (this.holdType === null) {
       this.holdType = activeType;
-      this.spawnNext();
+      this.spawnNext(activeType);
     } else {
       const swapType = this.holdType;
+      if (swapType === this.lastLockedType) return false;
       this.holdType = activeType;
       this._spawnPiece(swapType);
     }
@@ -299,10 +355,52 @@ export class TetrisEngine {
     }
     if (!this._collides(this.current.matrix, this.current.x, this.current.y + 1)) {
       this.current.y++;
+      this._onPieceMovedOrRotated(true);
       return { locked: false, linesCleared: 0, attackSent: 0, gameOver: false };
     }
     const lockResult = this.lockCurrent();
     return { locked: true, ...lockResult };
+  }
+
+  /**
+   * Frame-accurate gravity + Lock Delay (500ms) update.
+   */
+  tick(dtMs, dropIntervalMs = this.getDropInterval(), isSoftDrop = false) {
+    if (this.gameOver || !this.current || dtMs <= 0) {
+      return { moved: false, locked: false, softRows: 0, linesCleared: 0, attackSent: 0, gameOver: this.gameOver };
+    }
+
+    let moved = false;
+    let softRows = 0;
+    this.gravityAcc += dtMs;
+
+    while (this.gravityAcc >= dropIntervalMs) {
+      this.gravityAcc -= dropIntervalMs;
+      if (!this._collides(this.current.matrix, this.current.x, this.current.y + 1)) {
+        this.current.y++;
+        this._onPieceMovedOrRotated(true);
+        moved = true;
+        if (isSoftDrop) {
+          this.score += 1;
+          softRows++;
+        }
+      } else {
+        this.gravityAcc = 0;
+        break;
+      }
+    }
+
+    if (this.isGrounded()) {
+      this.lockTimer += dtMs;
+      if (this.lockTimer >= LOCK_DELAY_MS) {
+        const lockResult = this.lockCurrent();
+        return { moved, locked: true, softRows, ...lockResult };
+      }
+    } else {
+      this.lockTimer = 0;
+    }
+
+    return { moved, locked: false, softRows, linesCleared: 0, attackSent: 0, gameOver: this.gameOver };
   }
 
   queueGarbage(count) {
@@ -331,6 +429,7 @@ export class TetrisEngine {
     }
 
     const { matrix, x: px, y: py, type } = this.current;
+    this.lastLockedType = type;
     let toppedOut = false;
 
     for (let y = 0; y < matrix.length; y++) {

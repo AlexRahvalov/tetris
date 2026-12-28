@@ -563,19 +563,15 @@ function gameLoop(now) {
   state.lastTick = now;
 
   if (!state.paused && !engine.gameOver) {
-    state.dropAcc += dt;
     const baseInterval = engine.getDropInterval();
     const interval = state.softDropActive ? Math.min(75, baseInterval / 5) : baseInterval;
-    if (state.dropAcc >= interval) {
-      state.dropAcc -= interval;
-      const prevScore = engine.score;
-      const res = engine.stepDown();
-      if (res.locked) {
-        state.softDropActive = false;
-        handleLockOutcome(res, prevScore);
-      } else if (state.softDropActive) {
-        engine.score += 1;
-      }
+    const prevScore = engine.score;
+    const res = engine.tick(dt, interval, state.softDropActive);
+    if (res.locked) {
+      state.softDropActive = false;
+      handleLockOutcome(res, prevScore);
+    }
+    if (res.moved || res.locked) {
       updateHud();
       syncStateToServer(res.locked);
     }
@@ -653,12 +649,8 @@ function performAction(action) {
       highlightGesture('shift');
     }
   } else if (action === 'down') {
-    const prevScore = engine.score;
-    const res = engine.stepDown();
-    changed = true;
-    if (res.locked) handleLockOutcome(res, prevScore);
-    else engine.score += 1;
-    state.dropAcc = 0;
+    changed = engine.move(0, 1);
+    engine.gravityAcc = 0;
   } else if (action === 'rotate') {
     changed = engine.rotate(1);
     if (changed) {
