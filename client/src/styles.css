@@ -656,6 +656,14 @@ input:focus {
   color: var(--accent);
 }
 
+.version-label {
+  text-align: center;
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.75;
+  letter-spacing: 0.04em;
+}
+
 @media (min-height: 820px) {
   .ctrl-btn {
     height: 58px;

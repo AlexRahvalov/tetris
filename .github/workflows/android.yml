@@ -16,6 +16,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Read SemVer version
+        id: meta
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [[ "$VERSION" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -29,8 +40,12 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Prepare preinstalled Android SDK
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
+          SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
 
       - name: Run shared engine tests
         run: node --test shared/tetris-core.test.js
@@ -51,12 +66,18 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Allow cleartext HTTP for local/dev server testing
+      - name: Set Android versionName and allow cleartext HTTP
         working-directory: client
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if ! grep -q "usesCleartextTraffic" "$MANIFEST"; then
             sed -i 's/<application /<application android:usesCleartextTraffic="true" /' "$MANIFEST"
+          fi
+          GRADLE_FILE="android/app/build.gradle"
+          if [ -f "$GRADLE_FILE" ]; then
+            sed -i "s/versionName \"[^\"]*\"/versionName \"${APP_VERSION}\"/" "$GRADLE_FILE"
           fi
 
       - name: Build Debug APK
@@ -65,25 +86,25 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Copy APK to friendly name
+      - name: Copy APK with SemVer filename
         run: |
-          cp client/android/app/build/outputs/apk/debug/app-debug.apk tetris-online-debug.apk
+          cp client/android/app/build/outputs/apk/debug/app-debug.apk "tetris-online-v${{ steps.meta.outputs.version }}.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: tetris-online-debug-apk
-          path: tetris-online-debug.apk
+          name: tetris-online-v${{ steps.meta.outputs.version }}-apk
+          path: tetris-online-v${{ steps.meta.outputs.version }}.apk
           retention-days: 30
 
-      - name: Publish latest APK release
+      - name: Publish SemVer release
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest
-          name: Tetris Online (Latest Debug APK)
+          tag_name: v${{ steps.meta.outputs.version }}
+          name: Tetris Online v${{ steps.meta.outputs.version }}
           body: |
-            Автоматическая сборка Android APK для тестирования на телефоне.
-            Скачайте файл `tetris-online-debug.apk` ниже и установите на Android.
-          files: tetris-online-debug.apk
-          prerelease: false
+            Автоматическая сборка Android APK по SemVer (`v${{ steps.meta.outputs.version }}`).
+            Скачайте файл `tetris-online-v${{ steps.meta.outputs.version }}.apk` ниже и установите на Android.
+          files: tetris-online-v${{ steps.meta.outputs.version }}.apk
+          prerelease: ${{ steps.meta.outputs.prerelease }}

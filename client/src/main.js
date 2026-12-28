@@ -831,6 +831,11 @@ async function bootstrap() {
     }
   }
 
+  const verEl = $('app-version');
+  if (verEl && typeof __APP_VERSION__ !== 'undefined') {
+    verEl.textContent = `v${__APP_VERSION__}`;
+  }
+
   showScreen('auth');
 }
 
