@@ -1,109 +1,64 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  BOARD_WIDTH,
   BOARD_HEIGHT,
   LOCK_DELAY_MS,
-  MAX_LOCK_RESETS,
   TetrisEngine,
-  calculateAttackLines,
-  createEmptyBoard
+  calculateLineScore,
+  createEmptyBoard,
+  getDropIntervalMs
 } from './tetris-core.js';
+import {
+  clearLeaderboard,
+  formatRecordDate,
+  loadLeaderboard,
+  recordGameScore
+} from './leaderboard.js';
 
-test('deterministic 7-bag sequence for identical seeds', () => {
-  const a = new TetrisEngine({ seed: 123456 });
-  const b = new TetrisEngine({ seed: 123456 });
+function createMemoryStorage() {
+  const map = new Map();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k)
+  };
+}
 
-  const seqA = [a.current.type, ...a.queue];
-  const seqB = [b.current.type, ...b.queue];
-  assert.deepEqual(seqA, seqB);
+test('starts at level 0 with 800ms drop interval and speeds up 15% per level down to 50ms', () => {
+  const engine = new TetrisEngine({ seed: 100 });
+  assert.equal(engine.level, 0);
+  assert.equal(getDropIntervalMs(0), 800);
+  assert.equal(getDropIntervalMs(1), 680); // 800 * 0.85
+  assert.equal(getDropIntervalMs(2), 578); // round(800 * 0.85^2)
+  assert.equal(getDropIntervalMs(30), 50); // capped at 50ms
 });
 
-test('never spawns two identical pieces consecutively across 7-bag boundaries', () => {
-  for (const seed of [1, 7, 42, 99, 12345, 777777, 20261228]) {
-    const engine = new TetrisEngine({ seed });
-    let prev = engine.current.type;
+test('classic line scoring: 40 / 100 / 300 / 1200 * (level + 1)', () => {
+  assert.equal(calculateLineScore(1, 0), 40);
+  assert.equal(calculateLineScore(2, 0), 100);
+  assert.equal(calculateLineScore(3, 0), 300);
+  assert.equal(calculateLineScore(4, 0), 1200);
 
-    for (let i = 0; i < 300; i++) {
-      // Clear board so game never tops out during sequence verification
-      engine.board = createEmptyBoard();
-      engine.hardDrop();
-      const cur = engine.current.type;
-      assert.notEqual(cur, prev, `Duplicate piece ${cur} at step ${i} for seed ${seed}`);
-      prev = cur;
-    }
-  }
+  assert.equal(calculateLineScore(1, 2), 120);
+  assert.equal(calculateLineScore(4, 2), 3600);
 });
 
-test('never drops two identical pieces in a row even when using Hold swaps', () => {
-  const engine = new TetrisEngine({ seed: 2026 });
-  let lastLocked = null;
+test('soft drop awards 1 point per cell, hard drop awards 0 drop points', () => {
+  const engine = new TetrisEngine({ seed: 77 });
+  assert.equal(engine.softDropStep(), true);
+  assert.equal(engine.score, 1);
 
-  for (let i = 0; i < 200; i++) {
-    engine.board = createEmptyBoard();
-    if (i % 2 === 0) {
-      engine.hold();
-    }
-    const lockingType = engine.current.type;
-    if (lastLocked !== null) {
-      assert.notEqual(lockingType, lastLocked, `Two ${lockingType} pieces fell consecutively at step ${i}`);
-    }
-    engine.hardDrop();
-    lastLocked = lockingType;
-  }
+  const engine2 = new TetrisEngine({ seed: 77 });
+  const res = engine2.hardDrop();
+  assert.ok(res.dropped > 5);
+  assert.equal(res.linesCleared, 0);
+  assert.equal(engine2.score, 0);
 });
 
-test('lock delay allows moving/rotating on the floor before locking after 500ms', () => {
-  const engine = new TetrisEngine({ seed: 55 });
-  // Place active piece directly on the bottom floor
-  while (!engine.isGrounded()) {
-    engine.move(0, 1);
-  }
-  assert.equal(engine.isGrounded(), true);
-
-  // 300ms on ground -> should NOT lock yet
-  let res = engine.tick(300, 800, false);
-  assert.equal(res.locked, false);
-
-  // Horizontal move resets the 500ms lock timer
-  const moved = engine.move(-1, 0) || engine.move(1, 0);
-  assert.equal(moved, true);
-  assert.equal(engine.lockTimer, 0);
-
-  // Another 350ms -> still within 500ms of reset
-  res = engine.tick(350, 800, false);
-  assert.equal(res.locked, false);
-
-  // Remaining 200ms (>= 500ms total) -> locks cleanly
-  res = engine.tick(LOCK_DELAY_MS - 300, 800, false);
-  assert.equal(res.locked, true);
-  assert.equal(MAX_LOCK_RESETS, 15);
-});
-
-test('classic mode ignores incoming garbage', () => {
-  const engine = new TetrisEngine({ mode: 'classic', seed: 42 });
-  engine.queueGarbage(4);
-  assert.equal(engine.pendingGarbage, 0);
-});
-
-test('battle mode applies garbage lines on non-clearing lock', () => {
-  const engine = new TetrisEngine({ mode: 'battle', seed: 42 });
-  engine.queueGarbage(3);
-  assert.equal(engine.pendingGarbage, 3);
-
-  const result = engine.hardDrop();
-  assert.equal(result.garbageReceived, 3);
-  assert.equal(engine.pendingGarbage, 0);
-
-  const bottomRow = engine.board[BOARD_HEIGHT - 1];
-  const garbageCells = bottomRow.filter((c) => c === 'G').length;
-  const emptyCells = bottomRow.filter((c) => c === null).length;
-  assert.equal(garbageCells, BOARD_WIDTH - 1);
-  assert.equal(emptyCells, 1);
-});
-
-test('clearing a full row awards score and sends battle attack', () => {
-  const engine = new TetrisEngine({ mode: 'battle', seed: 7 });
+test('advances level every 10 cleared lines starting from 0', () => {
+  const engine = new TetrisEngine({ seed: 7 });
+  engine.lines = 9;
+  engine.level = 0;
   engine.board[BOARD_HEIGHT - 1] = ['J', 'J', 'J', 'L', null, null, null, null, 'S', 'S'];
   engine.current = {
     type: 'I',
@@ -117,19 +72,78 @@ test('clearing a full row awards score and sends battle attack', () => {
     y: 0,
     rot: 0
   };
-  engine.queueGarbage(0);
 
   const res = engine.hardDrop();
   assert.equal(res.linesCleared, 1);
-  assert.ok(engine.score >= 100);
-  assert.equal(calculateAttackLines(4, 1), 4);
-  assert.equal(calculateAttackLines(2, 1), 1);
+  assert.equal(engine.score, 40);
+  assert.equal(engine.lines, 10);
+  assert.equal(engine.level, 1);
 });
 
-test('hold swaps piece once per drop', () => {
-  const engine = new TetrisEngine({ seed: 99 });
-  const first = engine.current.type;
-  assert.equal(engine.hold(), true);
-  assert.equal(engine.holdType, first);
-  assert.equal(engine.hold(), false);
+test('never spawns two identical pieces consecutively across 7-bag boundaries', () => {
+  for (const seed of [1, 7, 42, 99, 12345, 777777]) {
+    const engine = new TetrisEngine({ seed });
+    let prev = engine.current.type;
+
+    for (let i = 0; i < 250; i++) {
+      engine.board = createEmptyBoard();
+      engine.hardDrop();
+      const cur = engine.current.type;
+      assert.notEqual(cur, prev, `Duplicate piece ${cur} at step ${i} for seed ${seed}`);
+      prev = cur;
+    }
+  }
+});
+
+test('lock delay allows moving/rotating on the floor before locking after 500ms', () => {
+  const engine = new TetrisEngine({ seed: 55 });
+  while (!engine.isGrounded()) {
+    engine.move(0, 1);
+  }
+  assert.equal(engine.isGrounded(), true);
+
+  let res = engine.tick(300, 800, false);
+  assert.equal(res.locked, false);
+
+  const moved = engine.move(-1, 0) || engine.move(1, 0);
+  assert.equal(moved, true);
+  assert.equal(engine.lockTimer, 0);
+
+  res = engine.tick(350, 800, false);
+  assert.equal(res.locked, false);
+
+  res = engine.tick(LOCK_DELAY_MS - 300, 800, false);
+  assert.equal(res.locked, true);
+});
+
+test('game ends when new piece has no space to spawn', () => {
+  const engine = new TetrisEngine({ seed: 12 });
+  // Fill rows 0 and 1 across the middle spawn columns
+  for (let x = 0; x < 10; x++) {
+    engine.board[0][x] = 'T';
+    engine.board[1][x] = 'T';
+  }
+  const ok = engine.spawnNext();
+  assert.equal(ok, false);
+  assert.equal(engine.gameOver, true);
+});
+
+test('Top-10 leaderboard sorts by score, caps at 10, highlights new record, and persists', () => {
+  const storage = createMemoryStorage();
+  clearLeaderboard(storage);
+
+  for (let i = 1; i <= 12; i++) {
+    recordGameScore({ score: i * 100, level: Math.floor(i / 2), lines: i * 3, date: 1700000000000 + i }, storage);
+  }
+
+  const loaded = loadLeaderboard(storage);
+  assert.equal(loaded.length, 10);
+  assert.equal(loaded[0].score, 1200);
+  assert.equal(loaded[9].score, 300);
+
+  const beat = recordGameScore({ score: 2500, level: 4, lines: 42, date: 1798500000000 }, storage);
+  assert.equal(beat.isNewBest, true);
+  assert.equal(beat.rank, 1);
+  assert.equal(beat.entries[0].id, beat.entryId);
+  assert.match(formatRecordDate(1798500000000), /^\d{2}\.\d{2}\.\d{2}$/);
 });

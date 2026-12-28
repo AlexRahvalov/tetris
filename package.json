@@ -1,14 +1,12 @@
 {
-  "name": "tetris-online",
-  "version": "0.1.0-dev.9",
+  "name": "tetris-classic",
+  "version": "0.1.0-dev.10",
   "private": true,
   "type": "module",
-  "description": "Классический Тетрис и Тетрис Баттл для Android (Capacitor) и Web с мультиплеером и входом через Telegram",
+  "description": "Классический одиночный Тетрис (10×20) для Android и Web в стиле «Светлый минимализм»",
   "scripts": {
     "build:client": "npm --prefix client run build",
     "dev:client": "npm --prefix client run dev",
-    "start:server": "npm --prefix server start",
-    "dev:server": "npm --prefix server run dev",
     "test:core": "node --test shared/tetris-core.test.js"
   }
 }

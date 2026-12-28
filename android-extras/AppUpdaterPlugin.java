@@ -65,109 +65,6 @@ public class AppUpdaterPlugin extends Plugin {
     }
 
     @PluginMethod
-    public void openTelegramLink(PluginCall call) {
-        String tgUrl = call.getString("tgUrl");
-        String httpsUrl = call.getString("httpsUrl");
-        Context ctx = getActivity() != null ? getActivity() : getContext();
-        int nonBrowserFlag = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-                ? Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER
-                : 0;
-        StringBuilder errs = new StringBuilder();
-
-        String[] tgPackages = new String[] {
-            "org.telegram.messenger",
-            "org.telegram.messenger.web",
-            "org.thunderdog.challegram",
-            "org.telegram.plus",
-            "com.radolyn.ayugram",
-            "nekox.messenger",
-            "xyz.nextalone.nagram",
-            "app.nicegram",
-            "org.vidogram.messenger"
-        };
-
-        // 1. Try explicit Telegram packages with tg://
-        if (tgUrl != null && !tgUrl.trim().isEmpty()) {
-            for (String pkg : tgPackages) {
-                try {
-                    Intent pkgIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(tgUrl));
-                    pkgIntent.setPackage(pkg);
-                    pkgIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    ctx.startActivity(pkgIntent);
-                    JSObject ret = new JSObject();
-                    ret.put("ok", true);
-                    ret.put("launchedApp", true);
-                    ret.put("method", "tg_pkg:" + pkg);
-                    call.resolve(ret);
-                    return;
-                } catch (Exception ignored) {
-                    // package not installed or cannot handle
-                }
-            }
-
-            // 2. Try generic tg:// strictly requiring a non-browser native app (API 30+)
-            try {
-                Intent tgIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(tgUrl));
-                tgIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | nonBrowserFlag);
-                ctx.startActivity(tgIntent);
-                JSObject ret = new JSObject();
-                ret.put("ok", true);
-                ret.put("launchedApp", true);
-                ret.put("method", "tg_non_browser");
-                call.resolve(ret);
-                return;
-            } catch (Exception e) {
-                errs.append("tg_non_browser=").append(e.getClass().getSimpleName()).append("; ");
-            }
-        }
-
-        // 3. Try https://t.me/... with explicit Telegram packages
-        if (httpsUrl != null && !httpsUrl.trim().isEmpty()) {
-            for (String pkg : tgPackages) {
-                try {
-                    Intent pkgHttps = new Intent(Intent.ACTION_VIEW, Uri.parse(httpsUrl));
-                    pkgHttps.setPackage(pkg);
-                    pkgHttps.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    ctx.startActivity(pkgHttps);
-                    JSObject ret = new JSObject();
-                    ret.put("ok", true);
-                    ret.put("launchedApp", true);
-                    ret.put("method", "https_pkg:" + pkg);
-                    call.resolve(ret);
-                    return;
-                } catch (Exception ignored) {
-                    // try next
-                }
-            }
-
-            // 4. Try https://t.me/... strictly with FLAG_ACTIVITY_REQUIRE_NON_BROWSER (never opens browser)
-            if (nonBrowserFlag != 0) {
-                try {
-                    Intent appLinkIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(httpsUrl));
-                    appLinkIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | nonBrowserFlag);
-                    ctx.startActivity(appLinkIntent);
-                    JSObject ret = new JSObject();
-                    ret.put("ok", true);
-                    ret.put("launchedApp", true);
-                    ret.put("method", "https_app_link");
-                    call.resolve(ret);
-                    return;
-                } catch (Exception e) {
-                    errs.append("https_app_link=").append(e.getClass().getSimpleName()).append("; ");
-                }
-            }
-        }
-
-        // Do NOT open browser automatically — report honest failure to JS
-        JSObject fail = new JSObject();
-        fail.put("ok", false);
-        fail.put("launchedApp", false);
-        fail.put("reason", "telegram_not_found");
-        fail.put("debug", errs.toString());
-        call.resolve(fail);
-    }
-
-    @PluginMethod
     public void openInstallPermissionSettings(PluginCall call) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
@@ -187,7 +84,6 @@ public class AppUpdaterPlugin extends Plugin {
             return;
         }
 
-        // Sanitize file name
         fileName = fileName.replaceAll("[^a-zA-Z0-9._-]", "_");
         if (!fileName.toLowerCase().endsWith(".apk")) {
             fileName += ".apk";
@@ -212,7 +108,6 @@ public class AppUpdaterPlugin extends Plugin {
             HttpURLConnection conn = null;
             File outFile = null;
             try {
-                // Clean old temp APKs before downloading a new one
                 File dir = getUpdatesDir(context);
                 File[] existing = dir.listFiles();
                 if (existing != null) {
@@ -221,7 +116,6 @@ public class AppUpdaterPlugin extends Plugin {
                     }
                 }
 
-                // Follow redirects manually (GitHub Releases -> S3/CDN)
                 String currentUrl = urlStr;
                 int redirects = 0;
                 while (redirects < 6) {
@@ -229,7 +123,7 @@ public class AppUpdaterPlugin extends Plugin {
                     conn.setInstanceFollowRedirects(true);
                     conn.setConnectTimeout(15000);
                     conn.setReadTimeout(30000);
-                    conn.setRequestProperty("User-Agent", "TetrisOnline-Android-Updater");
+                    conn.setRequestProperty("User-Agent", "TetrisClassic-Android-Updater");
                     int code = conn.getResponseCode();
                     if (code == HttpURLConnection.HTTP_MOVED_PERM
                             || code == HttpURLConnection.HTTP_MOVED_TEMP
@@ -274,7 +168,6 @@ public class AppUpdaterPlugin extends Plugin {
                     out.flush();
                 }
 
-                // Launch native Android package installer via FileProvider
                 Uri apkUri = FileProvider.getUriForFile(
                         context,
                         context.getPackageName() + ".fileprovider",

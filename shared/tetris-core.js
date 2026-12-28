@@ -10,8 +10,7 @@ export const PIECE_COLORS = {
   S: '#178a45',
   Z: '#d9291c',
   J: '#1d3fd6',
-  L: '#f27a12',
-  G: '#6f6a5e' // Garbage cell
+  L: '#f27a12'
 };
 
 // Piece matrices in spawn orientation (rotation 0)
@@ -76,12 +75,11 @@ const I_KICKS = {
   '0>3': [[0, 0], [-1, 0], [2, 0], [-1, -2], [2, 1]]
 };
 
-const LINE_CLEAR_POINTS = [0, 100, 300, 500, 800];
-const BATTLE_GARBAGE_TABLE = [0, 0, 1, 2, 4];
+// Classic Nintendo scoring: 40 / 100 / 300 / 1200 * (level + 1)
+export const LINE_CLEAR_POINTS = [0, 40, 100, 300, 1200];
 export const LOCK_DELAY_MS = 500;
 export const MAX_LOCK_RESETS = 15;
 
-// Deterministic PRNG (Mulberry32) so both players share identical piece sequence
 export function createRng(seed) {
   let state = (seed >>> 0) || 1;
   return () => {
@@ -111,35 +109,31 @@ export function rotateMatrix(matrix, dir = 1) {
   return out;
 }
 
+/**
+ * Starts at 800ms on level 0 and speeds up by 15% per level, capped at 50ms.
+ */
 export function getDropIntervalMs(level) {
-  // Classic-inspired speed curve, capped at 90ms
-  return Math.max(90, Math.round(800 * Math.pow(0.86, Math.max(0, level - 1))));
+  return Math.max(50, Math.round(800 * Math.pow(0.85, Math.max(0, level))));
 }
 
-export function calculateAttackLines(linesCleared, combo) {
+export function calculateLineScore(linesCleared, level) {
   if (linesCleared <= 0) return 0;
-  let attack = BATTLE_GARBAGE_TABLE[linesCleared] || 0;
-  if (combo >= 2) {
-    attack += Math.min(4, Math.floor((combo - 1) / 2) + 1);
-  }
-  return attack;
+  const base = LINE_CLEAR_POINTS[linesCleared] || 1200;
+  return base * (Math.max(0, level) + 1);
 }
 
 export class TetrisEngine {
   /**
-   * @param {{ mode?: 'classic' | 'battle', seed?: number }} options
+   * @param {{ seed?: number }} options
    */
   constructor(options = {}) {
-    this.mode = options.mode === 'battle' ? 'battle' : 'classic';
     this.seed = (options.seed ?? Date.now()) >>> 0;
-    this.reset(this.mode, this.seed);
+    this.reset(this.seed);
   }
 
-  reset(mode = this.mode, seed = Date.now()) {
-    this.mode = mode === 'battle' ? 'battle' : 'classic';
+  reset(seed = Date.now()) {
     this.seed = seed >>> 0;
     this.rng = createRng(this.seed);
-    this.garbageRng = createRng(this.seed ^ 0x9e3779b9);
 
     this.board = createEmptyBoard();
     this.queue = [];
@@ -148,22 +142,17 @@ export class TetrisEngine {
     this.lastLockedType = null;
 
     this.current = null;
-    this.holdType = null;
-    this.canHold = true;
+
+    this.score = 0;
+    this.lines = 0;
+    this.level = 0;
+    this.gameOver = false;
+    this.lastEvent = null;
 
     this.gravityAcc = 0;
     this.lockTimer = 0;
     this.lockResets = 0;
     this.lowestY = -2;
-
-    this.score = 0;
-    this.lines = 0;
-    this.level = 1;
-    this.combo = 0;
-    this.pendingGarbage = 0;
-    this.totalAttackSent = 0;
-    this.gameOver = false;
-    this.lastEvent = null;
 
     this._ensureQueue();
     this.spawnNext();
@@ -175,7 +164,7 @@ export class TetrisEngine {
       const j = Math.floor(this.rng() * (i + 1));
       [bag[i], bag[j]] = [bag[j], bag[i]];
     }
-    // Prevent two identical pieces in a row across 7-bag boundaries
+    // Prevent two identical pieces in a row at 7-bag seams
     if (this.lastBagPiece !== null && bag[0] === this.lastBagPiece) {
       const swapIdx = 1 + Math.floor(this.rng() * (bag.length - 1));
       [bag[0], bag[swapIdx]] = [bag[swapIdx], bag[0]];
@@ -215,7 +204,8 @@ export class TetrisEngine {
   _spawnPiece(type) {
     const matrix = SHAPES[type].map((row) => [...row]);
     const x = Math.floor((BOARD_WIDTH - matrix[0].length) / 2);
-    const y = type === 'I' ? -1 : 0;
+    // Spawn inside the top of the 10x20 field so blocked top cells end the game cleanly
+    const y = 0;
     const piece = { type, matrix, x, y, rot: 0 };
 
     if (this._collides(piece.matrix, piece.x, piece.y)) {
@@ -239,8 +229,11 @@ export class TetrisEngine {
     }
     const [nextType] = this.queue.splice(idx, 1);
     this._ensureQueue();
-    this.canHold = true;
     return this._spawnPiece(nextType);
+  }
+
+  getNextPiece() {
+    return this.queue[0] || null;
   }
 
   _collides(matrix, px, py) {
@@ -272,8 +265,19 @@ export class TetrisEngine {
     if (!this._collides(this.current.matrix, nx, ny)) {
       this.current.x = nx;
       this.current.y = ny;
-      if (dy > 0) this.score += dy;
       this._onPieceMovedOrRotated(dy > 0);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Soft drop by 1 cell: awards +1 point if moved down.
+   */
+  softDropStep() {
+    if (this.move(0, 1)) {
+      this.score += 1;
+      this.gravityAcc = 0;
       return true;
     }
     return false;
@@ -317,46 +321,30 @@ export class TetrisEngine {
     return gy;
   }
 
-  hold() {
-    if (this.gameOver || !this.current || !this.canHold) return false;
-    const activeType = this.current.type;
-    if (this.holdType === activeType) return false;
-
-    if (this.holdType === null) {
-      this.holdType = activeType;
-      this.spawnNext(activeType);
-    } else {
-      const swapType = this.holdType;
-      if (swapType === this.lastLockedType) return false;
-      this.holdType = activeType;
-      this._spawnPiece(swapType);
-    }
-    this.canHold = false;
-    return true;
-  }
-
+  /**
+   * Hard drop: drops immediately to bottom and awards 0 drop points per spec.
+   */
   hardDrop() {
     if (this.gameOver || !this.current) {
-      return { dropped: 0, linesCleared: 0, attackSent: 0, gameOver: this.gameOver };
+      return { dropped: 0, linesCleared: 0, pointsGained: 0, gameOver: this.gameOver };
     }
     let dropped = 0;
     while (!this._collides(this.current.matrix, this.current.x, this.current.y + 1)) {
       this.current.y++;
       dropped++;
     }
-    this.score += dropped * 2;
     const lockResult = this.lockCurrent();
     return { dropped, ...lockResult };
   }
 
   stepDown() {
     if (this.gameOver || !this.current) {
-      return { locked: false, linesCleared: 0, attackSent: 0, gameOver: this.gameOver };
+      return { locked: false, linesCleared: 0, pointsGained: 0, gameOver: this.gameOver };
     }
     if (!this._collides(this.current.matrix, this.current.x, this.current.y + 1)) {
       this.current.y++;
       this._onPieceMovedOrRotated(true);
-      return { locked: false, linesCleared: 0, attackSent: 0, gameOver: false };
+      return { locked: false, linesCleared: 0, pointsGained: 0, gameOver: false };
     }
     const lockResult = this.lockCurrent();
     return { locked: true, ...lockResult };
@@ -364,10 +352,11 @@ export class TetrisEngine {
 
   /**
    * Frame-accurate gravity + Lock Delay (500ms) update.
+   * When isSoftDrop is true, each downward cell awards +1 point.
    */
   tick(dtMs, dropIntervalMs = this.getDropInterval(), isSoftDrop = false) {
     if (this.gameOver || !this.current || dtMs <= 0) {
-      return { moved: false, locked: false, softRows: 0, linesCleared: 0, attackSent: 0, gameOver: this.gameOver };
+      return { moved: false, locked: false, softRows: 0, linesCleared: 0, pointsGained: 0, gameOver: this.gameOver };
     }
 
     let moved = false;
@@ -400,32 +389,12 @@ export class TetrisEngine {
       this.lockTimer = 0;
     }
 
-    return { moved, locked: false, softRows, linesCleared: 0, attackSent: 0, gameOver: this.gameOver };
-  }
-
-  queueGarbage(count) {
-    if (this.mode !== 'battle' || count <= 0 || this.gameOver) return;
-    this.pendingGarbage = Math.min(20, this.pendingGarbage + count);
-  }
-
-  _applyPendingGarbage() {
-    if (this.mode !== 'battle' || this.pendingGarbage <= 0) return 0;
-    const toAdd = Math.min(this.pendingGarbage, 12);
-    this.pendingGarbage -= toAdd;
-
-    const hole = Math.floor(this.garbageRng() * BOARD_WIDTH);
-    for (let i = 0; i < toAdd; i++) {
-      this.board.shift();
-      const row = Array(BOARD_WIDTH).fill('G');
-      row[hole] = null;
-      this.board.push(row);
-    }
-    return toAdd;
+    return { moved, locked: false, softRows, linesCleared: 0, pointsGained: 0, gameOver: this.gameOver };
   }
 
   lockCurrent() {
     if (!this.current || this.gameOver) {
-      return { linesCleared: 0, attackSent: 0, gameOver: this.gameOver };
+      return { linesCleared: 0, pointsGained: 0, gameOver: this.gameOver };
     }
 
     const { matrix, x: px, y: py, type } = this.current;
@@ -450,7 +419,7 @@ export class TetrisEngine {
     if (toppedOut) {
       this.gameOver = true;
       this.lastEvent = { type: 'gameover' };
-      return { linesCleared: 0, attackSent: 0, gameOver: true };
+      return { linesCleared: 0, pointsGained: 0, gameOver: true };
     }
 
     // Clear filled lines
@@ -461,70 +430,23 @@ export class TetrisEngine {
     }
     this.board = remaining;
 
-    let attackSent = 0;
-    let garbageReceived = 0;
-
+    let pointsGained = 0;
     if (linesCleared > 0) {
-      this.combo++;
+      pointsGained = calculateLineScore(linesCleared, this.level);
+      this.score += pointsGained;
       this.lines += linesCleared;
-      this.level = Math.floor(this.lines / 10) + 1;
-      const basePoints = LINE_CLEAR_POINTS[linesCleared] || linesCleared * 200;
-      this.score += basePoints * this.level;
-      if (this.combo > 1) {
-        this.score += 50 * (this.combo - 1) * this.level;
-      }
-
-      if (this.mode === 'battle') {
-        let attack = calculateAttackLines(linesCleared, this.combo);
-        // Cancel incoming garbage first
-        if (this.pendingGarbage > 0 && attack > 0) {
-          const canceled = Math.min(this.pendingGarbage, attack);
-          this.pendingGarbage -= canceled;
-          attack -= canceled;
-        }
-        attackSent = attack;
-        this.totalAttackSent += attackSent;
-      }
-      this.lastEvent = { type: 'clear', linesCleared, combo: this.combo, attackSent };
+      this.level = Math.floor(this.lines / 10);
+      this.lastEvent = { type: 'clear', linesCleared, pointsGained };
     } else {
-      this.combo = 0;
-      garbageReceived = this._applyPendingGarbage();
-      this.lastEvent = garbageReceived > 0
-        ? { type: 'garbage', count: garbageReceived }
-        : { type: 'lock' };
+      this.lastEvent = { type: 'lock' };
     }
 
     this.spawnNext();
     return {
       linesCleared,
-      attackSent,
-      garbageReceived,
+      pointsGained,
       gameOver: this.gameOver
     };
-  }
-
-  /**
-   * Compact board snapshot for WebSocket multiplayer preview.
-   * Each row is a 10-char string where '.' is empty and letter is color code.
-   */
-  serializeBoardCompact() {
-    const out = this.board.map((row) => row.map((c) => c || '.').join(''));
-    if (this.current && !this.gameOver) {
-      const { matrix, x: px, y: py, type } = this.current;
-      const rows = out.map((s) => s.split(''));
-      for (let y = 0; y < matrix.length; y++) {
-        for (let x = 0; x < matrix[y].length; x++) {
-          if (!matrix[y][x]) continue;
-          const bx = px + x;
-          const by = py + y;
-          if (by >= 0 && by < BOARD_HEIGHT && bx >= 0 && bx < BOARD_WIDTH) {
-            rows[by][bx] = type;
-          }
-        }
-      }
-      return rows.map((r) => r.join(''));
-    }
-    return out;
   }
 
   getDropInterval() {

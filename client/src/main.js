@@ -1,7 +1,6 @@
 import './styles.css';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
-import { AppLauncher } from '@capacitor/app-launcher';
 import {
   BOARD_WIDTH,
   BOARD_HEIGHT,
@@ -9,83 +8,100 @@ import {
   SHAPES,
   TetrisEngine
 } from '@shared/tetris-core.js';
+import {
+  MAX_LEADERBOARD_ENTRIES,
+  clearLeaderboard,
+  formatRecordDate,
+  loadLeaderboard,
+  recordGameScore
+} from '@shared/leaderboard.js';
 import { sfx } from './audio.js';
-import { NetworkClient } from './network.js';
 import { checkForAppUpdate } from './updater.js';
 
 const AppUpdater = registerPlugin('AppUpdater');
-const net = new NetworkClient();
+const SETTINGS_KEY = 'tetris_classic_settings_v1';
 
-const MODE_DESC = {
-  classic: 'Оба играют параллельно на очки, без помех',
-  battle: 'Сжигайте 2–4 линии, чтобы слать мусор сопернику'
-};
+function loadSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return { sound: true, vibration: true, showButtons: true, showGhost: true };
+    const parsed = JSON.parse(raw);
+    return {
+      sound: parsed.sound !== false,
+      vibration: parsed.vibration !== false,
+      showButtons: parsed.showButtons !== false,
+      showGhost: parsed.showGhost !== false
+    };
+  } catch {
+    return { sound: true, vibration: true, showButtons: true, showGhost: true };
+  }
+}
+
+function saveSettings(settings) {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // ignore
+  }
+}
+
+const settings = loadSettings();
+sfx.muted = !settings.sound;
 
 const state = {
-  user: null,
-  offline: false,
-  selectedMode: 'classic',
-  isMultiplayer: false,
-  roomCode: null,
-  opponent: null,
-  opponentBoard: null,
-  opponentScore: 0,
   paused: false,
   running: false,
   softDropActive: false,
   scoreFlash: 0,
   scoreFlashTimer: null,
+  lastNewRecordId: null,
+  leadersReturnTo: 'home', // 'home' | 'over'
+  posterMode: null, // 'pause' | 'over'
+  resetConfirmArmed: false,
+  resetConfirmTimer: null,
   updateInfo: null,
-  posterMode: null, // 'pause' | 'over' | 'match_end' | 'waiting_opp'
   rafId: 0,
   lastTick: 0,
-  dropAcc: 0,
-  lastSyncAt: 0,
-  tgPollTimer: null,
   toastTimer: null,
   hintTimer: null
 };
 
-const engine = new TetrisEngine({ mode: 'classic' });
+const engine = new TetrisEngine();
 
 // --- DOM refs ---
 const screens = {
-  auth: document.getElementById('screen-auth'),
-  lobby: document.getElementById('screen-lobby'),
-  game: document.getElementById('screen-game')
+  home: document.getElementById('screen-home'),
+  game: document.getElementById('screen-game'),
+  leaders: document.getElementById('screen-leaders'),
+  settings: document.getElementById('screen-settings')
 };
 
 const boardCanvas = document.getElementById('canvas-board');
 const boardCtx = boardCanvas.getContext('2d');
-const holdCanvas = document.getElementById('canvas-hold');
-const holdCtx = holdCanvas.getContext('2d');
 const nextCanvas = document.getElementById('canvas-next');
 const nextCtx = nextCanvas.getContext('2d');
-const oppCanvas = document.getElementById('canvas-opponent');
-const oppCtx = oppCanvas.getContext('2d');
 
 const $ = (id) => document.getElementById(id);
 
-function plural(n, one, few, many) {
-  const d = n % 10;
-  const h = n % 100;
-  if (d === 1 && h !== 11) return one;
-  if (d >= 2 && d <= 4 && (h < 12 || h > 14)) return few;
-  return many;
+function vibrate(ms = 10) {
+  if (!settings.vibration) return;
+  if (navigator.vibrate) {
+    try {
+      navigator.vibrate(ms);
+    } catch {
+      // ignore
+    }
+  }
 }
 
 function fitBoardCanvas() {
   const wrap = boardCanvas.parentElement;
   if (!wrap) return;
-  const availW = Math.max(140, wrap.clientWidth - (engine.mode === 'battle' ? 12 : 2));
-  const availH = Math.max(260, wrap.clientHeight - 2);
+  const availW = Math.max(140, wrap.clientWidth - 2);
+  const availH = Math.max(240, wrap.clientHeight - 2);
   const cell = Math.max(12, Math.floor(Math.min(availW / BOARD_WIDTH, availH / BOARD_HEIGHT)));
-  const cssW = cell * BOARD_WIDTH;
-  const cssH = cell * BOARD_HEIGHT;
-  boardCanvas.style.width = `${cssW}px`;
-  boardCanvas.style.height = `${cssH}px`;
-  const bar = $('garbage-bar');
-  if (bar) bar.style.height = `${cssH}px`;
+  boardCanvas.style.width = `${cell * BOARD_WIDTH}px`;
+  boardCanvas.style.height = `${cell * BOARD_HEIGHT}px`;
 }
 
 function showScreen(name) {
@@ -93,7 +109,14 @@ function showScreen(name) {
     el.classList.toggle('active', key === name);
   }
   if (name === 'game') {
+    applyGameControlsVisibility();
     requestAnimationFrame(fitBoardCanvas);
+  } else if (name === 'home') {
+    renderHomeSummary();
+  } else if (name === 'leaders') {
+    renderLeaderboard();
+  } else if (name === 'settings') {
+    renderSettings();
   }
 }
 
@@ -101,21 +124,7 @@ window.addEventListener('resize', () => {
   if (screens.game.classList.contains('active')) fitBoardCanvas();
 });
 
-function setStatus(id, text, isError = false) {
-  const el = $(id);
-  if (!el) return;
-  if (!text) {
-    el.classList.add('hidden');
-    el.textContent = '';
-    el.classList.remove('error');
-    return;
-  }
-  el.textContent = text;
-  el.classList.toggle('error', isError);
-  el.classList.remove('hidden');
-}
-
-function showToast(text, duration = 1100) {
+function showToast(text, duration = 1000) {
   const el = $('toast');
   el.textContent = text;
   el.classList.remove('hidden');
@@ -130,167 +139,76 @@ function highlightGesture(name) {
   clearTimeout(state.hintTimer);
   state.hintTimer = setTimeout(() => {
     document.querySelectorAll('.g-hint').forEach((el) => el.classList.remove('active'));
-  }, 650);
+  }, 600);
 }
 
-function vibrate(ms = 10) {
-  if (navigator.vibrate) {
-    try {
-      navigator.vibrate(ms);
-    } catch {
-      // ignore
-    }
+function applyGameControlsVisibility() {
+  $('controls-pad').classList.toggle('hidden', !settings.showButtons);
+  $('gesture-hints').classList.toggle('hidden', settings.showButtons);
+}
+
+function renderHomeSummary() {
+  const entries = loadLeaderboard();
+  const top = entries[0];
+  if (top) {
+    $('home-best-score').textContent = String(top.score);
+    $('home-best-meta').textContent = `Уровень ${top.level} · Линий ${top.lines} · ${formatRecordDate(top.date)}`;
+  } else {
+    $('home-best-score').textContent = '0';
+    $('home-best-meta').textContent = 'Сыграйте первую партию';
   }
 }
 
-function deriveTgDeepLink(url) {
-  try {
-    const parsed = new URL(url);
-    if (parsed.hostname === 't.me' || parsed.hostname === 'telegram.me') {
-      const domain = parsed.pathname.replace(/^\/+/, '').split('/')[0];
-      const start = parsed.searchParams.get('start');
-      if (domain) {
-        return start
-          ? `tg://resolve?domain=${encodeURIComponent(domain)}&start=${encodeURIComponent(start)}`
-          : `tg://resolve?domain=${encodeURIComponent(domain)}`;
-      }
+function renderLeaderboard() {
+  const entries = loadLeaderboard();
+  const rows = [];
+  for (let i = 0; i < MAX_LEADERBOARD_ENTRIES; i++) {
+    const item = entries[i];
+    if (item) {
+      const isNew = item.id === state.lastNewRecordId;
+      const isTop = i === 0;
+      const cls = ['leader-item', isTop ? 'is-top' : '', isNew ? 'is-new' : '']
+        .filter(Boolean)
+        .join(' ');
+      const badge = isNew ? '<span class="new-tag">НОВЫЙ</span>' : '';
+      rows.push(`
+        <li class="${cls}">
+          <span class="leader-rank">${i + 1}</span>
+          <span class="leader-score">${item.score}${badge}</span>
+          <span class="leader-cell-right">${item.level}</span>
+          <span class="leader-cell-right">${item.lines}</span>
+          <span class="leader-date">${formatRecordDate(item.date)}</span>
+        </li>
+      `);
+    } else {
+      rows.push(`
+        <li class="leader-item empty">
+          <span class="leader-rank">${i + 1}</span>
+          <span>—</span>
+          <span class="leader-cell-right">—</span>
+          <span class="leader-cell-right">—</span>
+          <span class="leader-date">—</span>
+        </li>
+      `);
     }
-  } catch {
-    // ignore
   }
-  return null;
+  $('leaders-rows').innerHTML = rows.join('');
 }
 
-async function openTelegramAuthUrl(httpsUrl, tgUrl) {
-  const resolvedTg = tgUrl || deriveTgDeepLink(httpsUrl);
-  if (Capacitor.isNativePlatform()) {
-    try {
-      const res = await AppUpdater.openTelegramLink({
-        tgUrl: resolvedTg || '',
-        httpsUrl: httpsUrl || ''
-      });
-      if (res?.ok && res?.launchedApp) {
-        return { launched: true, method: res.method || 'tg_app' };
-      }
-      return {
-        launched: false,
-        reason: res?.reason || 'telegram_not_found',
-        debug: res?.debug || ''
-      };
-    } catch (err) {
-      if (resolvedTg) {
-        try {
-          const can = await AppLauncher.canOpenUrl({ url: resolvedTg });
-          if (can?.value) {
-            await AppLauncher.openUrl({ url: resolvedTg });
-            return { launched: true, method: 'applauncher_tg' };
-          }
-        } catch {
-          // do not auto-open browser
-        }
-      }
-      return {
-        launched: false,
-        reason: 'plugin_error',
-        debug: err?.message || ''
-      };
-    }
-  }
-
-  // Web browser environment: try tg:// without unconditional 600ms browser redirect
-  if (resolvedTg) {
-    window.location.href = resolvedTg;
-    return { launched: true, method: 'web_tg' };
-  }
-  return { launched: false, reason: 'no_tg_link', debug: '' };
-}
-
-async function openExternalUrl(url) {
-  if (Capacitor.isNativePlatform()) {
-    try {
-      await Browser.open({ url });
-      return;
-    } catch {
-      // ignore
-    }
-  }
-  window.open(url, '_blank', 'noopener,noreferrer');
-}
-
-async function runUpdateCheck(manual = false) {
-  if (typeof __APP_VERSION__ === 'undefined') return;
-  try {
-    if (manual) $('btn-check-update').textContent = 'Проверяем...';
-    const info = await checkForAppUpdate(__APP_VERSION__);
-    if (info.hasUpdate) {
-      state.updateInfo = info;
-      $('update-title').textContent = `Доступна версия v${info.version}`;
-      $('update-sub').textContent = `У вас v${__APP_VERSION__} · скачать APK`;
-      $('update-banner').classList.remove('hidden');
-    } else if (manual) {
-      $('btn-check-update').textContent = 'Последняя версия';
-      setTimeout(() => {
-        $('btn-check-update').textContent = 'Проверить обновления';
-      }, 2200);
-      return;
-    }
-  } catch {
-    if (manual) {
-      $('btn-check-update').textContent = 'Ошибка проверки';
-      setTimeout(() => {
-        $('btn-check-update').textContent = 'Проверить обновления';
-      }, 2200);
-      return;
-    }
-  }
-  if (manual) $('btn-check-update').textContent = 'Проверить обновления';
-}
-
-function updateProfileUI() {
-  const u = state.user;
-  if (!u) return;
-  $('profile-name').textContent = u.displayName;
-  $('profile-meta').textContent = state.offline
-    ? 'Офлайн режим'
-    : `Рейтинг ${u.rating} · ${u.isTelegram ? 'Telegram' : 'Гость'}`;
-  $('stat-best').textContent = String(u.bestScore || 0);
-  const w = u.wins || 0;
-  const l = u.losses || 0;
-  $('stat-wl').innerHTML = `${w} ${plural(w, 'победа', 'победы', 'побед')} &nbsp;&nbsp; ${l} ${plural(
-    l,
-    'поражение',
-    'поражения',
-    'поражений'
-  )}`;
+function renderSettings() {
+  $('val-sound').textContent = settings.sound ? 'Вкл' : 'Выкл';
+  $('val-vibration').textContent = settings.vibration ? 'Вкл' : 'Выкл';
+  $('val-buttons').textContent = settings.showButtons ? 'Вкл' : 'Выкл';
+  $('val-ghost').textContent = settings.showGhost ? 'Вкл' : 'Выкл';
 }
 
 function updateHud() {
   $('hud-score').textContent = String(engine.score);
   $('hud-lines').textContent = String(engine.lines);
   $('hud-level').textContent = String(engine.level);
-
-  const holdBtn = $('btn-hold-rail');
-  if (holdBtn) holdBtn.classList.toggle('used', !engine.canHold);
-
-  const bar = $('garbage-bar');
-  if (engine.mode === 'battle') {
-    bar.classList.remove('hidden');
-    const pct = Math.min(100, (engine.pendingGarbage / 12) * 100);
-    $('garbage-fill').style.height = `${pct}%`;
-    if (state.isMultiplayer) {
-      $('opponent-label').textContent = 'Отправлено';
-      $('opponent-score').textContent = String(engine.totalAttackSent);
-    }
-  } else {
-    bar.classList.add('hidden');
-    if (state.isMultiplayer) {
-      $('opponent-label').textContent = 'Соперник';
-      $('opponent-score').textContent = String(state.opponentScore);
-    }
-  }
 }
 
-// --- Light Minimalism Canvas Rendering ---
+// --- Canvas Rendering ---
 function drawFlatCell(ctx, x, y, size, color, ghost = false) {
   const pad = 1.5;
   const px = x * size + pad;
@@ -306,10 +224,13 @@ function drawFlatCell(ctx, x, y, size, color, ghost = false) {
   }
 }
 
-function renderMiniPiece(ctx, type, offsetY, boxW, cellSize) {
+function renderNextPiece(type) {
+  nextCtx.clearRect(0, 0, nextCanvas.width, nextCanvas.height);
   if (!type) return;
   const shape = SHAPES[type];
   const color = PIECE_COLORS[type];
+  const cellSize = 13;
+
   let minX = shape[0].length;
   let maxX = -1;
   let minY = shape.length;
@@ -325,14 +246,15 @@ function renderMiniPiece(ctx, type, offsetY, boxW, cellSize) {
     }
   }
   const w = (maxX - minX + 1) * cellSize;
-  const startX = Math.max(0, (boxW - w) / 2) - minX * cellSize;
-  const startY = offsetY - minY * cellSize;
+  const h = (maxY - minY + 1) * cellSize;
+  const startX = Math.max(0, (nextCanvas.width - w) / 2) - minX * cellSize;
+  const startY = Math.max(0, (nextCanvas.height - h) / 2) - minY * cellSize;
 
-  ctx.fillStyle = color;
+  nextCtx.fillStyle = color;
   for (let y = 0; y < shape.length; y++) {
     for (let x = 0; x < shape[y].length; x++) {
       if (!shape[y][x]) continue;
-      ctx.fillRect(
+      nextCtx.fillRect(
         startX + x * cellSize + 1,
         startY + y * cellSize + 1,
         cellSize - 2,
@@ -344,11 +266,9 @@ function renderMiniPiece(ctx, type, offsetY, boxW, cellSize) {
 
 function renderBoard() {
   const cell = boardCanvas.width / BOARD_WIDTH;
-  // Paper off-white field
   boardCtx.fillStyle = '#fffdf8';
   boardCtx.fillRect(0, 0, boardCanvas.width, boardCanvas.height);
 
-  // Crisp light grid
   boardCtx.strokeStyle = '#f1ece1';
   boardCtx.lineWidth = 1;
   for (let x = 1; x < BOARD_WIDTH; x++) {
@@ -364,13 +284,13 @@ function renderBoard() {
     boardCtx.stroke();
   }
 
-  // Giant subtle watermark level (or +points flash) behind blocks
+  // Watermark level numeral (or +points flash)
   boardCtx.save();
   boardCtx.textAlign = 'center';
   boardCtx.textBaseline = 'top';
   if (state.scoreFlash > 0) {
     boardCtx.fillStyle = '#17150f';
-    boardCtx.font = `900 ${Math.round(cell * 4.5)}px "Sofia Sans Extra Condensed", sans-serif`;
+    boardCtx.font = `900 ${Math.round(cell * 4.4)}px "Sofia Sans Extra Condensed", sans-serif`;
     boardCtx.fillText(`+${state.scoreFlash}`, boardCanvas.width / 2, cell * 4.5);
   } else {
     boardCtx.fillStyle = '#ece6d9';
@@ -384,21 +304,23 @@ function renderBoard() {
   for (let y = 0; y < BOARD_HEIGHT; y++) {
     for (let x = 0; x < BOARD_WIDTH; x++) {
       const code = engine.board[y][x];
-      if (code) drawFlatCell(boardCtx, x, y, cell, PIECE_COLORS[code] || '#6f6a5e', false);
+      if (code) drawFlatCell(boardCtx, x, y, cell, PIECE_COLORS[code], false);
     }
   }
 
   // Ghost + active piece
   if (engine.current && !engine.gameOver) {
-    const ghostY = engine.getGhostY();
     const { matrix, x: px, y: py, type } = engine.current;
     const color = PIECE_COLORS[type];
 
-    for (let y = 0; y < matrix.length; y++) {
-      for (let x = 0; x < matrix[y].length; x++) {
-        if (!matrix[y][x]) continue;
-        if (ghostY + y >= 0) {
-          drawFlatCell(boardCtx, px + x, ghostY + y, cell, color, true);
+    if (settings.showGhost) {
+      const ghostY = engine.getGhostY();
+      for (let y = 0; y < matrix.length; y++) {
+        for (let x = 0; x < matrix[y].length; x++) {
+          if (!matrix[y][x]) continue;
+          if (ghostY + y >= 0) {
+            drawFlatCell(boardCtx, px + x, ghostY + y, cell, color, true);
+          }
         }
       }
     }
@@ -413,44 +335,41 @@ function renderBoard() {
     }
   }
 
-  // Hold & Next (3 pieces)
-  holdCtx.clearRect(0, 0, holdCanvas.width, holdCanvas.height);
-  if (engine.holdType) {
-    renderMiniPiece(holdCtx, engine.holdType, 10, holdCanvas.width, 11);
-  }
-
-  nextCtx.clearRect(0, 0, nextCanvas.width, nextCanvas.height);
-  engine.queue.slice(0, 3).forEach((type, idx) => {
-    renderMiniPiece(nextCtx, type, 8 + idx * 48, nextCanvas.width, 11);
-  });
-
-  // Opponent mini board
-  if (state.isMultiplayer) {
-    const oc = oppCanvas.width / BOARD_WIDTH;
-    oppCtx.fillStyle = '#fffdf8';
-    oppCtx.fillRect(0, 0, oppCanvas.width, oppCanvas.height);
-    if (Array.isArray(state.opponentBoard)) {
-      for (let y = 0; y < Math.min(BOARD_HEIGHT, state.opponentBoard.length); y++) {
-        const row = state.opponentBoard[y];
-        for (let x = 0; x < BOARD_WIDTH; x++) {
-          const ch = row[x];
-          if (ch && ch !== '.') {
-            oppCtx.fillStyle = PIECE_COLORS[ch] || '#6f6a5e';
-            oppCtx.fillRect(x * oc + 0.5, y * oc + 0.5, oc - 1, oc - 1);
-          }
-        }
-      }
-    }
-  }
+  renderNextPiece(engine.getNextPiece());
 }
 
-// --- Game Loop & Logic ---
-function handleLockOutcome(res, prevScore = 0) {
+// --- Game Loop & Flow ---
+function openPoster({ tone, badge = '', title, subtitle, score, primaryText, secondaryText, mode }) {
+  state.posterMode = mode;
+  const el = $('poster-overlay');
+  el.classList.remove('poster-yellow', 'poster-red', 'hidden');
+  el.classList.add(`poster-${tone}`);
+
+  const badgeEl = $('poster-badge');
+  if (badge) {
+    badgeEl.textContent = badge;
+    badgeEl.classList.remove('hidden');
+  } else {
+    badgeEl.classList.add('hidden');
+  }
+
+  $('poster-title').textContent = title;
+  $('poster-sub').textContent = subtitle;
+  $('poster-score').textContent = String(score);
+  $('btn-poster-primary-text').textContent = primaryText;
+  $('btn-poster-secondary-text').textContent = secondaryText;
+}
+
+function hidePoster() {
+  $('poster-overlay').classList.add('hidden');
+  state.posterMode = null;
+}
+
+function handleLockOutcome(res) {
   if (!res) return;
   if (res.linesCleared > 0) {
-    const gained = Math.max(0, engine.score - prevScore);
-    if (gained > 0) {
-      state.scoreFlash = gained;
+    if (res.pointsGained > 0) {
+      state.scoreFlash = res.pointsGained;
       clearTimeout(state.scoreFlashTimer);
       state.scoreFlashTimer = setTimeout(() => {
         state.scoreFlash = 0;
@@ -460,92 +379,23 @@ function handleLockOutcome(res, prevScore = 0) {
     vibrate(res.linesCleared >= 4 ? 32 : 16);
     if (res.linesCleared === 4) showToast('ТЕТРИС!');
   }
-  if (res.garbageReceived > 0) {
-    sfx.garbage();
-    vibrate(24);
-    showToast(`+${res.garbageReceived} мусор`);
-  }
-  if (res.attackSent > 0 && state.isMultiplayer && engine.mode === 'battle') {
-    net.send({ type: 'attack', lines: res.attackSent });
-    showToast(`Отправлено ${res.attackSent}!`);
-  }
   if (res.gameOver) {
-    onLocalGameOver();
+    onGameOver();
   }
 }
 
-function syncStateToServer(force = false) {
-  if (!state.isMultiplayer) return;
-  const now = performance.now();
-  if (!force && now - state.lastSyncAt < 100) return;
-  state.lastSyncAt = now;
-  net.send({
-    type: 'state',
-    board: engine.serializeBoardCompact(),
-    score: engine.score,
-    lines: engine.lines,
-    level: engine.level
-  });
-}
-
-function hideAllPosters() {
-  $('poster-game').classList.add('hidden');
-  $('poster-code').classList.add('hidden');
-  $('poster-wait').classList.add('hidden');
-  $('poster-leaders').classList.add('hidden');
-}
-
-function openGamePoster({ tone = 'yellow', title, subtitle = '', score, showOpp = false, oppScore = 0, primaryText, showRestart = false, homeText = 'На главный экран', mode }) {
-  state.posterMode = mode;
-  const el = $('poster-game');
-  el.classList.remove('poster-yellow', 'poster-red', 'poster-blue', 'poster-ground', 'hidden');
-  el.classList.add(`poster-${tone}`);
-
-  $('poster-title').textContent = title;
-  $('poster-sub').textContent = subtitle;
-  $('poster-score').textContent = String(score);
-  $('poster-opp-line').classList.toggle('hidden', !showOpp);
-  $('poster-opp-score').textContent = String(oppScore);
-  $('btn-poster-primary-text').textContent = primaryText;
-  $('btn-poster-restart').classList.toggle('hidden', !showRestart);
-  $('btn-poster-home-text').textContent = homeText;
-}
-
-function startGame({ mode, seed, multiplayer = false, roomCode = null, opponent = null }) {
-  engine.reset(mode, seed ?? Date.now());
-  state.isMultiplayer = multiplayer;
-  state.roomCode = roomCode;
-  state.opponent = opponent;
-  state.opponentBoard = null;
-  state.opponentScore = 0;
+function startGame() {
+  engine.reset(Date.now());
   state.paused = false;
   state.running = true;
   state.softDropActive = false;
   state.scoreFlash = 0;
-  state.dropAcc = 0;
   state.lastTick = performance.now();
 
-  const roomTag = $('game-room-label');
-  if (roomCode) {
-    roomTag.textContent = `#${roomCode}`;
-    roomTag.classList.remove('hidden');
-  } else {
-    roomTag.classList.add('hidden');
-  }
-
-  $('opponent-top').classList.toggle('hidden', !multiplayer);
-  $('opponent-mini-wrap').classList.toggle('hidden', !multiplayer);
-  if (multiplayer && opponent) {
-    $('opponent-name').textContent = opponent.displayName;
-    $('opponent-score').textContent = '0';
-  }
-
-  hideAllPosters();
-  setStatus('lobby-status', '');
+  hidePoster();
   updateHud();
-  renderBoard();
   showScreen('game');
-  syncStateToServer(true);
+  renderBoard();
 
   cancelAnimationFrame(state.rafId);
   state.rafId = requestAnimationFrame(gameLoop);
@@ -564,16 +414,14 @@ function gameLoop(now) {
 
   if (!state.paused && !engine.gameOver) {
     const baseInterval = engine.getDropInterval();
-    const interval = state.softDropActive ? Math.min(75, baseInterval / 5) : baseInterval;
-    const prevScore = engine.score;
+    const interval = state.softDropActive ? Math.min(60, baseInterval / 6) : baseInterval;
     const res = engine.tick(dt, interval, state.softDropActive);
     if (res.locked) {
       state.softDropActive = false;
-      handleLockOutcome(res, prevScore);
+      handleLockOutcome(res);
     }
     if (res.moved || res.locked) {
       updateHud();
-      syncStateToServer(res.locked);
     }
   }
 
@@ -581,55 +429,58 @@ function gameLoop(now) {
   state.rafId = requestAnimationFrame(gameLoop);
 }
 
-async function onLocalGameOver() {
+function onGameOver() {
   sfx.gameOver();
+  vibrate(40);
   stopGameLoop();
 
-  if (state.isMultiplayer) {
-    net.send({
-      type: 'game_over',
-      score: engine.score,
-      lines: engine.lines
-    });
-    if (engine.mode === 'classic') {
-      openGamePoster({
-        tone: 'blue',
-        title: 'Финиш',
-        subtitle: 'Ждём окончания игры соперника...',
-        score: engine.score,
-        showOpp: true,
-        oppScore: state.opponentScore,
-        primaryText: 'На главный экран',
-        mode: 'waiting_opp'
-      });
-    }
-    return;
-  }
-
-  const prevBest = state.user?.bestScore || 0;
-  const isNewBest = engine.score > 0 && engine.score > prevBest;
-
-  if (!state.offline && state.user) {
-    const updated = await net.submitSoloScore(engine.score);
-    if (updated) {
-      state.user = updated;
-      updateProfileUI();
-    }
-  } else if (state.user) {
-    state.user.bestScore = Math.max(prevBest, engine.score);
-    updateProfileUI();
-  }
-
-  openGamePoster({
-    tone: isNewBest ? 'yellow' : 'red',
-    title: isNewBest ? 'Новый рекорд' : 'Игра окончена',
-    subtitle: isNewBest
-      ? `Линий: ${engine.lines} · Уровень ${engine.level}`
-      : `Рекорд ${state.user?.bestScore || 0} · Линий ${engine.lines}`,
+  const recorded = recordGameScore({
     score: engine.score,
-    primaryText: 'Ещё раз',
+    level: engine.level,
+    lines: engine.lines
+  });
+
+  state.lastNewRecordId = recorded.entryId;
+
+  let badge = '';
+  if (recorded.isNewBest) {
+    badge = 'НОВЫЙ РЕКОРД №1';
+  } else if (recorded.inTop10) {
+    badge = `МЕСТО #${recorded.rank} В ТОП-10`;
+  }
+
+  openPoster({
+    tone: recorded.isNewBest ? 'yellow' : 'red',
+    badge,
+    title: recorded.isNewBest ? 'Новый рекорд' : 'Игра окончена',
+    subtitle: `Уровень ${engine.level} · Линии ${engine.lines} · Рекорд ${recorded.bestScore}`,
+    score: engine.score,
+    primaryText: 'Играть ещё',
+    secondaryText: 'Лидерборд',
     mode: 'over'
   });
+}
+
+function pauseGame() {
+  if (!state.running || engine.gameOver || state.paused) return;
+  state.paused = true;
+  state.softDropActive = false;
+  openPoster({
+    tone: 'yellow',
+    title: 'Пауза',
+    subtitle: `Уровень ${engine.level} · Линии ${engine.lines}`,
+    score: engine.score,
+    primaryText: 'Продолжить',
+    secondaryText: 'Начать заново',
+    mode: 'pause'
+  });
+}
+
+function resumeGame() {
+  if (!state.running || engine.gameOver) return;
+  state.paused = false;
+  state.lastTick = performance.now();
+  hidePoster();
 }
 
 function performAction(action) {
@@ -649,8 +500,8 @@ function performAction(action) {
       highlightGesture('shift');
     }
   } else if (action === 'down') {
-    changed = engine.move(0, 1);
-    engine.gravityAcc = 0;
+    changed = engine.softDropStep();
+    if (changed) highlightGesture('soft');
   } else if (action === 'rotate') {
     changed = engine.rotate(1);
     if (changed) {
@@ -663,225 +514,63 @@ function performAction(action) {
       sfx.rotate();
       highlightGesture('rotate');
     }
-  } else if (action === 'hold') {
-    changed = engine.hold();
-    if (changed) {
-      sfx.move();
-      highlightGesture('hold');
-    }
   } else if (action === 'drop') {
-    const prevScore = engine.score;
     const res = engine.hardDrop();
     sfx.drop();
     vibrate(14);
     highlightGesture('drop');
-    handleLockOutcome(res, prevScore);
-    state.dropAcc = 0;
+    handleLockOutcome(res);
     changed = true;
   }
 
   if (changed) {
     updateHud();
     renderBoard();
-    syncStateToServer(action === 'drop');
   }
 }
 
-// --- WebSocket Events ---
-net.on('ws_open', () => setStatus('lobby-status', ''));
-
-net.on('ws_close', () => {
-  if (!state.offline && screens.lobby.classList.contains('active')) {
-    setStatus('lobby-status', 'Нет связи с сервером. Переподключение...', true);
-    setTimeout(() => {
-      if (state.user && !state.offline) net.connectWs();
-    }, 2500);
-  }
-});
-
-net.on('ws_message', (msg) => {
-  switch (msg.type) {
-    case 'queued':
-      hideAllPosters();
-      $('poster-wait').classList.remove('poster-blue', 'poster-red', 'hidden');
-      $('poster-wait').classList.add(msg.mode === 'battle' ? 'poster-red' : 'poster-blue');
-      $('wait-title').textContent = msg.mode === 'battle' ? 'Баттл' : 'Классика';
-      $('wait-sub').textContent = 'Ищем соперника...';
-      $('wait-code').classList.add('hidden');
-      break;
-    case 'room_created':
-      hideAllPosters();
-      $('poster-wait').classList.remove('poster-blue', 'poster-red', 'hidden');
-      $('poster-wait').classList.add(msg.mode === 'battle' ? 'poster-red' : 'poster-blue');
-      $('wait-title').textContent = 'Комната';
-      $('wait-sub').textContent = 'Отправьте этот код другу:';
-      $('wait-code').textContent = msg.code;
-      $('wait-code').classList.remove('hidden');
-      break;
-    case 'match_start':
-      startGame({
-        mode: msg.mode,
-        seed: msg.seed,
-        multiplayer: true,
-        roomCode: msg.code,
-        opponent: msg.opponent
-      });
-      break;
-    case 'opponent_state':
-      state.opponentBoard = msg.board;
-      state.opponentScore = msg.score || 0;
-      if (engine.mode !== 'battle') {
-        $('opponent-score').textContent = String(state.opponentScore);
-      }
-      break;
-    case 'garbage':
-      if (engine.mode === 'battle' && !engine.gameOver) {
-        engine.queueGarbage(msg.lines);
-        updateHud();
-        showToast(`+${msg.lines} мусор`);
-      }
-      break;
-    case 'opponent_finished':
-      showToast('Соперник завершил!');
-      break;
-    case 'match_end':
-      stopGameLoop();
-      openGamePoster({
-        tone: msg.draw ? 'yellow' : msg.youWon ? 'yellow' : 'red',
-        title: msg.draw ? 'Ничья' : msg.youWon ? 'Победа' : 'Поражение',
-        subtitle:
-          msg.reason === 'opponent_left'
-            ? 'Соперник покинул игру'
-            : msg.mode === 'battle'
-            ? 'Режим Баттл 1×1'
-            : 'Итог по очкам',
-        score: msg.yourScore,
-        showOpp: true,
-        oppScore: msg.opponentScore,
-        primaryText: 'Реванш',
-        mode: 'match_end'
-      });
-      net.getMe().then(({ user }) => {
-        state.user = user;
-        updateProfileUI();
-      }).catch(() => {});
-      break;
-    case 'rematch_requested':
-      showToast('Соперник хочет реванш!');
-      break;
-    case 'opponent_left':
-      showToast('Соперник вышел');
-      break;
-    case 'error':
-      if (!$('poster-code').classList.contains('hidden')) {
-        setStatus('code-error', msg.message || 'Ошибка', true);
-      } else {
-        hideAllPosters();
-        setStatus('lobby-status', msg.message || 'Ошибка сервера', true);
-      }
-      break;
-    default:
-      break;
-  }
-});
-
-// --- UI Wiring ---
-function enterLobby(user, isOffline = false) {
-  state.user = user;
-  state.offline = isOffline;
-  updateProfileUI();
-  hideAllPosters();
-  showScreen('lobby');
-  setStatus('lobby-status', '');
-  if (!isOffline) net.connectWs();
-}
-
-$('input-server-url').value = net.serverUrl;
-$('input-server-url').addEventListener('change', (e) => net.setServerUrl(e.target.value));
-
-$('btn-guest-login').addEventListener('click', async () => {
-  try {
-    setStatus('tg-auth-status', 'Подключаемся...');
-    const user = await net.loginGuest($('input-guest-name').value);
-    setStatus('tg-auth-status', '');
-    enterLobby(user, false);
-  } catch (err) {
-    setStatus('tg-auth-status', `Сервер недоступен (${err.message}). Доступна тренировка офлайн.`, true);
-  }
-});
-
-$('btn-tg-login').addEventListener('click', async () => {
-  try {
-    setStatus('tg-auth-status', 'Запрашиваем ссылку Telegram...');
-    const { code, deepLink, tgLink } = await net.startTelegramAuth();
-    const resolvedTgLink = tgLink || deriveTgDeepLink(deepLink);
-    const launch = await openTelegramAuthUrl(deepLink, resolvedTgLink);
-
-    const statusBox = $('tg-auth-status');
-    statusBox.classList.remove('hidden');
-
-    if (launch.launched) {
-      statusBox.classList.remove('error');
-      statusBox.innerHTML =
-        `Запрос отправлен в Telegram (${launch.method}). Нажмите <b>Start</b> в боте и вернитесь в игру.<br>` +
-        `<a id="tg-manual-link" href="${resolvedTgLink || deepLink}">Открыть Telegram ещё раз</a>`;
-    } else {
-      statusBox.classList.add('error');
-      const details = launch.debug ? ` (${launch.debug.trim()})` : '';
-      statusBox.innerHTML =
-        `Не удалось запустить приложение Telegram${details}. Убедитесь, что Telegram установлен.<br>` +
-        `<a id="tg-manual-link" href="${resolvedTgLink || deepLink}">Повторить запуск Telegram</a> · ` +
-        `<a id="tg-browser-link" href="${deepLink}">Открыть в браузере</a>`;
+// --- Auto-Updater (GitHub Releases APK) ---
+async function openExternalUrl(url) {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      await Browser.open({ url });
+      return;
+    } catch {
+      // ignore
     }
-
-    $('tg-manual-link')?.addEventListener('click', (e) => {
-      e.preventDefault();
-      openTelegramAuthUrl(deepLink, resolvedTgLink);
-    });
-    $('tg-browser-link')?.addEventListener('click', (e) => {
-      e.preventDefault();
-      openExternalUrl(deepLink);
-    });
-
-    clearInterval(state.tgPollTimer);
-    state.tgPollTimer = setInterval(async () => {
-      try {
-        const res = await net.pollTelegramAuth(code);
-        if (res.status === 'approved') {
-          clearInterval(state.tgPollTimer);
-          net.setToken(res.token);
-          setStatus('tg-auth-status', '');
-          enterLobby(res.user, false);
-        } else if (res.status === 'expired' || res.status === 'not_found') {
-          clearInterval(state.tgPollTimer);
-          setStatus('tg-auth-status', 'Код входа истёк. Попробуйте снова.', true);
-        }
-      } catch {
-        // retry
-      }
-    }, 2000);
-  } catch (err) {
-    setStatus('tg-auth-status', err.message, true);
   }
-});
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
 
-$('btn-auth-offline').addEventListener('click', () => {
-  enterLobby(
-    {
-      id: 0,
-      displayName: $('input-guest-name').value.trim() || 'Офлайн игрок',
-      rating: 1000,
-      wins: 0,
-      losses: 0,
-      bestScore: 0,
-      isGuest: true,
-      isTelegram: false
-    },
-    true
-  );
-});
+async function runUpdateCheck(manual = false) {
+  if (typeof __APP_VERSION__ === 'undefined') return;
+  try {
+    if (manual) $('val-update').textContent = 'Проверка...';
+    const info = await checkForAppUpdate(__APP_VERSION__);
+    if (info.hasUpdate) {
+      state.updateInfo = info;
+      $('update-title').textContent = `Доступна версия v${info.version}`;
+      $('update-sub').textContent = `У вас v${__APP_VERSION__} · скачать APK`;
+      $('update-banner').classList.remove('hidden');
+      if (manual) $('val-update').textContent = `v${info.version} →`;
+      return;
+    }
+    if (manual) {
+      $('val-update').textContent = 'Актуально';
+      setTimeout(() => {
+        $('val-update').textContent = 'GitHub →';
+      }, 2200);
+    }
+  } catch {
+    if (manual) {
+      $('val-update').textContent = 'Ошибка';
+      setTimeout(() => {
+        $('val-update').textContent = 'GitHub →';
+      }, 2200);
+    }
+  }
+}
 
-$('btn-check-update').addEventListener('click', () => runUpdateCheck(true));
 $('btn-update-close').addEventListener('click', () => $('update-banner').classList.add('hidden'));
 $('btn-update-download').addEventListener('click', async () => {
   const info = state.updateInfo;
@@ -927,170 +616,147 @@ $('btn-update-download').addEventListener('click', async () => {
   }
 });
 
-// Lobby mode selection
-document.querySelectorAll('.mode-option').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.mode-option').forEach((b) => {
-      const active = b === btn;
-      b.classList.toggle('active', active);
-      b.setAttribute('aria-checked', String(active));
-    });
-    state.selectedMode = btn.dataset.mode;
-    $('mode-description').textContent = MODE_DESC[state.selectedMode];
-    const slab = $('btn-quick-match');
-    slab.classList.toggle('slab-red', state.selectedMode === 'battle');
-    slab.classList.toggle('slab-blue', state.selectedMode !== 'battle');
-  });
+// --- UI Navigation & Settings ---
+$('btn-home-play').addEventListener('click', startGame);
+$('btn-home-leaders').addEventListener('click', () => {
+  state.leadersReturnTo = 'home';
+  showScreen('leaders');
+});
+$('btn-home-settings').addEventListener('click', () => showScreen('settings'));
+
+$('btn-leaders-back').addEventListener('click', () => {
+  if (state.leadersReturnTo === 'over') {
+    showScreen('game');
+    $('poster-overlay').classList.remove('hidden');
+  } else {
+    showScreen('home');
+  }
+});
+$('btn-leaders-play').addEventListener('click', startGame);
+
+$('btn-toggle-sound').addEventListener('click', () => {
+  settings.sound = !settings.sound;
+  sfx.muted = !settings.sound;
+  saveSettings(settings);
+  renderSettings();
 });
 
-$('btn-quick-match').addEventListener('click', () => {
-  if (state.offline) {
-    setStatus('lobby-status', 'Онлайн-матч недоступен в офлайн-режиме.', true);
+$('btn-toggle-vibration').addEventListener('click', () => {
+  settings.vibration = !settings.vibration;
+  saveSettings(settings);
+  if (settings.vibration) vibrate(15);
+  renderSettings();
+});
+
+$('btn-toggle-buttons').addEventListener('click', () => {
+  settings.showButtons = !settings.showButtons;
+  saveSettings(settings);
+  renderSettings();
+});
+
+$('btn-toggle-ghost').addEventListener('click', () => {
+  settings.showGhost = !settings.showGhost;
+  saveSettings(settings);
+  renderSettings();
+});
+
+$('btn-check-update').addEventListener('click', () => runUpdateCheck(true));
+
+$('btn-reset-records').addEventListener('click', () => {
+  if (!state.resetConfirmArmed) {
+    state.resetConfirmArmed = true;
+    $('reset-records-label').textContent = 'Нажмите ещё раз для очистки';
+    clearTimeout(state.resetConfirmTimer);
+    state.resetConfirmTimer = setTimeout(() => {
+      state.resetConfirmArmed = false;
+      $('reset-records-label').textContent = 'Очистить таблицу рекордов';
+    }, 3000);
     return;
   }
-  net.connectWs();
-  net.send({ type: 'quick_match', mode: state.selectedMode });
+  clearTimeout(state.resetConfirmTimer);
+  state.resetConfirmArmed = false;
+  clearLeaderboard();
+  state.lastNewRecordId = null;
+  $('reset-records-label').textContent = 'Рекорды очищены';
+  setTimeout(() => {
+    $('reset-records-label').textContent = 'Очистить таблицу рекордов';
+  }, 1600);
 });
 
-$('btn-create-room').addEventListener('click', () => {
-  if (state.offline) {
-    setStatus('lobby-status', 'Комнаты недоступны в офлайн-режиме.', true);
-    return;
-  }
-  net.connectWs();
-  net.send({ type: 'create_room', mode: state.selectedMode });
-});
+$('btn-settings-back').addEventListener('click', () => showScreen('home'));
 
-$('btn-open-join').addEventListener('click', () => {
-  if (state.offline) {
-    setStatus('lobby-status', 'Комнаты недоступны в офлайн-режиме.', true);
-    return;
-  }
-  setStatus('code-error', '');
-  $('input-room-code').value = '';
-  $('poster-code').classList.remove('hidden');
-  $('input-room-code').focus();
-});
-
-$('btn-join-room').addEventListener('click', () => {
-  const code = $('input-room-code').value.trim().toUpperCase();
-  if (code.length < 4) {
-    setStatus('code-error', 'Введите 4-значный код комнаты.', true);
-    return;
-  }
-  net.connectWs();
-  net.send({ type: 'join_room', code });
-});
-
-$('btn-close-code').addEventListener('click', () => $('poster-code').classList.add('hidden'));
-
-$('btn-cancel-wait').addEventListener('click', () => {
-  net.send({ type: 'cancel_queue' });
-  net.send({ type: 'leave_room' });
-  $('poster-wait').classList.add('hidden');
-});
-
-$('btn-play-solo').addEventListener('click', () => {
-  startGame({ mode: state.selectedMode, seed: Date.now(), multiplayer: false });
-});
-
-$('btn-logout').addEventListener('click', () => {
-  stopGameLoop();
-  net.disconnectWs();
-  net.setToken(null);
-  state.user = null;
-  state.offline = false;
-  hideAllPosters();
-  showScreen('auth');
-});
-
-$('btn-open-leaders').addEventListener('click', async () => {
-  $('poster-leaders').classList.remove('hidden');
-  const list = $('leaders-list');
-  if (state.offline) {
-    list.textContent = 'Таблица лидеров доступна в онлайн-режиме.';
-    return;
-  }
-  list.textContent = 'Загрузка...';
-  try {
-    const rows = await net.getLeaderboard();
-    list.innerHTML = rows.length
-      ? rows
-          .map(
-            (u, i) => `
-          <div class="leader-row">
-            <span>${i + 1}. ${u.displayName} ${u.isTelegram ? '✈️' : ''}</span>
-            <strong>${u.bestScore}</strong>
-          </div>`
-          )
-          .join('')
-      : 'Пока нет игроков';
-  } catch (err) {
-    list.textContent = `Ошибка: ${err.message}`;
-  }
-});
-
-$('btn-close-leaders').addEventListener('click', () => $('poster-leaders').classList.add('hidden'));
-
-// Game footer & poster buttons
-$('btn-hold-rail').addEventListener('pointerdown', (e) => e.stopPropagation());
-$('btn-hold-rail').addEventListener('click', () => performAction('hold'));
-
-$('btn-mute').addEventListener('pointerdown', (e) => e.stopPropagation());
-$('btn-mute').addEventListener('click', () => {
-  sfx.muted = !sfx.muted;
-  $('btn-mute').textContent = sfx.muted ? '🔇' : '🔊';
-});
-
+// Pause & Poster Overlay buttons
 $('btn-pause').addEventListener('pointerdown', (e) => e.stopPropagation());
-$('btn-pause').addEventListener('click', () => {
-  if (!state.running) return;
-  if (!state.isMultiplayer) state.paused = true;
-  openGamePoster({
-    tone: 'yellow',
-    title: 'Пауза',
-    subtitle: state.isMultiplayer ? 'Онлайн-матч продолжается' : `Уровень ${engine.level} · Линий ${engine.lines}`,
-    score: engine.score,
-    primaryText: 'Продолжить',
-    showRestart: !state.isMultiplayer,
-    homeText: state.isMultiplayer ? 'Сдаться и выйти' : 'На главный экран',
-    mode: 'pause'
-  });
-});
+$('btn-pause').addEventListener('click', pauseGame);
 
 $('btn-poster-primary').addEventListener('click', () => {
   if (state.posterMode === 'pause') {
-    state.paused = false;
-    $('poster-game').classList.add('hidden');
-  } else if (state.posterMode === 'over') {
-    startGame({ mode: state.selectedMode, seed: Date.now(), multiplayer: false });
-  } else if (state.posterMode === 'match_end') {
-    net.send({ type: 'rematch' });
-    $('btn-poster-primary-text').textContent = 'Ждём соперника...';
-  } else if (state.posterMode === 'waiting_opp') {
-    $('btn-poster-home').click();
+    resumeGame();
+  } else {
+    startGame();
   }
 });
 
-$('btn-poster-restart').addEventListener('click', () => {
-  startGame({ mode: state.selectedMode, seed: Date.now(), multiplayer: false });
+$('btn-poster-secondary').addEventListener('click', () => {
+  if (state.posterMode === 'pause') {
+    startGame();
+  } else {
+    state.leadersReturnTo = 'over';
+    $('poster-overlay').classList.add('hidden');
+    showScreen('leaders');
+  }
 });
 
 $('btn-poster-home').addEventListener('click', () => {
   stopGameLoop();
-  if (state.isMultiplayer) net.send({ type: 'leave_room' });
-  state.isMultiplayer = false;
-  hideAllPosters();
-  showScreen('lobby');
+  hidePoster();
+  showScreen('home');
 });
 
-// --- Whole-screen Gestures with Strict Deadzone & Angle-Based Axis Locking ---
+// Auto-pause when switching away from the app
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && state.running && !state.paused && !engine.gameOver) {
+    pauseGame();
+  }
+});
+
+// --- On-screen Control Pad (with DAS/ARR hold repeat for Left / Right / Soft Drop) ---
+document.querySelectorAll('.pad-btn').forEach((btn) => {
+  const action = btn.dataset.action;
+  let delayTimer = null;
+  let repeatTimer = null;
+
+  const stopRepeat = () => {
+    clearTimeout(delayTimer);
+    clearInterval(repeatTimer);
+    delayTimer = null;
+    repeatTimer = null;
+  };
+
+  btn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    performAction(action);
+    if (action === 'left' || action === 'right' || action === 'down') {
+      stopRepeat();
+      delayTimer = setTimeout(() => {
+        repeatTimer = setInterval(() => performAction(action), action === 'down' ? 45 : 55);
+      }, 135);
+    }
+  });
+
+  btn.addEventListener('pointerup', stopRepeat);
+  btn.addEventListener('pointercancel', stopRepeat);
+  btn.addEventListener('pointerleave', stopRepeat);
+});
+
+// --- Touch Gestures on Board & Stage (Strict Deadzone + Angle-Based Axis Lock) ---
 const gameScreen = $('screen-game');
-const GESTURE_DEADZONE = 14; // px before locking an axis
-const HORIZ_LOCK_DEG = 35;   // <= 35 deg from X axis -> hard-lock horizontal
-const VERT_LOCK_DEG = 60;    // >= 60 deg from X axis -> hard-lock vertical
-const STEP_X = 30;           // px per column shift
-const STEP_Y = 34;           // px per soft-drop step when dragging slowly down
+const GESTURE_DEADZONE = 14;
+const HORIZ_LOCK_DEG = 35;
+const VERT_LOCK_DEG = 60;
+const STEP_X = 30;
+const STEP_Y = 32;
 
 let dragState = null;
 let holdDropTimer = null;
@@ -1114,7 +780,7 @@ gameScreen.addEventListener('pointerdown', (e) => {
     startY: e.clientY,
     stepX: e.clientX,
     stepY: e.clientY,
-    axis: null, // 'x' | 'y' — locked until pointerup
+    axis: null,
     moved: false,
     softDroppedByDrag: false,
     startTime: performance.now()
@@ -1124,6 +790,7 @@ gameScreen.addEventListener('pointerdown', (e) => {
   holdDropTimer = setTimeout(() => {
     if (dragState && !dragState.moved && !dragState.axis) {
       state.softDropActive = true;
+      highlightGesture('soft');
       vibrate(8);
     }
   }, 240);
@@ -1135,7 +802,6 @@ gameScreen.addEventListener('pointermove', (e) => {
   const dy = e.clientY - dragState.startY;
   const dist = Math.hypot(dx, dy);
 
-  // Stay inside deadzone until initial vector is clear
   if (!dragState.axis) {
     if (dist < GESTURE_DEADZONE) return;
 
@@ -1151,7 +817,6 @@ gameScreen.addEventListener('pointermove', (e) => {
       dragState.axis = 'y';
       dragState.stepY = dragState.startY;
     } else if (dist >= 28) {
-      // Diagonal arc (35..60 deg): safely prefer horizontal so thumb arcs never cause accidental Hard Drops
       dragState.axis = 'x';
       dragState.stepX = dragState.startX;
     } else {
@@ -1159,7 +824,6 @@ gameScreen.addEventListener('pointermove', (e) => {
     }
   }
 
-  // Hard axis lock: while 'x', vertical actions are completely ignored until finger lifts
   if (dragState.axis === 'x') {
     while (Math.abs(e.clientX - dragState.stepX) >= STEP_X) {
       const dir = Math.sign(e.clientX - dragState.stepX);
@@ -1167,9 +831,8 @@ gameScreen.addEventListener('pointermove', (e) => {
       performAction(dir > 0 ? 'right' : 'left');
     }
   } else if (dragState.axis === 'y') {
-    // Slow deliberate downward drag steps the piece smoothly; fast downward flick triggers Hard Drop on pointerup
     const elapsed = performance.now() - dragState.startTime;
-    if (elapsed > 220 && e.clientY - dragState.stepY >= STEP_Y) {
+    if (elapsed > 210 && e.clientY - dragState.stepY >= STEP_Y) {
       while (e.clientY - dragState.stepY >= STEP_Y) {
         dragState.stepY += STEP_Y;
         dragState.softDroppedByDrag = true;
@@ -1194,12 +857,9 @@ gameScreen.addEventListener('pointerup', (e) => {
   if (!axis && !moved && Math.hypot(dx, dy) < GESTURE_DEADZONE && dt < 260) {
     performAction('rotate');
   } else if (axis === 'y') {
-    // Require clearly vertical flick for Hard Drop / Hold
     const isClearlyVertical = Math.abs(dy) > Math.abs(dx) * 1.6;
     if (isClearlyVertical && dy > 56 && dt < 320) {
       performAction('drop');
-    } else if (isClearlyVertical && dy < -52 && dt < 350) {
-      performAction('hold');
     }
   }
 });
@@ -1208,7 +868,16 @@ gameScreen.addEventListener('pointercancel', clearTouch);
 
 // --- Keyboard Controls ---
 window.addEventListener('keydown', (e) => {
-  if (!state.running) return;
+  if (e.code === 'KeyP' || e.code === 'Escape') {
+    if (state.running && !engine.gameOver) {
+      e.preventDefault();
+      if (state.paused) resumeGame();
+      else pauseGame();
+    }
+    return;
+  }
+
+  if (!state.running || state.paused || engine.gameOver) return;
   if (['ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp', 'Space'].includes(e.code)) {
     e.preventDefault();
   }
@@ -1218,12 +887,10 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'ArrowUp' || e.code === 'KeyX' || e.code === 'KeyW') performAction('rotate');
   else if (e.code === 'KeyZ') performAction('rotate_ccw');
   else if (e.code === 'Space') performAction('drop');
-  else if (e.code === 'KeyC' || e.code === 'ShiftLeft') performAction('hold');
-  else if (e.code === 'KeyP' || e.code === 'Escape') $('btn-pause').click();
 });
 
 // --- Bootstrap ---
-async function bootstrap() {
+function bootstrap() {
   const verEl = $('app-version');
   if (verEl && typeof __APP_VERSION__ !== 'undefined') {
     verEl.textContent = `v${__APP_VERSION__}`;
@@ -1233,34 +900,10 @@ async function bootstrap() {
     AppUpdater.cleanupTempApks().catch(() => {});
   }
 
+  renderHomeSummary();
+  renderSettings();
+  showScreen('home');
   runUpdateCheck(false);
-
-  try {
-    const tgApp = window.Telegram?.WebApp;
-    if (tgApp) {
-      tgApp.ready();
-      tgApp.expand();
-      if (tgApp.initData) {
-        const user = await net.loginTelegramWebApp(tgApp.initData);
-        enterLobby(user, false);
-        return;
-      }
-    }
-  } catch {
-    // fallback
-  }
-
-  if (net.token) {
-    try {
-      const { user } = await net.getMe();
-      enterLobby(user, false);
-      return;
-    } catch {
-      net.setToken(null);
-    }
-  }
-
-  showScreen('auth');
 }
 
 bootstrap();

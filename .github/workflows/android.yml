@@ -47,7 +47,7 @@ jobs:
           SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
 
-      - name: Run shared engine tests
+      - name: Run engine and leaderboard tests
         run: node --test shared/tetris-core.test.js
 
       - name: Install client dependencies
@@ -73,23 +73,16 @@ jobs:
           cp android-extras/AppUpdaterPlugin.java "$PKG_DIR/AppUpdaterPlugin.java"
           cp android-extras/MainActivity.java "$PKG_DIR/MainActivity.java"
 
-      - name: Configure Android manifest (Telegram intents, install permission, file provider, SemVer)
+      - name: Configure Android manifest (install permission, file provider, SemVer)
         working-directory: client
         env:
           APP_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if ! grep -q "usesCleartextTraffic" "$MANIFEST"; then
-            sed -i 's/<application /<application android:usesCleartextTraffic="true" /' "$MANIFEST"
-          fi
           if ! grep -q "REQUEST_INSTALL_PACKAGES" "$MANIFEST"; then
             sed -i 's|</manifest>|    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n</manifest>|' "$MANIFEST"
           fi
-          if ! grep -q "android:scheme=\"tg\"" "$MANIFEST"; then
-            sed -i 's|</manifest>|    <queries>\n        <package android:name="org.telegram.messenger" />\n        <package android:name="org.telegram.messenger.web" />\n        <package android:name="org.thunderdog.challegram" />\n        <package android:name="org.telegram.plus" />\n        <package android:name="com.radolyn.ayugram" />\n        <package android:name="nekox.messenger" />\n        <package android:name="xyz.nextalone.nagram" />\n        <package android:name="app.nicegram" />\n        <package android:name="org.vidogram.messenger" />\n        <intent>\n            <action android:name="android.intent.action.VIEW" />\n            <category android:name="android.intent.category.BROWSABLE" />\n            <data android:scheme="tg" />\n        </intent>\n        <intent>\n            <action android:name="android.intent.action.VIEW" />\n            <category android:name="android.intent.category.BROWSABLE" />\n            <data android:scheme="https" />\n        </intent>\n    </queries>\n</manifest>|' "$MANIFEST"
-          fi
 
-          # Ensure FileProvider allows sharing cached APK updates
           FILE_PATHS="android/app/src/main/res/xml/file_paths.xml"
           if [ -f "$FILE_PATHS" ] && ! grep -q 'name="updates"' "$FILE_PATHS"; then
             sed -i 's|</paths>|    <cache-path name="updates" path="updates/" />\n</paths>|' "$FILE_PATHS"
@@ -98,8 +91,8 @@ jobs:
           GRADLE_FILE="android/app/build.gradle"
           if [ -f "$GRADLE_FILE" ]; then
             sed -i "s/versionName \"[^\"]*\"/versionName \"${APP_VERSION}\"/" "$GRADLE_FILE"
-            VERSION_CODE=$(echo "$APP_VERSION" | grep -oE 'dev\.([0-9]+)' | cut -d. -f2 || echo "1")
-            sed -i "s/versionCode [0-9]\+/versionCode ${VERSION_CODE:-1}/" "$GRADLE_FILE"
+            VERSION_CODE=$(echo "$APP_VERSION" | grep -oE 'dev\.([0-9]+)' | cut -d. -f2 || echo "10")
+            sed -i "s/versionCode [0-9]\+/versionCode ${VERSION_CODE:-10}/" "$GRADLE_FILE"
           fi
 
       - name: Configure permanent signing keystore from GitHub Secrets
@@ -131,7 +124,7 @@ jobs:
             fs.writeFileSync(file, g);
           '
 
-      - name: Build signed Debug APK
+      - name: Build signed APK
         working-directory: client/android
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -143,13 +136,13 @@ jobs:
 
       - name: Copy APK with SemVer filename
         run: |
-          cp client/android/app/build/outputs/apk/debug/app-debug.apk "tetris-online-v${{ steps.meta.outputs.version }}.apk"
+          cp client/android/app/build/outputs/apk/debug/app-debug.apk "tetris-classic-v${{ steps.meta.outputs.version }}.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: tetris-online-v${{ steps.meta.outputs.version }}-apk
-          path: tetris-online-v${{ steps.meta.outputs.version }}.apk
+          name: tetris-classic-v${{ steps.meta.outputs.version }}-apk
+          path: tetris-classic-v${{ steps.meta.outputs.version }}.apk
           retention-days: 30
 
       - name: Extract release notes from CHANGELOG.md
@@ -171,7 +164,7 @@ jobs:
             if (!body) {
               body = "Сборка Android APK `v" + ver + "`.";
             }
-            body += `\n\n---\nСкачайте \`tetris-online-v${ver}.apk\` ниже и установите на Android.`;
+            body += `\n\n---\nСкачайте \`tetris-classic-v${ver}.apk\` ниже и установите на Android.`;
             fs.writeFileSync("/tmp/release-notes.md", body + "\n");
           '
 
@@ -180,7 +173,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.meta.outputs.version }}
-          name: Tetris Online v${{ steps.meta.outputs.version }}
+          name: Tetris Classic v${{ steps.meta.outputs.version }}
           body_path: /tmp/release-notes.md
-          files: tetris-online-v${{ steps.meta.outputs.version }}.apk
+          files: tetris-classic-v${{ steps.meta.outputs.version }}.apk
           prerelease: ${{ steps.meta.outputs.prerelease }}

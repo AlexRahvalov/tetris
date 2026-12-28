@@ -1,12 +1,5 @@
 {
   "appId": "com.alexrahvalov.tetris",
-  "appName": "Tetris Online",
-  "webDir": "dist",
-  "server": {
-    "androidScheme": "https",
-    "cleartext": true
-  },
-  "android": {
-    "allowMixedContent": true
-  }
+  "appName": "Тетрис",
+  "webDir": "dist"
 }
