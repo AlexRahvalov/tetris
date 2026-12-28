@@ -88,7 +88,8 @@ app.post('/api/auth/telegram/start', (_req, res) => {
   }
   const { code, expiresAt } = createTelegramAuthCode();
   const deepLink = `https://t.me/${TELEGRAM_BOT_USERNAME}?start=auth_${code}`;
-  res.json({ code, deepLink, expiresAt });
+  const tgLink = `tg://resolve?domain=${TELEGRAM_BOT_USERNAME}&start=auth_${code}`;
+  res.json({ code, deepLink, tgLink, expiresAt });
 });
 
 app.get('/api/auth/telegram/poll', (req, res) => {

@@ -1,4 +1,6 @@
 import './styles.css';
+import { Capacitor } from '@capacitor/core';
+import { Browser } from '@capacitor/browser';
 import {
   BOARD_WIDTH,
   BOARD_HEIGHT,
@@ -8,6 +10,7 @@ import {
 } from '@shared/tetris-core.js';
 import { sfx } from './audio.js';
 import { NetworkClient } from './network.js';
+import { checkForAppUpdate } from './updater.js';
 
 const net = new NetworkClient();
 
@@ -22,6 +25,8 @@ const state = {
   opponentScore: 0,
   paused: false,
   running: false,
+  softDropActive: false,
+  updateInfo: null,
   rafId: 0,
   lastTick: 0,
   dropAcc: 0,
@@ -50,9 +55,91 @@ const oppCtx = oppCanvas.getContext('2d');
 
 const $ = (id) => document.getElementById(id);
 
+function fitBoardCanvas() {
+  const wrap = boardCanvas.parentElement;
+  if (!wrap) return;
+  const availW = Math.max(120, wrap.clientWidth - (engine.mode === 'battle' ? 14 : 4));
+  const availH = Math.max(240, wrap.clientHeight - 4);
+  const cell = Math.max(12, Math.floor(Math.min(availW / BOARD_WIDTH, availH / BOARD_HEIGHT)));
+  const cssW = cell * BOARD_WIDTH;
+  const cssH = cell * BOARD_HEIGHT;
+  boardCanvas.style.width = `${cssW}px`;
+  boardCanvas.style.height = `${cssH}px`;
+  const bar = $('garbage-bar');
+  if (bar) bar.style.height = `${cssH}px`;
+}
+
 function showScreen(name) {
   for (const [key, el] of Object.entries(screens)) {
     el.classList.toggle('active', key === name);
+  }
+  if (name === 'game') {
+    requestAnimationFrame(fitBoardCanvas);
+  }
+}
+
+window.addEventListener('resize', () => {
+  if (screens.game.classList.contains('active')) fitBoardCanvas();
+});
+
+async function openExternalUrl(url, preferNativeScheme = null) {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      // On Android, opening tg:// directly via an anchor triggers the Telegram app intent
+      if (preferNativeScheme) {
+        const a = document.createElement('a');
+        a.href = preferNativeScheme;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        return;
+      }
+      await Browser.open({ url });
+      return;
+    } catch {
+      // fall back to Browser.open
+      try {
+        await Browser.open({ url });
+        return;
+      } catch {
+        // ignore
+      }
+    }
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+async function runUpdateCheck(manual = false) {
+  if (typeof __APP_VERSION__ === 'undefined') return;
+  try {
+    if (manual) {
+      $('btn-check-update').textContent = 'Проверяем...';
+    }
+    const info = await checkForAppUpdate(__APP_VERSION__);
+    if (info.hasUpdate) {
+      state.updateInfo = info;
+      $('update-title').textContent = `Доступна версия v${info.version}`;
+      $('update-sub').textContent = `У вас v${__APP_VERSION__} · скачать APK с GitHub`;
+      $('update-banner').classList.remove('hidden');
+    } else if (manual) {
+      $('btn-check-update').textContent = 'У вас последняя версия';
+      setTimeout(() => {
+        $('btn-check-update').textContent = 'Проверить обновления';
+      }, 2500);
+      return;
+    }
+  } catch {
+    if (manual) {
+      $('btn-check-update').textContent = 'Ошибка проверки';
+      setTimeout(() => {
+        $('btn-check-update').textContent = 'Проверить обновления';
+      }, 2500);
+      return;
+    }
+  }
+  if (manual) {
+    $('btn-check-update').textContent = 'Проверить обновления';
   }
 }
 
@@ -340,12 +427,16 @@ function gameLoop(now) {
 
   if (!state.paused && !engine.gameOver) {
     state.dropAcc += dt;
-    const interval = engine.getDropInterval();
+    const baseInterval = engine.getDropInterval();
+    const interval = state.softDropActive ? Math.min(45, baseInterval / 8) : baseInterval;
     if (state.dropAcc >= interval) {
       state.dropAcc -= interval;
       const res = engine.stepDown();
       if (res.locked) {
+        state.softDropActive = false;
         handleLockOutcome(res);
+      } else if (state.softDropActive) {
+        engine.score += 1;
       }
       updateHud();
       syncStateToServer(res.locked);
@@ -575,12 +666,12 @@ $('btn-guest-login').addEventListener('click', async () => {
 $('btn-tg-login').addEventListener('click', async () => {
   try {
     setStatus('tg-auth-status', 'Создаём ссылку для входа через Telegram...');
-    const { code, deepLink } = await net.startTelegramAuth();
-    setStatus(
-      'tg-auth-status',
-      'Открыт Telegram — нажмите «Запустить» (Start) в боте для подтверждения.'
-    );
-    window.open(deepLink, '_blank');
+    const { code, deepLink, tgLink } = await net.startTelegramAuth();
+    const statusBox = $('tg-auth-status');
+    statusBox.classList.remove('hidden', 'error');
+    statusBox.innerHTML = `Открываем Telegram... Нажмите <b>Start</b> в боте.<br><a href="${tgLink || deepLink}" target="_blank" rel="noopener">Открыть Telegram вручную</a>`;
+
+    openExternalUrl(deepLink, tgLink);
 
     clearInterval(state.tgPollTimer);
     state.tgPollTimer = setInterval(async () => {
@@ -601,6 +692,16 @@ $('btn-tg-login').addEventListener('click', async () => {
     }, 2000);
   } catch (err) {
     setStatus('tg-auth-status', err.message, true);
+  }
+});
+
+$('btn-check-update').addEventListener('click', () => runUpdateCheck(true));
+$('btn-update-close').addEventListener('click', () => $('update-banner').classList.add('hidden'));
+$('btn-update-download').addEventListener('click', () => {
+  if (state.updateInfo?.apkUrl) {
+    openExternalUrl(state.updateInfo.apkUrl);
+  } else if (state.updateInfo?.releaseUrl) {
+    openExternalUrl(state.updateInfo.releaseUrl);
   }
 });
 
@@ -756,8 +857,8 @@ document.querySelectorAll('.ctrl-btn').forEach((btn) => {
     if (action === 'left' || action === 'right' || action === 'down') {
       stopRepeat();
       delayTimer = setTimeout(() => {
-        repeatTimer = setInterval(() => performAction(action), action === 'down' ? 55 : 85);
-      }, 160);
+        repeatTimer = setInterval(() => performAction(action), action === 'down' ? 40 : 48);
+      }, 120);
     }
   });
   btn.addEventListener('pointerup', stopRepeat);
@@ -765,27 +866,102 @@ document.querySelectorAll('.ctrl-btn').forEach((btn) => {
   btn.addEventListener('pointerleave', stopRepeat);
 });
 
-// --- Swipe Gestures on Board ---
-let touchStart = null;
-boardCanvas.addEventListener('pointerdown', (e) => {
-  touchStart = { x: e.clientX, y: e.clientY, t: Date.now() };
-});
-boardCanvas.addEventListener('pointerup', (e) => {
-  if (!touchStart) return;
-  const dx = e.clientX - touchStart.x;
-  const dy = e.clientY - touchStart.y;
-  const dt = Date.now() - touchStart.t;
-  touchStart = null;
+// --- Continuous Touch Gestures & Hold-to-Soft-Drop on Board ---
+let dragState = null;
+let holdDropTimer = null;
 
-  if (Math.abs(dx) < 18 && Math.abs(dy) < 18 && dt < 220) {
-    performAction('rotate');
-  } else if (Math.abs(dx) > Math.abs(dy)) {
-    if (dx > 28) performAction('right');
-    else if (dx < -28) performAction('left');
-  } else {
-    if (dy > 55) performAction('drop');
-    else if (dy > 24) performAction('down');
+function clearBoardTouch() {
+  clearTimeout(holdDropTimer);
+  holdDropTimer = null;
+  state.softDropActive = false;
+  dragState = null;
+}
+
+boardCanvas.addEventListener('pointerdown', (e) => {
+  if (!state.running || state.paused || engine.gameOver) return;
+  e.preventDefault();
+  boardCanvas.setPointerCapture?.(e.pointerId);
+  const now = performance.now();
+  dragState = {
+    startX: e.clientX,
+    startY: e.clientY,
+    lastX: e.clientX,
+    lastY: e.clientY,
+    accX: 0,
+    accY: 0,
+    moved: false,
+    startTime: now
+  };
+  clearTimeout(holdDropTimer);
+  holdDropTimer = setTimeout(() => {
+    if (dragState && !dragState.moved) {
+      state.softDropActive = true;
+      vibrate(10);
+    }
+  }, 170);
+});
+
+boardCanvas.addEventListener('pointermove', (e) => {
+  if (!dragState || !state.running || state.paused || engine.gameOver) return;
+  e.preventDefault();
+  const rect = boardCanvas.getBoundingClientRect();
+  const stepX = Math.max(18, (rect.width / BOARD_WIDTH) * 0.85);
+  const stepY = Math.max(18, (rect.height / BOARD_HEIGHT) * 0.9);
+
+  const dx = e.clientX - dragState.lastX;
+  const dy = e.clientY - dragState.lastY;
+  dragState.lastX = e.clientX;
+  dragState.lastY = e.clientY;
+  dragState.accX += dx;
+  dragState.accY += dy;
+
+  if (
+    Math.abs(e.clientX - dragState.startX) > 12 ||
+    Math.abs(e.clientY - dragState.startY) > 12
+  ) {
+    dragState.moved = true;
+    clearTimeout(holdDropTimer);
+    holdDropTimer = null;
   }
+
+  while (dragState.accX >= stepX) {
+    performAction('right');
+    dragState.accX -= stepX;
+  }
+  while (dragState.accX <= -stepX) {
+    performAction('left');
+    dragState.accX += stepX;
+  }
+  while (dragState.accY >= stepY) {
+    performAction('down');
+    dragState.accY -= stepY;
+  }
+});
+
+boardCanvas.addEventListener('pointerup', (e) => {
+  if (!dragState) {
+    clearBoardTouch();
+    return;
+  }
+  const dt = performance.now() - dragState.startTime;
+  const totalDx = e.clientX - dragState.startX;
+  const totalDy = e.clientY - dragState.startY;
+  const wasHoldingDrop = state.softDropActive;
+  const wasMoved = dragState.moved;
+  clearBoardTouch();
+
+  if (wasHoldingDrop) return;
+
+  if (!wasMoved && Math.abs(totalDx) < 14 && Math.abs(totalDy) < 14 && dt < 220) {
+    performAction('rotate');
+  } else if (totalDy > 65 && totalDy > Math.abs(totalDx) * 1.6 && dt < 220) {
+    performAction('drop');
+  }
+});
+
+boardCanvas.addEventListener('pointercancel', clearBoardTouch);
+boardCanvas.addEventListener('pointerleave', (e) => {
+  if (e.buttons === 0) clearBoardTouch();
 });
 
 // --- Keyboard Controls ---
@@ -836,6 +1012,7 @@ async function bootstrap() {
     verEl.textContent = `v${__APP_VERSION__}`;
   }
 
+  runUpdateCheck(false);
   showScreen('auth');
 }
 

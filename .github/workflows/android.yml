@@ -58,6 +58,12 @@ jobs:
         working-directory: client
         run: npm run build
 
+      - name: Cache debug keystore for seamless APK upgrades
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
+
       - name: Generate and sync Capacitor Android project
         working-directory: client
         run: |
@@ -66,7 +72,7 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Set Android versionName and allow cleartext HTTP
+      - name: Configure Android manifest (Telegram intents, cleartext, SemVer)
         working-directory: client
         env:
           APP_VERSION: ${{ steps.meta.outputs.version }}
@@ -75,9 +81,14 @@ jobs:
           if ! grep -q "usesCleartextTraffic" "$MANIFEST"; then
             sed -i 's/<application /<application android:usesCleartextTraffic="true" /' "$MANIFEST"
           fi
+          if ! grep -q "android:scheme=\"tg\"" "$MANIFEST"; then
+            sed -i 's|</manifest>|    <queries>\n        <intent>\n            <action android:name="android.intent.action.VIEW" />\n            <data android:scheme="tg" />\n        </intent>\n        <intent>\n            <action android:name="android.intent.action.VIEW" />\n            <data android:scheme="https" />\n        </intent>\n    </queries>\n</manifest>|' "$MANIFEST"
+          fi
           GRADLE_FILE="android/app/build.gradle"
           if [ -f "$GRADLE_FILE" ]; then
             sed -i "s/versionName \"[^\"]*\"/versionName \"${APP_VERSION}\"/" "$GRADLE_FILE"
+            VERSION_CODE=$(echo "$APP_VERSION" | grep -oE 'dev\.([0-9]+)' | cut -d. -f2 || echo "1")
+            sed -i "s/versionCode [0-9]\+/versionCode ${VERSION_CODE:-1}/" "$GRADLE_FILE"
           fi
 
       - name: Build Debug APK

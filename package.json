@@ -1,6 +1,6 @@
 {
   "name": "tetris-online",
-  "version": "0.1.0-dev.1",
+  "version": "0.1.0-dev.2",
   "private": true,
   "type": "module",
   "description": "Классический Тетрис и Тетрис Баттл для Android (Capacitor) и Web с мультиплеером и входом через Telegram",

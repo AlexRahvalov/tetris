@@ -15,6 +15,18 @@
   </head>
   <body>
     <div id="app">
+      <!-- UPDATE BANNER -->
+      <div id="update-banner" class="update-banner hidden">
+        <div>
+          <strong id="update-title">Доступно обновление</strong>
+          <small id="update-sub">Новая версия на GitHub</small>
+        </div>
+        <div class="update-actions">
+          <button id="btn-update-download" class="btn btn-primary btn-sm">Обновить</button>
+          <button id="btn-update-close" class="icon-btn icon-btn-sm" aria-label="Скрыть">✕</button>
+        </div>
+      </div>
+
       <!-- AUTH SCREEN -->
       <section id="screen-auth" class="screen active">
         <div class="auth-card">
@@ -68,7 +80,10 @@
             Потренироваться офлайн (без сервера)
           </button>
 
-          <div id="app-version" class="version-label"></div>
+          <div class="version-row">
+            <span id="app-version" class="version-label"></span>
+            <button id="btn-check-update" class="link-btn">Проверить обновления</button>
+          </div>
         </div>
       </section>
 
