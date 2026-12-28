@@ -164,40 +164,45 @@ function deriveTgDeepLink(url) {
 async function openTelegramAuthUrl(httpsUrl, tgUrl) {
   const resolvedTg = tgUrl || deriveTgDeepLink(httpsUrl);
   if (Capacitor.isNativePlatform()) {
-    // Use our own native Java plugin with explicit Telegram packages + FLAG_ACTIVITY_REQUIRE_NON_BROWSER
     try {
       const res = await AppUpdater.openTelegramLink({
         tgUrl: resolvedTg || '',
         httpsUrl: httpsUrl || ''
       });
-      if (res?.ok) {
-        return res.debug ? `${res.method} (${res.debug.trim()})` : res.method || 'tg_app';
+      if (res?.ok && res?.launchedApp) {
+        return { launched: true, method: res.method || 'tg_app' };
       }
+      return {
+        launched: false,
+        reason: res?.reason || 'telegram_not_found',
+        debug: res?.debug || ''
+      };
     } catch (err) {
-      // fallback to AppLauncher
       if (resolvedTg) {
         try {
-          await AppLauncher.openUrl({ url: resolvedTg });
-          return 'applauncher_tg';
+          const can = await AppLauncher.canOpenUrl({ url: resolvedTg });
+          if (can?.value) {
+            await AppLauncher.openUrl({ url: resolvedTg });
+            return { launched: true, method: 'applauncher_tg' };
+          }
         } catch {
-          // continue
+          // do not auto-open browser
         }
       }
-      try {
-        await Browser.open({ url: httpsUrl });
-        return `browser (${err?.message || 'fallback'})`;
-      } catch {
-        // ignore
-      }
+      return {
+        launched: false,
+        reason: 'plugin_error',
+        debug: err?.message || ''
+      };
     }
   }
+
+  // Web browser environment: try tg:// without unconditional 600ms browser redirect
   if (resolvedTg) {
     window.location.href = resolvedTg;
-    setTimeout(() => window.open(httpsUrl, '_blank', 'noopener,noreferrer'), 600);
-    return 'web_tg';
+    return { launched: true, method: 'web_tg' };
   }
-  window.open(httpsUrl, '_blank', 'noopener,noreferrer');
-  return 'web';
+  return { launched: false, reason: 'no_tg_link', debug: '' };
 }
 
 async function openExternalUrl(url) {
@@ -818,16 +823,32 @@ $('btn-tg-login').addEventListener('click', async () => {
     setStatus('tg-auth-status', 'Запрашиваем ссылку Telegram...');
     const { code, deepLink, tgLink } = await net.startTelegramAuth();
     const resolvedTgLink = tgLink || deriveTgDeepLink(deepLink);
-    const method = await openTelegramAuthUrl(deepLink, resolvedTgLink);
+    const launch = await openTelegramAuthUrl(deepLink, resolvedTgLink);
 
     const statusBox = $('tg-auth-status');
-    statusBox.classList.remove('hidden', 'error');
-    statusBox.innerHTML =
-      `Telegram открыт (${method}). Нажмите <b>Start</b> в боте.<br>` +
-      `<a id="tg-manual-link" href="${resolvedTgLink || deepLink}">Открыть Telegram ещё раз</a>`;
+    statusBox.classList.remove('hidden');
+
+    if (launch.launched) {
+      statusBox.classList.remove('error');
+      statusBox.innerHTML =
+        `Запрос отправлен в Telegram (${launch.method}). Нажмите <b>Start</b> в боте и вернитесь в игру.<br>` +
+        `<a id="tg-manual-link" href="${resolvedTgLink || deepLink}">Открыть Telegram ещё раз</a>`;
+    } else {
+      statusBox.classList.add('error');
+      const details = launch.debug ? ` (${launch.debug.trim()})` : '';
+      statusBox.innerHTML =
+        `Не удалось запустить приложение Telegram${details}. Убедитесь, что Telegram установлен.<br>` +
+        `<a id="tg-manual-link" href="${resolvedTgLink || deepLink}">Повторить запуск Telegram</a> · ` +
+        `<a id="tg-browser-link" href="${deepLink}">Открыть в браузере</a>`;
+    }
+
     $('tg-manual-link')?.addEventListener('click', (e) => {
       e.preventDefault();
       openTelegramAuthUrl(deepLink, resolvedTgLink);
+    });
+    $('tg-browser-link')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      openExternalUrl(deepLink);
     });
 
     clearInterval(state.tgPollTimer);

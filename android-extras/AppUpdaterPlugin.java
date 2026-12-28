@@ -86,7 +86,7 @@ public class AppUpdaterPlugin extends Plugin {
             "org.vidogram.messenger"
         };
 
-        // 1. Try explicit Telegram packages with tg:// first (guaranteed never to open a browser)
+        // 1. Try explicit Telegram packages with tg://
         if (tgUrl != null && !tgUrl.trim().isEmpty()) {
             for (String pkg : tgPackages) {
                 try {
@@ -96,21 +96,23 @@ public class AppUpdaterPlugin extends Plugin {
                     ctx.startActivity(pkgIntent);
                     JSObject ret = new JSObject();
                     ret.put("ok", true);
+                    ret.put("launchedApp", true);
                     ret.put("method", "tg_pkg:" + pkg);
                     call.resolve(ret);
                     return;
-                } catch (Exception e) {
+                } catch (Exception ignored) {
                     // package not installed or cannot handle
                 }
             }
 
-            // 2. Try generic tg:// with FLAG_ACTIVITY_REQUIRE_NON_BROWSER (covers any other Telegram fork)
+            // 2. Try generic tg:// strictly requiring a non-browser native app (API 30+)
             try {
                 Intent tgIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(tgUrl));
                 tgIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | nonBrowserFlag);
                 ctx.startActivity(tgIntent);
                 JSObject ret = new JSObject();
                 ret.put("ok", true);
+                ret.put("launchedApp", true);
                 ret.put("method", "tg_non_browser");
                 call.resolve(ret);
                 return;
@@ -129,6 +131,7 @@ public class AppUpdaterPlugin extends Plugin {
                     ctx.startActivity(pkgHttps);
                     JSObject ret = new JSObject();
                     ret.put("ok", true);
+                    ret.put("launchedApp", true);
                     ret.put("method", "https_pkg:" + pkg);
                     call.resolve(ret);
                     return;
@@ -137,7 +140,7 @@ public class AppUpdaterPlugin extends Plugin {
                 }
             }
 
-            // 4. Try https://t.me/... with FLAG_ACTIVITY_REQUIRE_NON_BROWSER (Android App Link to native app only)
+            // 4. Try https://t.me/... strictly with FLAG_ACTIVITY_REQUIRE_NON_BROWSER (never opens browser)
             if (nonBrowserFlag != 0) {
                 try {
                     Intent appLinkIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(httpsUrl));
@@ -145,6 +148,7 @@ public class AppUpdaterPlugin extends Plugin {
                     ctx.startActivity(appLinkIntent);
                     JSObject ret = new JSObject();
                     ret.put("ok", true);
+                    ret.put("launchedApp", true);
                     ret.put("method", "https_app_link");
                     call.resolve(ret);
                     return;
@@ -152,25 +156,15 @@ public class AppUpdaterPlugin extends Plugin {
                     errs.append("https_app_link=").append(e.getClass().getSimpleName()).append("; ");
                 }
             }
-
-            // 5. Last resort: external browser
-            try {
-                Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(httpsUrl));
-                webIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                ctx.startActivity(webIntent);
-                JSObject ret = new JSObject();
-                ret.put("ok", true);
-                ret.put("method", "external_browser");
-                ret.put("debug", errs.toString());
-                call.resolve(ret);
-                return;
-            } catch (Exception e) {
-                call.reject("Не удалось открыть Telegram: " + e.getMessage());
-                return;
-            }
         }
 
-        call.reject("Пустая ссылка Telegram");
+        // Do NOT open browser automatically — report honest failure to JS
+        JSObject fail = new JSObject();
+        fail.put("ok", false);
+        fail.put("launchedApp", false);
+        fail.put("reason", "telegram_not_found");
+        fail.put("debug", errs.toString());
+        call.resolve(fail);
     }
 
     @PluginMethod
