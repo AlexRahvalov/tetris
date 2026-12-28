@@ -1,4 +1,5 @@
 export const LEADERBOARD_STORAGE_KEY = 'tetris_classic_top10_v1';
+export const LAST_RECORD_ID_KEY = 'tetris_classic_last_id_v1';
 export const MAX_LEADERBOARD_ENTRIES = 10;
 
 export function formatRecordDate(timestamp) {
@@ -53,6 +54,32 @@ export function saveLeaderboard(entries, storage = globalThis.localStorage) {
   return sorted;
 }
 
+export function getLastRecordId(entries = null, storage = globalThis.localStorage) {
+  const list = Array.isArray(entries) ? entries : loadLeaderboard(storage);
+  if (list.length === 0) return null;
+
+  if (storage) {
+    try {
+      const saved = storage.getItem(LAST_RECORD_ID_KEY);
+      if (saved === 'none') return null;
+      if (saved && list.some((e) => e.id === saved)) {
+        return saved;
+      }
+    } catch {
+      // fall through to timestamp fallback
+    }
+  }
+
+  // Fallback for pre-existing records: pick the entry achieved most recently by timestamp
+  let latest = list[0];
+  for (const item of list) {
+    if ((item.date || 0) > (latest.date || 0)) {
+      latest = item;
+    }
+  }
+  return latest ? latest.id : null;
+}
+
 /**
  * Adds a finished game result into Top-10 if score > 0 (or board has room),
  * persists to storage, and returns metadata about whether it's a new #1 record or Top-10 entry.
@@ -91,6 +118,14 @@ export function recordGameScore({ score, level, lines, date = Date.now() }, stor
   const rank = inTop10 ? idx + 1 : null;
   const isNewBest = inTop10 && idx === 0 && cleanScore > prevBest;
 
+  if (storage) {
+    try {
+      storage.setItem(LAST_RECORD_ID_KEY, inTop10 ? id : 'none');
+    } catch {
+      // ignore
+    }
+  }
+
   return {
     entries: updated,
     entryId: inTop10 ? id : null,
@@ -105,6 +140,7 @@ export function clearLeaderboard(storage = globalThis.localStorage) {
   if (storage) {
     try {
       storage.removeItem(LEADERBOARD_STORAGE_KEY);
+      storage.removeItem(LAST_RECORD_ID_KEY);
     } catch {
       // ignore
     }

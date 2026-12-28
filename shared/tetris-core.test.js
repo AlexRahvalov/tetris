@@ -11,6 +11,7 @@ import {
 import {
   clearLeaderboard,
   formatRecordDate,
+  getLastRecordId,
   loadLeaderboard,
   recordGameScore
 } from './leaderboard.js';
@@ -145,5 +146,13 @@ test('Top-10 leaderboard sorts by score, caps at 10, highlights new record, and 
   assert.equal(beat.isNewBest, true);
   assert.equal(beat.rank, 1);
   assert.equal(beat.entries[0].id, beat.entryId);
+  assert.equal(getLastRecordId(null, storage), beat.entryId);
+
+  // Subsequent lower Top-10 score gets the 'НОВЫЙ' lastRecordId while 2500 remains #1
+  const latestGame = recordGameScore({ score: 950, level: 2, lines: 18, date: 1798600000000 }, storage);
+  assert.equal(latestGame.isNewBest, false);
+  assert.equal(latestGame.inTop10, true);
+  assert.equal(latestGame.entries[0].score, 2500);
+  assert.equal(getLastRecordId(null, storage), latestGame.entryId);
   assert.match(formatRecordDate(1798500000000), /^\d{2}\.\d{2}\.\d{2}$/);
 });

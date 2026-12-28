@@ -12,6 +12,7 @@ import {
   MAX_LEADERBOARD_ENTRIES,
   clearLeaderboard,
   formatRecordDate,
+  getLastRecordId,
   loadLeaderboard,
   recordGameScore
 } from '@shared/leaderboard.js';
@@ -161,11 +162,12 @@ function renderHomeSummary() {
 
 function renderLeaderboard() {
   const entries = loadLeaderboard();
+  const lastId = getLastRecordId(entries);
   const rows = [];
   for (let i = 0; i < MAX_LEADERBOARD_ENTRIES; i++) {
     const item = entries[i];
     if (item) {
-      const isNew = item.id === state.lastNewRecordId;
+      const isNew = item.id === lastId;
       const isTop = i === 0;
       const cls = ['leader-item', isTop ? 'is-top' : '', isNew ? 'is-new' : '']
         .filter(Boolean)
