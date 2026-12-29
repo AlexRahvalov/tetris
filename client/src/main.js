@@ -29,6 +29,15 @@ const APPLINK_BANNER_DISMISSED_KEY = 'tetris_applink_banner_dismissed_v1';
 
 const $ = (id) => document.getElementById(id);
 
+function getTelegramWebApp() {
+  const tg = typeof window !== 'undefined' ? window.Telegram?.WebApp : null;
+  return tg && typeof tg.initData === 'string' && tg.initData.length > 0 ? tg : null;
+}
+
+function isTelegramMiniApp() {
+  return Boolean(getTelegramWebApp());
+}
+
 function escapeHtml(str) {
   return String(str ?? '')
     .replace(/&/g, '&amp;')
@@ -183,8 +192,10 @@ const HARD_DROP_PRESETS = [
 ];
 
 function loadSettings() {
+  const tgColorScheme = getTelegramWebApp()?.colorScheme;
+  const defaultTheme = tgColorScheme === 'dark' ? 'dark' : 'light';
   const defaults = {
-    theme: 'light',
+    theme: defaultTheme,
     sound: true,
     vibration: true,
     showButtons: true,
@@ -274,6 +285,17 @@ function applyTheme(themeId) {
       isLight: meta.isLight
     }).catch(() => {});
   }
+
+  const tg = getTelegramWebApp();
+  if (tg) {
+    try {
+      tg.setHeaderColor?.(meta.systemBg);
+      tg.setBackgroundColor?.(meta.systemBg);
+      tg.setBottomBarColor?.(meta.systemBg);
+    } catch {
+      // ignore on older Telegram WebApp versions
+    }
+  }
 }
 
 const state = {
@@ -357,12 +379,53 @@ const nextCtx = nextCanvas.getContext('2d');
 
 function vibrate(ms = 10) {
   if (!settings.vibration) return;
+  const tgHaptics = getTelegramWebApp()?.HapticFeedback;
+  if (tgHaptics && typeof tgHaptics.impactOccurred === 'function') {
+    try {
+      const style = ms >= 30 ? 'heavy' : ms >= 14 ? 'medium' : 'light';
+      tgHaptics.impactOccurred(style);
+      return;
+    } catch {
+      // fall back to navigator.vibrate
+    }
+  }
   if (navigator.vibrate) {
     try {
       navigator.vibrate(ms);
     } catch {
       // ignore
     }
+  }
+}
+
+function syncTelegramMiniAppChrome() {
+  const tg = getTelegramWebApp();
+  if (!tg) return;
+
+  try {
+    const onSubView =
+      Boolean(state.sheetMode) ||
+      !$('lobby-overlay').classList.contains('hidden') ||
+      !$('poster-overlay').classList.contains('hidden') ||
+      screens.game.classList.contains('active') ||
+      screens.leaders.classList.contains('active') ||
+      screens.settings.classList.contains('active');
+
+    if (onSubView) {
+      tg.BackButton?.show?.();
+    } else {
+      tg.BackButton?.hide?.();
+    }
+
+    const inActiveMatch =
+      screens.game.classList.contains('active') && state.running && !engine.gameOver;
+    if (inActiveMatch) {
+      tg.enableClosingConfirmation?.();
+    } else {
+      tg.disableClosingConfirmation?.();
+    }
+  } catch {
+    // ignore on older Telegram clients
   }
 }
 
@@ -418,6 +481,7 @@ function showScreen(name) {
   } else if (name === 'settings') {
     renderSettings();
   }
+  syncTelegramMiniAppChrome();
 }
 
 window.addEventListener('resize', () => {
@@ -859,9 +923,13 @@ function renderSettings() {
   // Profile card
   $('val-nickname').textContent = net.user?.displayName || 'Игрок';
   if ($('val-auth-status')) {
-    $('val-auth-status').textContent = net.user?.tgUsername
-      ? `Вход через Telegram · @${net.user.tgUsername}`
-      : 'Вход выполнен через Telegram';
+    const handle = net.user?.username;
+    const prefix = isTelegramMiniApp() ? 'Telegram Mini App' : 'Вход через Telegram';
+    $('val-auth-status').textContent = handle
+      ? `${prefix} · @${handle}`
+      : isTelegramMiniApp()
+        ? 'Профиль Telegram Mini App'
+        : 'Вход выполнен через Telegram';
   }
 
   // Group: Оформление (Theme Segmented)
@@ -931,6 +999,10 @@ function renderSettings() {
     }
   }
 
+  const updatesBtn = $('btn-open-updates');
+  if (updatesBtn) {
+    updatesBtn.classList.toggle('hidden', isTelegramMiniApp());
+  }
   $('val-channel-summary').textContent =
     settings.updateChannel === UPDATE_CHANNELS.PRERELEASE ? 'Предрелизы' : 'Стабильные';
   const updatesRowNote = $('note-updates-row');
@@ -959,6 +1031,10 @@ function renderSettings() {
       ? 'Топ-10 на этом устройстве'
       : 'Список рекордов пуст';
     $('icon-reset-cross')?.classList.toggle('hidden', !hasRecords);
+  }
+  const logoutBtn = $('btn-logout');
+  if (logoutBtn) {
+    logoutBtn.classList.toggle('hidden', isTelegramMiniApp());
   }
 }
 
@@ -1081,6 +1157,7 @@ function openBottomSheet(mode) {
     $('btn-sheet-confirm-action').textContent = 'Выйти';
     setTimeout(() => $('btn-sheet-confirm-action').focus(), 30);
   }
+  syncTelegramMiniAppChrome();
 }
 
 function closeBottomSheet(restoreFocus = true) {
@@ -1100,6 +1177,7 @@ function closeBottomSheet(restoreFocus = true) {
   if (restoreFocus && prevFocus && typeof prevFocus.focus === 'function') {
     prevFocus.focus();
   }
+  syncTelegramMiniAppChrome();
 }
 
 // --- Lobby Overlays (Ranked Search / 4-digit PIN Host / 4-digit PIN Join / Nickname) ---
@@ -1131,6 +1209,7 @@ function closeLobbyOverlay(silent = false) {
       state.roomExpiresAt = 0;
     }
   }
+  syncTelegramMiniAppChrome();
 }
 
 function startRoomCountdownTicker(baseStatusText) {
@@ -1189,6 +1268,7 @@ function openRankedSearchLobby() {
   }, 500);
 
   sendWsWhenReady({ type: 'find_ranked' });
+  syncTelegramMiniAppChrome();
 }
 
 function showHostedRoomPinState({ code, expiresAt, peerName = null }) {
@@ -1218,6 +1298,7 @@ function showHostedRoomPinState({ code, expiresAt, peerName = null }) {
     ? `Ждём возврата ${peerName} в игру`
     : 'Ожидаем подключения соперника';
   startRoomCountdownTicker(statusText);
+  syncTelegramMiniAppChrome();
 }
 
 function showJoinedWaitingPeerState({ code, expiresAt, peerName }) {
@@ -1242,6 +1323,7 @@ function showJoinedWaitingPeerState({ code, expiresAt, peerName }) {
   $('btn-lobby-cancel-text').textContent = 'Покинуть комнату';
 
   startRoomCountdownTicker(`Ждём возврата ${peerName || 'соперника'}`);
+  syncTelegramMiniAppChrome();
 }
 
 function openCreateRoomLobby() {
@@ -1270,6 +1352,7 @@ function openCreateRoomLobby() {
   $('btn-lobby-cancel-text').textContent = 'Закрыть комнату';
 
   sendWsWhenReady({ type: 'create_room' });
+  syncTelegramMiniAppChrome();
 }
 
 function openJoinRoomLobby(prefillCode = '') {
@@ -1294,6 +1377,7 @@ function openJoinRoomLobby(prefillCode = '') {
   $('btn-lobby-cancel-text').textContent = 'Отмена';
 
   setTimeout(() => input.focus(), 60);
+  syncTelegramMiniAppChrome();
 }
 
 function submitRoomPinJoin(explicitCode = null) {
@@ -1329,6 +1413,7 @@ function openNicknameLobby() {
   $('btn-lobby-cancel-text').textContent = 'Отмена';
 
   setTimeout(() => input.focus(), 60);
+  syncTelegramMiniAppChrome();
 }
 
 async function saveNicknameFromLobby() {
@@ -1352,6 +1437,23 @@ async function shareRoomInvite(code) {
   const shareTitle = 'Приглашение в Тетрис 1×1';
   const shareMessage = `Заходи сыграть 1×1 в Тетрис! Код комнаты: ${code}`;
   const fullText = `${shareMessage}\n${inviteUrl}`;
+
+  const tg = getTelegramWebApp();
+  if (tg && typeof tg.openTelegramLink === 'function') {
+    try {
+      const botRoomUrl = `https://t.me/${DEFAULT_BOT_USERNAME}?start=room_${encodeURIComponent(
+        code
+      )}`;
+      const tgComment = `\n⚔️ ${shareMessage}\nВеб / Android: ${inviteUrl}`;
+      const tgShare = `https://t.me/share/url?url=${encodeURIComponent(
+        botRoomUrl
+      )}&text=${encodeURIComponent(tgComment)}`;
+      tg.openTelegramLink(tgShare);
+      return;
+    } catch {
+      // fall through to Web Share / clipboard fallback
+    }
+  }
 
   if (Capacitor.isNativePlatform()) {
     try {
@@ -1684,11 +1786,13 @@ function openPoster({
   $('btn-poster-primary-text').textContent = primaryText;
   $('btn-poster-secondary-text').textContent = secondaryText;
   $('btn-poster-home-text').textContent = homeText;
+  syncTelegramMiniAppChrome();
 }
 
 function hidePoster() {
   $('poster-overlay').classList.add('hidden');
   state.posterMode = null;
+  syncTelegramMiniAppChrome();
 }
 
 // --- Duel Network Sync Helpers ---
@@ -2329,7 +2433,7 @@ async function openExternalUrl(url) {
 }
 
 async function runUpdateCheck(manual = false) {
-  if (typeof __APP_VERSION__ === 'undefined') return;
+  if (typeof __APP_VERSION__ === 'undefined' || isTelegramMiniApp()) return;
   const statusEl = $('updates-status');
   const checkText = $('btn-check-update-text');
   const installBtn = $('btn-install-update');
@@ -3019,15 +3123,24 @@ window.addEventListener('keydown', (e) => {
 });
 
 // --- Incoming Android App Links & Deep-Link Router ---
+function extractRoomCodeFromStartParam(param) {
+  if (!param) return null;
+  const match = String(param).trim().match(/^(?:room_)?(\d{4})$/i);
+  return match ? match[1] : null;
+}
+
 function extractRoomCodeFromUrl(rawUrl) {
   if (!rawUrl) return null;
   const raw = String(rawUrl);
   const match = raw.match(/[?&]room=(\d{4})(?:\D|$)/);
   if (match) return match[1];
+  const tgMatch = raw.match(/[?&]tgWebAppStartParam=(?:room_)?(\d{4})(?:\D|$)/i);
+  if (tgMatch) return tgMatch[1];
   try {
     const parsed = new URL(raw, 'https://tetris.rahvalov.by');
-    const code = (parsed.searchParams.get('room') || '').replace(/\D/g, '').slice(0, 4);
-    return code.length === 4 ? code : null;
+    const fromRoom = (parsed.searchParams.get('room') || '').replace(/\D/g, '').slice(0, 4);
+    if (fromRoom.length === 4) return fromRoom;
+    return extractRoomCodeFromStartParam(parsed.searchParams.get('tgWebAppStartParam'));
   } catch {
     return null;
   }
@@ -3067,7 +3180,7 @@ window.__onAndroidDeepLink = (rawUrl) => {
 };
 
 function setupAndroidBrowserOpenAppBanner(roomCode = null) {
-  if (Capacitor.isNativePlatform()) return;
+  if (Capacitor.isNativePlatform() || isTelegramMiniApp()) return;
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
   if (!/Android/i.test(ua)) return;
 
@@ -3118,22 +3231,51 @@ function setupAndroidBrowserOpenAppBanner(roomCode = null) {
   closeEl?.addEventListener('click', () => banner.classList.add('hidden'));
 }
 
+function initTelegramMiniAppEnvironment() {
+  const tg = getTelegramWebApp();
+  if (!tg) return null;
+
+  document.documentElement.classList.add('is-tg-miniapp');
+  try {
+    tg.ready?.();
+    tg.expand?.();
+    tg.disableVerticalSwipes?.();
+    tg.BackButton?.onClick?.(() => {
+      window.__handleAndroidBack();
+      syncTelegramMiniAppChrome();
+    });
+    tg.onEvent?.('viewportChanged', () => {
+      if (screens.game.classList.contains('active')) {
+        requestAnimationFrame(fitBoardCanvas);
+      }
+    });
+  } catch {
+    // ignore SDK capability differences across Telegram clients
+  }
+  return tg;
+}
+
 // --- Bootstrap ---
 async function bootstrap() {
+  const tg = initTelegramMiniAppEnvironment();
   applyTheme(settings.theme);
   const verEl = $('app-version');
   if (verEl && typeof __APP_VERSION__ !== 'undefined') {
     verEl.textContent = `v${__APP_VERSION__}`;
   }
 
-  // Check invite room code (?room=1234) in browser URL
+  // Check invite room code (?room=1234 or Telegram start_param=room_1234)
   let browserInviteRoom = null;
   try {
-    const inviteRoom = extractRoomCodeFromUrl(window.location.href);
+    const urlRoom = extractRoomCodeFromUrl(window.location.href);
+    const tgStartRoom = extractRoomCodeFromStartParam(tg?.initDataUnsafe?.start_param);
+    const inviteRoom = urlRoom || tgStartRoom;
     if (inviteRoom) {
       browserInviteRoom = inviteRoom;
       state.pendingInviteRoom = inviteRoom;
-      window.history.replaceState({}, '', window.location.pathname);
+      if (urlRoom) {
+        window.history.replaceState({}, '', window.location.pathname + window.location.hash);
+      }
     }
   } catch {
     // ignore
@@ -3158,13 +3300,17 @@ async function bootstrap() {
     }
   }
 
-  // Auto-login if opened inside Telegram Mini App WebView
-  const tgInitData = window.Telegram?.WebApp?.initData;
-  if (tgInitData && !net.hasSession()) {
+  // Auto-login & active account sync inside Telegram Mini App WebView
+  const tgInitData = tg?.initData;
+  const tgUserId = tg?.initDataUnsafe?.user?.id;
+  if (
+    tgInitData &&
+    (!net.hasSession() || (tgUserId && String(net.user?.telegramId) !== String(tgUserId)))
+  ) {
     try {
       await net.loginWithTelegramWebApp(tgInitData);
     } catch {
-      // fall through to standard auth screen
+      // fall through to standard auth screen if signature expired
     }
   }
 

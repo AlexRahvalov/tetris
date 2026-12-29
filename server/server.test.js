@@ -7,7 +7,7 @@ import WebSocket from 'ws';
 import { TetrisEngine } from '../shared/tetris-core.js';
 import { calculateEloUpdate, getAllowedMmrGap } from './elo.js';
 import { verifyTelegramLoginWidget, verifyTelegramWebAppInitData } from './auth.js';
-import { createAppServer } from './index.js';
+import { buildTelegramBotMessageResponse, createAppServer } from './index.js';
 
 const TEST_BOT_TOKEN = '123456789:TEST_SECRET_BOT_TOKEN_FOR_HMAC';
 const TEST_BOT_USERNAME = 'test_tetris_bot';
@@ -136,6 +136,80 @@ test('Telegram HMAC verifiers validate authentic Widget and Mini App payloads an
   const webAppUser = verifyTelegramWebAppInitData(initData, TEST_BOT_TOKEN);
   assert.equal(webAppUser?.id, 888002);
   assert.equal(verifyTelegramWebAppInitData(initData + 'x', TEST_BOT_TOKEN), null);
+
+  // Expired Mini App initData (> 24h old) must be rejected
+  const staleParams = new URLSearchParams();
+  staleParams.set('auth_date', String(nowSec - 100000));
+  staleParams.set('user', JSON.stringify({ id: 888002, first_name: 'Мария' }));
+  const staleCheck = Array.from(staleParams.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('\n');
+  const staleSecret = crypto.createHmac('sha256', 'WebAppData').update(TEST_BOT_TOKEN).digest();
+  staleParams.set('hash', crypto.createHmac('sha256', staleSecret).update(staleCheck).digest('hex'));
+  assert.equal(verifyTelegramWebAppInitData(staleParams.toString(), TEST_BOT_TOKEN), null);
+});
+
+test('Telegram Mini App (/api/auth/telegram/webapp) & Bot commands (/start, /start room_XXXX, /top)', async () => {
+  const srv = await startTestServer();
+  try {
+    const initData = signWebAppInitData(
+      { id: 990011, first_name: 'Дмитрий', username: 'dmitry_tg' },
+      TEST_BOT_TOKEN
+    );
+    const authRes = await fetch(`${srv.baseUrl}/api/auth/telegram/webapp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ initData })
+    });
+    assert.equal(authRes.status, 200);
+    const authData = await authRes.json();
+    assert.ok(authData.token);
+    assert.equal(authData.user.telegramId, '990011');
+    assert.equal(authData.user.username, 'dmitry_tg');
+
+    // Submit a solo score so /top shows records
+    await fetch(`${srv.baseUrl}/api/leaderboard/records`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authData.token}`
+      },
+      body: JSON.stringify({ score: 4200, level: 3, lines: 32, durationMs: 60000 })
+    });
+
+    const welcomeReply = buildTelegramBotMessageResponse({
+      text: '/start',
+      from: { id: 990011, first_name: 'Дмитрий' },
+      store: srv.store,
+      publicOrigin: 'https://tetris.rahvalov.by'
+    });
+    assert.equal(
+      welcomeReply?.reply_markup?.inline_keyboard?.[0]?.[0]?.web_app?.url,
+      'https://tetris.rahvalov.by'
+    );
+
+    const roomReply = buildTelegramBotMessageResponse({
+      text: '/start room_4821',
+      from: { id: 990011, first_name: 'Дмитрий' },
+      store: srv.store,
+      publicOrigin: 'https://tetris.rahvalov.by'
+    });
+    assert.equal(
+      roomReply?.reply_markup?.inline_keyboard?.[0]?.[0]?.web_app?.url,
+      'https://tetris.rahvalov.by/?room=4821'
+    );
+
+    const topReply = buildTelegramBotMessageResponse({
+      text: '/top',
+      from: { id: 990011, first_name: 'Дмитрий' },
+      store: srv.store,
+      publicOrigin: 'https://tetris.rahvalov.by'
+    });
+    assert.match(topReply?.text || '', /Дмитрий — 4200/);
+  } finally {
+    await srv.close();
+  }
 });
 
 test('Elo calculator, leagues, and expanding matchmaking window match roadmap rules', () => {

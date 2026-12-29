@@ -42,11 +42,21 @@ export function verifyTelegramLoginWidget(payload, botToken, maxAgeSec = 86400) 
  * Verifies Telegram Mini App WebApp.initData signature:
  * secret_key = HMAC_SHA256("WebAppData", bot_token)
  */
-export function verifyTelegramWebAppInitData(initData, botToken) {
+export function verifyTelegramWebAppInitData(initData, botToken, maxAgeSec = 86400) {
   if (!initData || typeof initData !== 'string' || !botToken) return null;
   const params = new URLSearchParams(initData);
   const hash = params.get('hash');
   if (!hash) return null;
+
+  const rawAuthDate = params.get('auth_date');
+  if (rawAuthDate !== null) {
+    const authDate = Number(rawAuthDate);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!Number.isFinite(authDate) || Math.abs(nowSec - authDate) > maxAgeSec) {
+      return null;
+    }
+  }
+
   params.delete('hash');
 
   const dataCheckString = Array.from(params.entries())

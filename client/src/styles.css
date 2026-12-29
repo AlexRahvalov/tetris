@@ -170,6 +170,11 @@ a:focus-visible {
   overflow: hidden;
 }
 
+html.is-tg-miniapp #app {
+  height: var(--tg-viewport-stable-height, 100dvh);
+  padding-top: var(--tg-content-safe-area-inset-top, 0px);
+}
+
 .screen {
   display: none;
   flex: 1;
