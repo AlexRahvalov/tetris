@@ -132,11 +132,12 @@ jobs:
               ""
             ].join("\n");
             g = g.replace(/android\s*\{/, (m) => m + "\n" + signingBlock);
+            g = g.replace(/release\s*\{/, (m) => m + `\n            signingConfig signingConfigs.tetris`);
             g = g.replace(/buildTypes\s*\{/, (m) => m + `\n        debug { signingConfig signingConfigs.tetris }`);
             fs.writeFileSync(file, g);
           '
 
-      - name: Build signed APK
+      - name: Build signed Release APK
         working-directory: client/android
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -144,11 +145,11 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease --no-daemon
 
       - name: Copy APK with SemVer filename
         run: |
-          cp client/android/app/build/outputs/apk/debug/app-debug.apk "tetris-classic-v${{ steps.meta.outputs.version }}.apk"
+          cp client/android/app/build/outputs/apk/release/app-release.apk "tetris-classic-v${{ steps.meta.outputs.version }}.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

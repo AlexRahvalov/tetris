@@ -1,6 +1,6 @@
 {
   "name": "tetris-classic",
-  "version": "0.1.0-dev.15",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "description": "Классический одиночный Тетрис (10×20) для Android и Web в стиле «Светлый минимализм»",
