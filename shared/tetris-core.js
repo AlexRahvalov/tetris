@@ -454,4 +454,78 @@ export class TetrisEngine {
   getDropInterval() {
     return getDropIntervalMs(this.level);
   }
+
+  serializeSession() {
+    if (this.gameOver || !this.current) return null;
+    return {
+      version: 1,
+      seed: this.seed,
+      board: this.board.map((row) => [...row]),
+      queue: [...this.queue],
+      bag: [...this.bag],
+      lastBagPiece: this.lastBagPiece,
+      lastLockedType: this.lastLockedType,
+      current: {
+        type: this.current.type,
+        matrix: this.current.matrix.map((row) => [...row]),
+        x: this.current.x,
+        y: this.current.y,
+        rot: this.current.rot
+      },
+      score: this.score,
+      lines: this.lines,
+      level: this.level
+    };
+  }
+
+  restoreSession(snapshot) {
+    if (!snapshot || snapshot.version !== 1 || !snapshot.current) return false;
+    if (!Array.isArray(snapshot.board) || snapshot.board.length !== BOARD_HEIGHT) return false;
+    if (!PIECE_TYPES.includes(snapshot.current.type)) return false;
+
+    const cleanBoard = [];
+    for (const row of snapshot.board) {
+      if (!Array.isArray(row) || row.length !== BOARD_WIDTH) return false;
+      cleanBoard.push(row.map((cell) => (PIECE_TYPES.includes(cell) ? cell : null)));
+    }
+
+    const cur = snapshot.current;
+    if (!Array.isArray(cur.matrix) || cur.matrix.length === 0) return false;
+
+    this.seed = (Number(snapshot.seed) || Date.now()) >>> 0;
+    this.rng = createRng(this.seed ^ ((Number(snapshot.lines) || 0) * 2654435761));
+    this.board = cleanBoard;
+    this.queue = Array.isArray(snapshot.queue)
+      ? snapshot.queue.filter((t) => PIECE_TYPES.includes(t))
+      : [];
+    this.bag = Array.isArray(snapshot.bag)
+      ? snapshot.bag.filter((t) => PIECE_TYPES.includes(t))
+      : [];
+    this.lastBagPiece = PIECE_TYPES.includes(snapshot.lastBagPiece) ? snapshot.lastBagPiece : null;
+    this.lastLockedType = PIECE_TYPES.includes(snapshot.lastLockedType)
+      ? snapshot.lastLockedType
+      : null;
+
+    this.current = {
+      type: cur.type,
+      matrix: cur.matrix.map((r) => r.map((v) => (v ? 1 : 0))),
+      x: Math.floor(Number(cur.x) || 0),
+      y: Math.floor(Number(cur.y) || 0),
+      rot: ((Math.floor(Number(cur.rot) || 0) % 4) + 4) % 4
+    };
+
+    if (this._collides(this.current.matrix, this.current.x, this.current.y)) {
+      return false;
+    }
+
+    this.score = Math.max(0, Math.floor(Number(snapshot.score) || 0));
+    this.lines = Math.max(0, Math.floor(Number(snapshot.lines) || 0));
+    this.level = Math.max(0, Math.floor(Number(snapshot.level) ?? Math.floor(this.lines / 10)));
+    this.gameOver = false;
+    this.lastEvent = null;
+    this.pieceSeq++;
+    this._resetLockState(this.current.y);
+    this._ensureQueue();
+    return true;
+  }
 }

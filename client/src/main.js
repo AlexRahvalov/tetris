@@ -22,6 +22,38 @@ import { DEFAULT_GESTURE_CONFIG, GestureRecognizer } from '@shared/gestures.js';
 
 const AppUpdater = registerPlugin('AppUpdater');
 const SETTINGS_KEY = 'tetris_classic_settings_v1';
+const AUTOSAVE_KEY = 'tetris_classic_autosave_v1';
+
+function loadSavedSession() {
+  try {
+    const raw = localStorage.getItem(AUTOSAVE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && parsed.version === 1 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveCurrentSession() {
+  if (engine.gameOver || !engine.current) return;
+  try {
+    const snap = engine.serializeSession();
+    if (snap) {
+      localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(snap));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearSavedSession() {
+  try {
+    localStorage.removeItem(AUTOSAVE_KEY);
+  } catch {
+    // ignore
+  }
+}
 
 const SENSITIVITY_OPTIONS = [
   { value: 0.8, label: '0.8× (плавно)' },
@@ -200,6 +232,15 @@ function renderHomeSummary() {
   } else {
     $('home-best-score').textContent = '0';
     $('home-best-meta').textContent = 'Сыграйте первую партию';
+  }
+
+  const saved = loadSavedSession();
+  if (saved) {
+    $('btn-home-new').classList.remove('hidden');
+    $('btn-home-play-text').textContent = `Продолжить (${saved.score})`;
+  } else {
+    $('btn-home-new').classList.add('hidden');
+    $('btn-home-play-text').textContent = 'Играть';
   }
 }
 
@@ -459,12 +500,12 @@ function handleLockOutcome(res) {
   }
   if (res.gameOver) {
     onGameOver();
+  } else {
+    saveCurrentSession();
   }
 }
 
-function startGame() {
-  gestures.reset();
-  engine.reset(Date.now());
+function launchGameLoop() {
   state.paused = false;
   state.running = true;
   state.softDropActive = false;
@@ -478,6 +519,24 @@ function startGame() {
 
   cancelAnimationFrame(state.rafId);
   state.rafId = requestAnimationFrame(gameLoop);
+}
+
+function startGame() {
+  gestures.reset();
+  clearSavedSession();
+  engine.reset(Date.now());
+  saveCurrentSession();
+  launchGameLoop();
+}
+
+function resumeOrStartGame() {
+  gestures.reset();
+  const saved = loadSavedSession();
+  if (saved && engine.restoreSession(saved)) {
+    launchGameLoop();
+    return;
+  }
+  startGame();
 }
 
 function stopGameLoop() {
@@ -510,6 +569,7 @@ function gameLoop(now) {
 }
 
 function onGameOver() {
+  clearSavedSession();
   sfx.gameOver();
   vibrate(40);
   stopGameLoop();
@@ -544,6 +604,7 @@ function onGameOver() {
 function pauseGame() {
   if (!state.running || engine.gameOver || state.paused) return;
   gestures.reset();
+  saveCurrentSession();
   state.paused = true;
   state.softDropActive = false;
   openPoster({
@@ -742,7 +803,8 @@ $('btn-update-download').addEventListener('click', triggerUpdateInstall);
 $('btn-install-update').addEventListener('click', triggerUpdateInstall);
 
 // --- UI Navigation & Settings ---
-$('btn-home-play').addEventListener('click', startGame);
+$('btn-home-play').addEventListener('click', resumeOrStartGame);
+$('btn-home-new').addEventListener('click', startGame);
 $('btn-home-leaders').addEventListener('click', () => {
   state.leadersReturnTo = 'home';
   showScreen('leaders');
@@ -884,17 +946,57 @@ $('btn-poster-secondary').addEventListener('click', () => {
 });
 
 $('btn-poster-home').addEventListener('click', () => {
+  if (!engine.gameOver) {
+    saveCurrentSession();
+  }
   stopGameLoop();
   hidePoster();
   showScreen('home');
 });
 
-// Auto-pause when switching away from the app
+// Auto-save & auto-pause when switching away from the app
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && state.running && !state.paused && !engine.gameOver) {
-    pauseGame();
+  if (document.hidden && state.running && !engine.gameOver) {
+    saveCurrentSession();
+    if (!state.paused) pauseGame();
   }
 });
+window.addEventListener('pagehide', () => {
+  if (state.running && !engine.gameOver) {
+    saveCurrentSession();
+  }
+});
+
+// Android Hardware / System Edge-Back handler invoked by MainActivity.java
+window.__handleAndroidBack = () => {
+  if (!$('poster-overlay').classList.contains('hidden')) {
+    if (state.posterMode === 'pause') {
+      resumeGame();
+    } else {
+      stopGameLoop();
+      hidePoster();
+      showScreen('home');
+    }
+    return 'handled';
+  }
+  if (screens.game.classList.contains('active')) {
+    pauseGame();
+    return 'handled';
+  }
+  if (screens.updates.classList.contains('active')) {
+    showScreen('settings');
+    return 'handled';
+  }
+  if (screens.settings.classList.contains('active')) {
+    showScreen('home');
+    return 'handled';
+  }
+  if (screens.leaders.classList.contains('active')) {
+    $('btn-leaders-back').click();
+    return 'handled';
+  }
+  return 'exit';
+};
 
 // --- On-screen Control Pad (with DAS/ARR hold repeat for Left / Right / Soft Drop) ---
 document.querySelectorAll('.pad-btn').forEach((btn) => {
@@ -976,6 +1078,10 @@ gameScreen.addEventListener('gesturestart', (e) => e.preventDefault());
 gameScreen.addEventListener('pointerdown', (e) => {
   if (e.target.closest('button')) return;
   if (e.button !== 0 && e.pointerType === 'mouse') return;
+  // Reserve 18px outer edge bezel so Android system Edge-Back swipe does not move blocks
+  if (e.pointerType === 'touch' && (e.clientX < 18 || e.clientX > window.innerWidth - 18)) {
+    return;
+  }
   const accepted = gestures.pointerDown({
     pointerId: e.pointerId,
     x: e.clientX,

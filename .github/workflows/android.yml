@@ -66,12 +66,13 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Copy native AppUpdater plugin & MainActivity
+      - name: Copy native AppUpdater plugin, MainActivity, and custom app icons
         run: |
           PKG_DIR="client/android/app/src/main/java/com/alexrahvalov/tetris"
           mkdir -p "$PKG_DIR"
           cp android-extras/AppUpdaterPlugin.java "$PKG_DIR/AppUpdaterPlugin.java"
           cp android-extras/MainActivity.java "$PKG_DIR/MainActivity.java"
+          node scripts/generate-icons.mjs client/android/app/src/main/res
 
       - name: Configure Android manifest (install permission, file provider, SemVer)
         working-directory: client

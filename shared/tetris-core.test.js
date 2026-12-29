@@ -156,3 +156,30 @@ test('Top-10 leaderboard sorts by score, caps at 10, highlights new record, and 
   assert.equal(getLastRecordId(null, storage), latestGame.entryId);
   assert.match(formatRecordDate(1798500000000), /^\d{2}\.\d{2}\.\d{2}$/);
 });
+
+test('serializeSession and restoreSession preserve full active game state', () => {
+  const a = new TetrisEngine({ seed: 2026 });
+  a.move(-2, 0);
+  a.rotate(1);
+  a.softDropStep();
+  a.softDropStep();
+  a.board[BOARD_HEIGHT - 1][0] = 'J';
+  a.score = 480;
+  a.lines = 12;
+  a.level = 1;
+
+  const snap = a.serializeSession();
+  assert.ok(snap);
+
+  const b = new TetrisEngine({ seed: 1 });
+  assert.equal(b.restoreSession(snap), true);
+  assert.equal(b.score, 480);
+  assert.equal(b.lines, 12);
+  assert.equal(b.level, 1);
+  assert.equal(b.board[BOARD_HEIGHT - 1][0], 'J');
+  assert.equal(b.current.type, a.current.type);
+  assert.equal(b.current.x, a.current.x);
+  assert.equal(b.current.y, a.current.y);
+  assert.equal(b.current.rot, a.current.rot);
+  assert.equal(b.getNextPiece(), a.getNextPiece());
+});

@@ -1,12 +1,73 @@
 package com.alexrahvalov.tetris;
 
+import android.graphics.Color;
 import android.os.Bundle;
+import android.view.View;
+import android.webkit.WebView;
+
+import androidx.activity.OnBackPressedCallback;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
+
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    private static final int PAPER_BG = Color.parseColor("#F2EEE4");
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(AppUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
+
+        // Match system status & navigation bars to the game's warm paper ground (#F2EEE4)
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        getWindow().setStatusBarColor(PAPER_BG);
+        getWindow().setNavigationBarColor(PAPER_BG);
+
+        View decorView = getWindow().getDecorView();
+        WindowInsetsControllerCompat controller =
+                WindowCompat.getInsetsController(getWindow(), decorView);
+        if (controller != null) {
+            controller.setAppearanceLightStatusBars(true);
+            controller.setAppearanceLightNavigationBars(true);
+        }
+
+        // Apply real system bar & cutout insets so Android virtual buttons never overlap UI
+        View content = findViewById(android.R.id.content);
+        if (content != null) {
+            content.setBackgroundColor(PAPER_BG);
+            ViewCompat.setOnApplyWindowInsetsListener(content, (v, windowInsets) -> {
+                Insets bars = windowInsets.getInsets(
+                        WindowInsetsCompat.Type.systemBars()
+                                | WindowInsetsCompat.Type.displayCutout()
+                );
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                return WindowInsetsCompat.CONSUMED;
+            });
+            ViewCompat.requestApplyInsets(content);
+        }
+
+        // Intercept Android hardware/gesture Back button and delegate to JS screen router
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+                if (webView == null) {
+                    moveTaskToBack(true);
+                    return;
+                }
+                webView.evaluateJavascript(
+                        "(window.__handleAndroidBack ? window.__handleAndroidBack() : 'exit')",
+                        result -> {
+                            if (result == null || result.contains("exit")) {
+                                runOnUiThread(() -> moveTaskToBack(true));
+                            }
+                        }
+                );
+            }
+        });
     }
 }
