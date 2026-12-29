@@ -384,6 +384,58 @@ test('Private Room 4-digit PIN, "Race to Overtake", Rematch Series, and Zero MMR
   }
 });
 
+test('Waiting private room survives host switching to Telegram (background WS drop) and expires after TTL', async () => {
+  const srv = await startTestServer({ waitingRoomTtlMs: 350 });
+  try {
+    const uHost = srv.store.upsertTelegramUser({ id: '501', first_name: 'Хост' });
+    const uGuest = srv.store.upsertTelegramUser({ id: '502', first_name: 'Друг' });
+    const tHost = srv.store.createSession(uHost.id);
+    const tGuest = srv.store.createSession(uGuest.id);
+
+    let cHost = connectWsClient(srv.wsUrl, tHost);
+    await cHost.waitFor('connected');
+    cHost.send({ type: 'create_room' });
+    const created = await cHost.waitFor('room_created');
+    assert.match(created.code, /^\d{4}$/);
+    assert.ok(created.expiresAt > Date.now());
+
+    // Host switches to Telegram -> WebView WebSocket closes
+    cHost.ws.close();
+    await once(cHost.ws, 'close');
+
+    // Guest enters the 4-digit PIN while Host is still in Telegram!
+    const cGuest = connectWsClient(srv.wsUrl, tGuest);
+    await cGuest.waitFor('connected');
+    cGuest.send({ type: 'join_room', code: created.code });
+    const waitingMsg = await cGuest.waitFor('room_waiting_peer');
+    assert.equal(waitingMsg.code, created.code);
+    assert.equal(waitingMsg.peerName, 'Хост');
+
+    // Host returns to Tetris app -> match starts immediately for both!
+    cHost = connectWsClient(srv.wsUrl, tHost);
+    await cHost.waitFor('connected');
+    const [sHost, sGuest] = await Promise.all([
+      cHost.waitFor('match_start'),
+      cGuest.waitFor('match_start')
+    ]);
+    assert.equal(sHost.seed, sGuest.seed);
+
+    cHost.send({ type: 'leave_room' });
+    cGuest.send({ type: 'leave_room' });
+
+    // Create a second room and verify it expires cleanly after waitingRoomTtlMs
+    cHost.send({ type: 'create_room' });
+    const room2 = await cHost.waitFor('room_created');
+    const expired = await cHost.waitFor('room_expired', 1500);
+    assert.equal(expired.code, room2.code);
+
+    cHost.ws.close();
+    cGuest.ws.close();
+  } finally {
+    await srv.close();
+  }
+});
+
 test('Ranked Matchmaking updates Elo MMR and supports 15s reconnect grace window', async () => {
   const srv = await startTestServer({ reconnectGraceMs: 400 });
   try {

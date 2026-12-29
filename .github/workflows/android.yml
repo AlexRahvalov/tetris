@@ -87,6 +87,9 @@ jobs:
           if ! grep -q "REQUEST_INSTALL_PACKAGES" "$MANIFEST"; then
             sed -i 's|</manifest>|    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n</manifest>|' "$MANIFEST"
           fi
+          if ! grep -q "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" "$MANIFEST"; then
+            sed -i 's|</manifest>|    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />\n</manifest>|' "$MANIFEST"
+          fi
 
           node -e '
             const fs = require("fs");

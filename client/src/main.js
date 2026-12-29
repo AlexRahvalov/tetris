@@ -24,6 +24,7 @@ import { DEFAULT_BOT_USERNAME, net } from './network.js';
 const AppUpdater = registerPlugin('AppUpdater');
 const SETTINGS_KEY = 'tetris_classic_settings_v1';
 const AUTOSAVE_KEY = 'tetris_classic_autosave_v1';
+const BATTERY_PROMPT_KEY = 'tetris_battery_opt_prompted_v1';
 
 const $ = (id) => document.getElementById(id);
 
@@ -146,10 +147,13 @@ const state = {
   cachedRecordsBoard: null,
   cachedRankedBoard: null,
   posterMode: null, // 'pause' | 'over' | 'duel_end'
-  lobbyMode: null, // 'search' | 'room_host' | 'room_join' | 'nickname'
+  lobbyMode: null, // 'search' | 'room_host' | 'room_join' | 'room_wait_peer' | 'nickname'
   searchStartedAt: 0,
   searchTimer: null,
   hostedRoomCode: null,
+  roomExpiresAt: 0,
+  roomTimer: null,
+  batteryIgnoring: true,
   pendingInviteRoom: null,
   pendingWsAction: null,
   authCode: null,
@@ -698,6 +702,45 @@ function renderSettings() {
   $('val-ghost').textContent = settings.showGhost ? 'Вкл' : 'Выкл';
   $('val-channel-summary').textContent =
     settings.updateChannel === UPDATE_CHANNELS.PRERELEASE ? 'Предрелизы →' : 'Стабильная →';
+
+  const batteryBtn = $('btn-battery-opt');
+  if (batteryBtn) {
+    if (Capacitor.isNativePlatform()) {
+      batteryBtn.classList.remove('hidden');
+      const valEl = $('val-battery-opt');
+      valEl.textContent = state.batteryIgnoring ? 'Разрешена' : 'Снять лимит →';
+      valEl.classList.toggle('accent-blue', !state.batteryIgnoring);
+    } else {
+      batteryBtn.classList.add('hidden');
+    }
+  }
+}
+
+async function refreshBatteryOptimizationStatus(autoPromptOnFirstLaunch = false) {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    const res = await AppUpdater.isIgnoringBatteryOptimizations();
+    state.batteryIgnoring = Boolean(res?.ignoring);
+    if (screens.settings.classList.contains('active')) {
+      renderSettings();
+    }
+    if (autoPromptOnFirstLaunch && !state.batteryIgnoring) {
+      let alreadyPrompted = false;
+      try {
+        alreadyPrompted = localStorage.getItem(BATTERY_PROMPT_KEY) === '1';
+        if (!alreadyPrompted) {
+          localStorage.setItem(BATTERY_PROMPT_KEY, '1');
+        }
+      } catch {
+        // ignore storage error
+      }
+      if (!alreadyPrompted) {
+        await AppUpdater.requestIgnoreBatteryOptimizations();
+      }
+    }
+  } catch {
+    // ignore on unsupported platforms
+  }
 }
 
 function renderUpdatesScreen() {
@@ -738,6 +781,8 @@ function sendWsWhenReady(payload) {
 function closeLobbyOverlay(silent = false) {
   clearInterval(state.searchTimer);
   state.searchTimer = null;
+  clearInterval(state.roomTimer);
+  state.roomTimer = null;
   const prevMode = state.lobbyMode;
   state.lobbyMode = null;
   state.pendingWsAction = null;
@@ -746,11 +791,24 @@ function closeLobbyOverlay(silent = false) {
   if (!silent) {
     if (prevMode === 'search') {
       net.sendWs({ type: 'cancel_queue' });
-    } else if (prevMode === 'room_host') {
+    } else if (prevMode === 'room_host' || prevMode === 'room_wait_peer') {
       net.sendWs({ type: 'leave_room' });
       state.hostedRoomCode = null;
+      state.roomExpiresAt = 0;
     }
   }
+}
+
+function startRoomCountdownTicker(baseStatusText) {
+  clearInterval(state.roomTimer);
+  const renderTick = () => {
+    if (!state.roomExpiresAt) return;
+    const leftMs = Math.max(0, state.roomExpiresAt - Date.now());
+    const clock = formatSearchClock(leftMs);
+    $('lobby-hint').textContent = `${baseStatusText} · код действует ${clock}`;
+  };
+  renderTick();
+  state.roomTimer = setInterval(renderTick, 500);
 }
 
 function formatSearchClock(elapsedMs) {
@@ -801,14 +859,69 @@ function openRankedSearchLobby() {
   sendWsWhenReady({ type: 'find_ranked' });
 }
 
-function openCreateRoomLobby() {
+function showHostedRoomPinState({ code, expiresAt, peerName = null }) {
   state.lobbyMode = 'room_host';
-  state.hostedRoomCode = null;
+  state.hostedRoomCode = code;
+  state.roomExpiresAt = Number(expiresAt) || Date.now() + 5 * 60 * 1000;
   $('lobby-overlay').classList.remove('hidden');
 
   $('lobby-badge').textContent = 'ДРУЖЕСКАЯ ДУЭЛЬ · БЕЗ ИЗМЕНЕНИЯ MMR';
   $('lobby-title').textContent = 'Код комнаты';
-  $('lobby-sub').textContent = 'Сообщите 4 цифры сопернику или отправьте приглашение';
+  $('lobby-sub').textContent = 'Комната активна 5 минут — можно смело переходить в Telegram';
+
+  $('lobby-big-display-wrap').classList.remove('hidden');
+  $('lobby-pin-wrap').classList.add('hidden');
+  $('lobby-nick-wrap').classList.add('hidden');
+
+  $('lobby-display-caption').textContent = 'PIN-код подключения';
+  $('lobby-big-display').textContent = code;
+
+  $('btn-lobby-primary').classList.remove('hidden');
+  $('btn-lobby-primary-text').textContent = 'Пригласить в Telegram';
+  $('btn-lobby-secondary').classList.remove('hidden');
+  $('btn-lobby-secondary-text').textContent = 'Скопировать код';
+  $('btn-lobby-cancel-text').textContent = 'Закрыть комнату';
+
+  const statusText = peerName
+    ? `Ждём возврата ${peerName} в игру`
+    : 'Ожидаем подключения соперника';
+  startRoomCountdownTicker(statusText);
+}
+
+function showJoinedWaitingPeerState({ code, expiresAt, peerName }) {
+  state.lobbyMode = 'room_wait_peer';
+  state.hostedRoomCode = code;
+  state.roomExpiresAt = Number(expiresAt) || Date.now() + 5 * 60 * 1000;
+  $('lobby-overlay').classList.remove('hidden');
+
+  $('lobby-badge').textContent = 'КОМНАТА НАЙДЕНА';
+  $('lobby-title').textContent = 'Ожидание старта';
+  $('lobby-sub').textContent = `Соперник (${peerName || 'Хост'}) сейчас вернётся из Telegram`;
+
+  $('lobby-big-display-wrap').classList.remove('hidden');
+  $('lobby-pin-wrap').classList.add('hidden');
+  $('lobby-nick-wrap').classList.add('hidden');
+
+  $('lobby-display-caption').textContent = 'Код комнаты';
+  $('lobby-big-display').textContent = code;
+
+  $('btn-lobby-primary').classList.add('hidden');
+  $('btn-lobby-secondary').classList.add('hidden');
+  $('btn-lobby-cancel-text').textContent = 'Покинуть комнату';
+
+  startRoomCountdownTicker(`Ждём возврата ${peerName || 'соперника'}`);
+}
+
+function openCreateRoomLobby() {
+  state.lobbyMode = 'room_host';
+  state.hostedRoomCode = null;
+  state.roomExpiresAt = 0;
+  clearInterval(state.roomTimer);
+  $('lobby-overlay').classList.remove('hidden');
+
+  $('lobby-badge').textContent = 'ДРУЖЕСКАЯ ДУЭЛЬ · БЕЗ ИЗМЕНЕНИЯ MMR';
+  $('lobby-title').textContent = 'Код комнаты';
+  $('lobby-sub').textContent = 'Комната активна 5 минут — можно смело переходить в Telegram';
 
   $('lobby-big-display-wrap').classList.remove('hidden');
   $('lobby-pin-wrap').classList.add('hidden');
@@ -1534,10 +1647,42 @@ net.onEvent((msg) => {
       break;
 
     case 'room_created':
-      state.hostedRoomCode = msg.code;
-      if (state.lobbyMode === 'room_host') {
-        $('lobby-big-display').textContent = msg.code;
-        $('lobby-hint').textContent = 'Ожидаем подключения соперника...';
+      showHostedRoomPinState({
+        code: msg.code,
+        expiresAt: msg.expiresAt
+      });
+      break;
+
+    case 'room_resume':
+      if (!state.duel.active) {
+        showHostedRoomPinState({
+          code: msg.code,
+          expiresAt: msg.expiresAt,
+          peerName: msg.peerName
+        });
+      }
+      break;
+
+    case 'room_waiting_peer':
+      showJoinedWaitingPeerState({
+        code: msg.code,
+        expiresAt: msg.expiresAt,
+        peerName: msg.peerName
+      });
+      break;
+
+    case 'room_expired':
+      clearInterval(state.roomTimer);
+      state.roomTimer = null;
+      state.hostedRoomCode = null;
+      state.roomExpiresAt = 0;
+      if (state.lobbyMode === 'room_host' || state.lobbyMode === 'room_wait_peer') {
+        $('lobby-big-display').textContent = '----';
+        $('lobby-hint').textContent =
+          msg.message || 'Время жизни комнаты (5 минут) истекло. Создайте новый код.';
+        $('btn-lobby-primary').classList.add('hidden');
+        $('btn-lobby-secondary').classList.add('hidden');
+        $('btn-lobby-cancel-text').textContent = 'Закрыть';
       }
       break;
 
@@ -1952,6 +2097,16 @@ function syncGestureConfig() {
 
 $('btn-edit-nickname').addEventListener('click', openNicknameLobby);
 
+$('btn-battery-opt')?.addEventListener('click', async () => {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await AppUpdater.requestIgnoreBatteryOptimizations();
+    setTimeout(() => refreshBatteryOptimizationStatus(false), 800);
+  } catch {
+    // ignore
+  }
+});
+
 $('btn-cycle-sensitivity').addEventListener('click', () => {
   const idx = SENSITIVITY_OPTIONS.findIndex((o) => o.value === settings.sensitivity);
   const next = SENSITIVITY_OPTIONS[(idx + 1) % SENSITIVITY_OPTIONS.length];
@@ -2119,6 +2274,7 @@ $('btn-poster-home').addEventListener('click', () => {
 // Auto-save, auto-pause (solo), and instant Telegram auth pickup on app focus/visibility
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
+    refreshBatteryOptimizationStatus(false);
     if (state.authCode && !net.hasSession()) {
       checkPendingTelegramPoll();
     } else if (net.hasSession()) {
@@ -2133,6 +2289,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 window.addEventListener('focus', () => {
+  refreshBatteryOptimizationStatus(false);
   if (state.authCode && !net.hasSession()) {
     checkPendingTelegramPoll();
   }
@@ -2423,6 +2580,7 @@ async function bootstrap() {
 
   if (Capacitor.isNativePlatform()) {
     AppUpdater.cleanupTempApks().catch(() => {});
+    refreshBatteryOptimizationStatus(true);
     try {
       const pending = await AppUpdater.consumePendingDeepLink();
       if (pending?.url) {

@@ -41,6 +41,7 @@ export function createAppServer(options = {}) {
   const matchmaker = new Matchmaker({
     store,
     reconnectGraceMs: options.reconnectGraceMs ?? 15000,
+    waitingRoomTtlMs: options.waitingRoomTtlMs ?? 5 * 60 * 1000,
     countdownMs: options.countdownMs ?? 3000
   });
 

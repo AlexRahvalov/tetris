@@ -1076,6 +1076,11 @@ button:disabled {
   justify-content: center;
 }
 
+.settings-list .action-sm {
+  height: 38px;
+  font-size: 15.5px;
+}
+
 .setting-val {
   font-family: var(--font-poster);
   font-size: 20px;

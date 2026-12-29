@@ -11,6 +11,7 @@ export class Matchmaker {
    * @param {{
    *   store: ReturnType<import('./db.js').createDatabase>,
    *   reconnectGraceMs?: number,
+   *   waitingRoomTtlMs?: number,
    *   countdownMs?: number,
    *   now?: () => number
    * }} options
@@ -18,6 +19,7 @@ export class Matchmaker {
   constructor(options) {
     this.store = options.store;
     this.reconnectGraceMs = options.reconnectGraceMs ?? 15000;
+    this.waitingRoomTtlMs = options.waitingRoomTtlMs ?? 5 * 60 * 1000; // 5 minutes
     this.countdownMs = options.countdownMs ?? 3000;
     this.now = options.now || (() => Date.now());
 
@@ -36,6 +38,7 @@ export class Matchmaker {
         clearTimeout(p.disconnectTimer);
       }
       clearTimeout(room.countdownTimer);
+      clearTimeout(room.waitingTimer);
     }
   }
 
@@ -71,6 +74,36 @@ export class Matchmaker {
     client.roomCode = room.code;
 
     const opp = room.players.find((p) => p.userId !== client.user.id);
+
+    // Resume waiting private room (5-minute TTL) after host/guest switches back from Telegram
+    if (room.status === 'waiting') {
+      if (room.expiresAt > 0 && this.now() >= room.expiresAt) {
+        this._expireWaitingRoom(room);
+        return false;
+      }
+      if (
+        room.players.length === 2 &&
+        room.players.every((p) => !p.disconnected && p.client)
+      ) {
+        clearTimeout(room.waitingTimer);
+        room.waitingTimer = null;
+        this._beginMatchCountdown(room);
+        return true;
+      }
+      sendJson(client.ws, {
+        type: 'room_resume',
+        code: room.code,
+        expiresAt: room.expiresAt,
+        ttlMs: this.waitingRoomTtlMs,
+        peerName: opp ? opp.displayName : null
+      });
+      return true;
+    }
+
+    if (room.status !== 'playing' && room.status !== 'countdown') {
+      return false;
+    }
+
     if (opp && opp.client) {
       sendJson(opp.client.ws, { type: 'opponent_reconnected' });
     }
@@ -188,12 +221,34 @@ export class Matchmaker {
     this.leaveRoom(client, true);
 
     const room = this._createRoom('room');
+    room.expiresAt = this.now() + this.waitingRoomTtlMs;
+    room.waitingTimer = setTimeout(() => {
+      this._expireWaitingRoom(room);
+    }, this.waitingRoomTtlMs);
+    room.waitingTimer.unref?.();
+
     this._addPlayer(room, client);
 
     sendJson(client.ws, {
       type: 'room_created',
-      code: room.code
+      code: room.code,
+      expiresAt: room.expiresAt,
+      ttlMs: this.waitingRoomTtlMs
     });
+  }
+
+  _expireWaitingRoom(room) {
+    if (!room || room.status !== 'waiting') return;
+    for (const p of room.players) {
+      if (p.client) {
+        sendJson(p.client.ws, {
+          type: 'room_expired',
+          code: room.code,
+          message: 'Время жизни комнаты (5 минут) истекло'
+        });
+      }
+    }
+    this._destroyRoom(room);
   }
 
   joinPrivateRoom(client, rawCode) {
@@ -206,6 +261,11 @@ export class Matchmaker {
     const room = this.rooms.get(code);
     if (!room || room.kind !== 'room') {
       sendJson(client.ws, { type: 'error', message: 'Комната с таким кодом не найдена' });
+      return;
+    }
+    if (room.status === 'waiting' && room.expiresAt > 0 && this.now() >= room.expiresAt) {
+      this._expireWaitingRoom(room);
+      sendJson(client.ws, { type: 'error', message: 'Срок действия кода комнаты (5 минут) истёк' });
       return;
     }
     if (room.players.length >= 2) {
@@ -224,7 +284,20 @@ export class Matchmaker {
     this.leaveRoom(client, true);
 
     this._addPlayer(room, client);
-    this._beginMatchCountdown(room);
+
+    if (room.players.every((p) => !p.disconnected && p.client)) {
+      clearTimeout(room.waitingTimer);
+      room.waitingTimer = null;
+      this._beginMatchCountdown(room);
+    } else {
+      const hostSlot = room.players.find((p) => p.userId !== client.user.id);
+      sendJson(client.ws, {
+        type: 'room_waiting_peer',
+        code: room.code,
+        expiresAt: room.expiresAt,
+        peerName: hostSlot ? hostSlot.displayName : 'Соперник'
+      });
+    }
   }
 
   _createRoom(kind) {
@@ -234,9 +307,11 @@ export class Matchmaker {
       kind, // 'ranked' | 'room'
       status: 'waiting', // 'waiting' | 'countdown' | 'playing' | 'finished'
       seed: 0,
+      expiresAt: 0,
       players: [],
       seriesWins: new Map(),
-      countdownTimer: null
+      countdownTimer: null,
+      waitingTimer: null
     };
     this.rooms.set(code, room);
     return room;
@@ -274,6 +349,8 @@ export class Matchmaker {
 
   _beginMatchCountdown(room) {
     clearTimeout(room.countdownTimer);
+    clearTimeout(room.waitingTimer);
+    room.waitingTimer = null;
     room.status = 'countdown';
     room.seed = (Math.floor(Math.random() * 0xffffffff) >>> 0) || 1;
 
@@ -504,6 +581,21 @@ export class Matchmaker {
     const { room, self, opponent } = found;
     if (self.client !== client) return; // superseded by newer reconnected socket
 
+    // Keep waiting private room alive for its 5-minute TTL even when host switches to Telegram
+    if (room.status === 'waiting' && room.kind === 'room') {
+      self.disconnected = true;
+      self.client = null;
+      if (opponent && opponent.client) {
+        sendJson(opponent.client.ws, {
+          type: 'room_waiting_peer',
+          code: room.code,
+          expiresAt: room.expiresAt,
+          peerName: self.displayName
+        });
+      }
+      return;
+    }
+
     // During active duel, hold slot open for reconnectGraceMs (15s) instead of instant forfeit
     if ((room.status === 'playing' || room.status === 'countdown') && this.reconnectGraceMs > 0) {
       self.disconnected = true;
@@ -555,6 +647,7 @@ export class Matchmaker {
 
   _destroyRoom(room) {
     clearTimeout(room.countdownTimer);
+    clearTimeout(room.waitingTimer);
     for (const p of room.players) {
       clearTimeout(p.disconnectTimer);
       this.userRoom.delete(p.userId);
