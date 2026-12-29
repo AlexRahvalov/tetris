@@ -1,6 +1,8 @@
 package com.alexrahvalov.tetris;
 
+import android.content.Intent;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
 import android.webkit.WebView;
@@ -14,13 +16,52 @@ import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.getcapacitor.BridgeActivity;
 
+import org.json.JSONObject;
+
 public class MainActivity extends BridgeActivity {
     private static final int PAPER_BG = Color.parseColor("#F2EEE4");
+    private static volatile String pendingDeepLink = null;
+
+    public static synchronized String consumePendingDeepLink() {
+        String url = pendingDeepLink;
+        pendingDeepLink = null;
+        return url;
+    }
+
+    private void captureDeepLinkIntent(Intent intent, boolean dispatchToWebView) {
+        if (intent == null) return;
+        Uri data = intent.getData();
+        if (data == null) return;
+        String scheme = data.getScheme() != null ? data.getScheme().toLowerCase() : "";
+        String host = data.getHost() != null ? data.getHost().toLowerCase() : "";
+        boolean isAppDomain =
+                (("https".equals(scheme) || "http".equals(scheme))
+                        && "tetris.rahvalov.by".equals(host))
+                        || "tetris".equals(scheme);
+        if (!isAppDomain) return;
+
+        final String url = data.toString();
+        synchronized (MainActivity.class) {
+            pendingDeepLink = url;
+        }
+
+        if (dispatchToWebView && getBridge() != null && getBridge().getWebView() != null) {
+            WebView webView = getBridge().getWebView();
+            webView.post(() -> webView.evaluateJavascript(
+                    "(window.__onAndroidDeepLink ? window.__onAndroidDeepLink("
+                            + JSONObject.quote(url)
+                            + ") : null)",
+                    null
+            ));
+        }
+    }
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(AppUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
+
+        captureDeepLinkIntent(getIntent(), false);
 
         // Match system status & navigation bars to the game's warm paper ground (#F2EEE4)
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
@@ -69,5 +110,12 @@ public class MainActivity extends BridgeActivity {
                 );
             }
         });
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        captureDeepLinkIntent(intent, true);
     }
 }

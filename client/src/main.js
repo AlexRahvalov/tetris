@@ -2333,6 +2333,72 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'Space') performAction('drop');
 });
 
+// --- Incoming Android App Links & Deep-Link Router ---
+function extractRoomCodeFromUrl(rawUrl) {
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(String(rawUrl), 'https://tetris.rahvalov.by');
+    const code = (parsed.searchParams.get('room') || '').replace(/\D/g, '').slice(0, 4);
+    return code.length === 4 ? code : null;
+  } catch {
+    return null;
+  }
+}
+
+function handleIncomingDeepLink(rawUrl) {
+  const roomCode = extractRoomCodeFromUrl(rawUrl);
+  if (!roomCode) return;
+
+  if (!net.hasSession()) {
+    state.pendingInviteRoom = roomCode;
+    return;
+  }
+
+  if (state.duel.active && state.duel.code === roomCode) {
+    return;
+  }
+
+  if (state.duel.active) {
+    net.sendWs({ type: 'leave_room' });
+    state.duel.active = false;
+    stopGameLoop();
+    applyGameLayoutMode(false);
+  }
+  hidePoster();
+  closeLobbyOverlay(true);
+  showScreen('home');
+  openJoinRoomLobby(roomCode);
+  submitRoomPinJoin(roomCode);
+}
+
+window.__onAndroidDeepLink = (rawUrl) => {
+  if (Capacitor.isNativePlatform()) {
+    AppUpdater.consumePendingDeepLink().catch(() => {});
+  }
+  handleIncomingDeepLink(rawUrl);
+};
+
+function setupAndroidBrowserOpenAppBanner(roomCode = null) {
+  if (Capacitor.isNativePlatform()) return;
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  if (!/Android/i.test(ua)) return;
+
+  const banner = $('open-app-banner');
+  const linkEl = $('btn-open-native-app');
+  const closeEl = $('btn-open-app-close');
+  if (!banner || !linkEl) return;
+
+  const query = roomCode ? `/?room=${encodeURIComponent(roomCode)}` : window.location.pathname + window.location.search;
+  const cleanPath = query.startsWith('/') ? query.slice(1) : query;
+  const fallback = `https://tetris.rahvalov.by/${cleanPath}`;
+  linkEl.href = `intent://tetris.rahvalov.by/${cleanPath}#Intent;scheme=https;package=com.alexrahvalov.tetris;S.browser_fallback_url=${encodeURIComponent(
+    fallback
+  )};end`;
+
+  banner.classList.remove('hidden');
+  closeEl?.addEventListener('click', () => banner.classList.add('hidden'));
+}
+
 // --- Bootstrap ---
 async function bootstrap() {
   const verEl = $('app-version');
@@ -2340,20 +2406,34 @@ async function bootstrap() {
     verEl.textContent = `v${__APP_VERSION__}`;
   }
 
-  if (Capacitor.isNativePlatform()) {
-    AppUpdater.cleanupTempApks().catch(() => {});
-  }
-
-  // Check invite room code (?room=1234)
+  // Check invite room code (?room=1234) in browser URL
+  let browserInviteRoom = null;
   try {
-    const params = new URLSearchParams(window.location.search);
-    const inviteRoom = (params.get('room') || '').replace(/\D/g, '').slice(0, 4);
-    if (inviteRoom.length === 4) {
+    const inviteRoom = extractRoomCodeFromUrl(window.location.href);
+    if (inviteRoom) {
+      browserInviteRoom = inviteRoom;
       state.pendingInviteRoom = inviteRoom;
       window.history.replaceState({}, '', window.location.pathname);
     }
   } catch {
     // ignore
+  }
+
+  setupAndroidBrowserOpenAppBanner(browserInviteRoom);
+
+  if (Capacitor.isNativePlatform()) {
+    AppUpdater.cleanupTempApks().catch(() => {});
+    try {
+      const pending = await AppUpdater.consumePendingDeepLink();
+      if (pending?.url) {
+        const nativeRoom = extractRoomCodeFromUrl(pending.url);
+        if (nativeRoom) {
+          state.pendingInviteRoom = nativeRoom;
+        }
+      }
+    } catch {
+      // ignore
+    }
   }
 
   // Auto-login if opened inside Telegram Mini App WebView

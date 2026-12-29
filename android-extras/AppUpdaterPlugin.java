@@ -128,6 +128,14 @@ public class AppUpdaterPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void consumePendingDeepLink(PluginCall call) {
+        String url = MainActivity.consumePendingDeepLink();
+        JSObject ret = new JSObject();
+        ret.put("url", url != null ? url : "");
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void cleanupTempApks(PluginCall call) {
         Context context = getContext();
         int deleted = 0;

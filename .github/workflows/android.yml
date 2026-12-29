@@ -92,6 +92,23 @@ jobs:
             const fs = require("fs");
             const file = "android/app/src/main/AndroidManifest.xml";
             let xml = fs.readFileSync(file, "utf8");
+            if (!xml.includes("tetris.rahvalov.by")) {
+              const appLinksFilter = [
+                "            <intent-filter android:autoVerify=\"true\">",
+                "                <action android:name=\"android.intent.action.VIEW\" />",
+                "                <category android:name=\"android.intent.category.DEFAULT\" />",
+                "                <category android:name=\"android.intent.category.BROWSABLE\" />",
+                "                <data android:scheme=\"https\" android:host=\"tetris.rahvalov.by\" />",
+                "            </intent-filter>",
+                "            <intent-filter>",
+                "                <action android:name=\"android.intent.action.VIEW\" />",
+                "                <category android:name=\"android.intent.category.DEFAULT\" />",
+                "                <category android:name=\"android.intent.category.BROWSABLE\" />",
+                "                <data android:scheme=\"tetris\" />",
+                "            </intent-filter>"
+              ].join("\n");
+              xml = xml.replace("</activity>", appLinksFilter + "\n        </activity>");
+            }
             if (!xml.includes("org.telegram.messenger")) {
               const queriesBlock = [
                 "    <queries>",
@@ -111,8 +128,11 @@ jobs:
                 "    </queries>"
               ].join("\n");
               xml = xml.replace("</manifest>", queriesBlock + "\n</manifest>");
-              fs.writeFileSync(file, xml);
             }
+            if (!xml.includes("android:autoVerify=\"true\"") || !xml.includes("tetris.rahvalov.by")) {
+              throw new Error("Failed to inject Android App Links intent-filter into AndroidManifest.xml");
+            }
+            fs.writeFileSync(file, xml);
           '
 
           FILE_PATHS="android/app/src/main/res/xml/file_paths.xml"

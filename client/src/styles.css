@@ -193,11 +193,19 @@ button:disabled {
 }
 
 .pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
   padding: 7px 14px;
   background: var(--ink);
   color: var(--field);
   font-size: 14px;
   font-weight: 700;
+}
+
+.app-link-banner {
+  background: var(--field);
 }
 
 .pill-btn:active {

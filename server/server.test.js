@@ -156,6 +156,27 @@ test('Elo calculator, leagues, and expanding matchmaking window match roadmap ru
   assert.equal(getLeagueForMmr(1650).id, 'red');
 });
 
+test('Digital Asset Links (/.well-known/assetlinks.json) serves valid Android App Links JSON', async () => {
+  const srv = await startTestServer();
+  try {
+    const resp = await fetch(`${srv.baseUrl}/.well-known/assetlinks.json`);
+    assert.equal(resp.status, 200);
+    assert.match(resp.headers.get('content-type') || '', /application\/json/);
+    const body = await resp.json();
+    assert.ok(Array.isArray(body) && body.length === 1);
+    assert.equal(body[0].target.namespace, 'android_app');
+    assert.equal(body[0].target.package_name, 'com.alexrahvalov.tetris');
+    assert.ok(body[0].relation.includes('delegate_permission/common.handle_all_urls'));
+    assert.ok(
+      body[0].target.sha256_cert_fingerprints.includes(
+        'DE:B7:FD:34:CA:C4:2A:95:08:9F:F4:DA:B0:02:38:9F:CF:26:C4:BF:2E:DE:C2:D2:9E:AA:4B:46:BD:B9:56:96'
+      )
+    );
+  } finally {
+    await srv.close();
+  }
+});
+
 test('REST Auth (Bot code + Widget) & Global Records Leaderboard ("1 player = 1 max score")', async () => {
   const srv = await startTestServer();
   try {

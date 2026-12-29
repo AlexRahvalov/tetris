@@ -22,6 +22,20 @@ export function createAppServer(options = {}) {
     process.env.PUBLIC_ORIGIN ??
     'https://tetris.rahvalov.by'
   ).replace(/\/+$/, '');
+  const androidPackageName =
+    options.androidPackageName ?? process.env.ANDROID_PACKAGE_NAME ?? 'com.alexrahvalov.tetris';
+  const defaultCertSha256 =
+    'DE:B7:FD:34:CA:C4:2A:95:08:9F:F4:DA:B0:02:38:9F:CF:26:C4:BF:2E:DE:C2:D2:9E:AA:4B:46:BD:B9:56:96';
+  const certFingerprints = Array.from(
+    new Set(
+      (options.androidCertFingerprints ??
+        process.env.ANDROID_CERT_SHA256 ??
+        defaultCertSha256)
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    )
+  );
 
   const store = options.store || createDatabase(options.dbPath);
   const matchmaker = new Matchmaker({
@@ -48,6 +62,25 @@ export function createAppServer(options = {}) {
     }
     return user;
   }
+
+  // --- Android App Links Verification (/.well-known/assetlinks.json) ---
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.json([
+      {
+        relation: [
+          'delegate_permission/common.handle_all_urls',
+          'delegate_permission/common.get_login_creds'
+        ],
+        target: {
+          namespace: 'android_app',
+          package_name: androidPackageName,
+          sha256_cert_fingerprints: certFingerprints
+        }
+      }
+    ]);
+  });
 
   // --- Health & Config ---
   app.get('/api/health', (_req, res) => {

@@ -3,6 +3,15 @@
 Все заметные изменения проекта **Tetris Online** документируются в этом файле.
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), проект придерживается [Семантического версионирования (SemVer)](https://semver.org/lang/ru/).
 
+## [0.2.0-dev.2] - 2026-12-29
+
+### Добавлено и исправлено
+- **Открытие ссылок `https://tetris.rahvalov.by` напрямую в установленном приложении Android (Android App Links):**
+  - На сервере опубликован верификационный манифест **`https://tetris.rahvalov.by/.well-known/assetlinks.json`** (`delegate_permission/common.handle_all_urls`) с SHA-256 отпечатком постоянного ключа подписи APK (`com.alexrahvalov.tetris`).
+  - В `AndroidManifest.xml` добавлен фильтр `<intent-filter android:autoVerify="true">` для домена `https://tetris.rahvalov.by` (плюс схема `tetris://`), чтобы Android автоматически подтверждал владение доменом при установке APK и открывал ссылки сразу в игре, минуя браузер.
+  - В `MainActivity.java` (`onCreate` + `onNewIntent`) и `AppUpdaterPlugin.consumePendingDeepLink` реализована передача входящих ссылок (включая приглашения в комнату `?room=XXXX`) внутрь запущенного приложения и при холодном старте.
+  - Для встроенных WebView мессенджеров на мобильной веб-странице добавлена плашка **«Открыть в приложении»** (`intent://`).
+
 ## [0.2.0-dev.1] - 2026-12-29
 
 Реализация полной онлайн-системы поверх классического ядра `v0.1.0` на домене **`https://tetris.rahvalov.by`** (публикуется в канале **«Предрелизные патчи»**, стабильный релиз `v0.1.0` остаётся в стабильной ветке).
