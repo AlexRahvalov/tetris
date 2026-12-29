@@ -34,8 +34,40 @@ function getTelegramWebApp() {
   return tg && typeof tg.initData === 'string' && tg.initData.length > 0 ? tg : null;
 }
 
+function getVibeWebApp() {
+  const vb = typeof window !== 'undefined' ? window.Vibe?.WebApp : null;
+  return vb && vb.isInVibe && typeof vb.initData === 'string' && vb.initData.length > 0
+    ? vb
+    : null;
+}
+
 function isTelegramMiniApp() {
   return Boolean(getTelegramWebApp());
+}
+
+function isVibeMiniApp() {
+  return Boolean(getVibeWebApp());
+}
+
+function isEmbeddedMiniApp() {
+  return isTelegramMiniApp() || isVibeMiniApp();
+}
+
+async function copyTextSafe(text) {
+  const vb = getVibeWebApp();
+  if (vb && typeof vb.copyText === 'function') {
+    try {
+      await vb.copyText(String(text));
+      return true;
+    } catch {
+      // fall through to standard clipboard
+    }
+  }
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(String(text));
+    return true;
+  }
+  throw new Error('Clipboard unavailable');
 }
 
 function escapeHtml(str) {
@@ -192,8 +224,8 @@ const HARD_DROP_PRESETS = [
 ];
 
 function loadSettings() {
-  const tgColorScheme = getTelegramWebApp()?.colorScheme;
-  const defaultTheme = tgColorScheme === 'dark' ? 'dark' : 'light';
+  const hostScheme = getTelegramWebApp()?.colorScheme || getVibeWebApp()?.colorScheme;
+  const defaultTheme = hostScheme === 'dark' ? 'dark' : 'light';
   const defaults = {
     theme: defaultTheme,
     sound: true,
@@ -321,8 +353,11 @@ const state = {
   appLinksEnabled: true,
   pendingInviteRoom: null,
   pendingWsAction: null,
+  authProvider: null, // 'telegram' | 'vibe'
   authCode: null,
+  authCommand: null,
   authDeepLink: null,
+  vibeAppShortName: 'tetris',
   authPollTimer: null,
   authPollingBusy: false,
   tgWidgetMounted: false,
@@ -379,11 +414,11 @@ const nextCtx = nextCanvas.getContext('2d');
 
 function vibrate(ms = 10) {
   if (!settings.vibration) return;
-  const tgHaptics = getTelegramWebApp()?.HapticFeedback;
-  if (tgHaptics && typeof tgHaptics.impactOccurred === 'function') {
+  const hostHaptics = getTelegramWebApp()?.HapticFeedback || getVibeWebApp()?.HapticFeedback;
+  if (hostHaptics && typeof hostHaptics.impactOccurred === 'function') {
     try {
       const style = ms >= 30 ? 'heavy' : ms >= 14 ? 'medium' : 'light';
-      tgHaptics.impactOccurred(style);
+      hostHaptics.impactOccurred(style);
       return;
     } catch {
       // fall back to navigator.vibrate
@@ -399,8 +434,8 @@ function vibrate(ms = 10) {
 }
 
 function syncTelegramMiniAppChrome() {
-  const tg = getTelegramWebApp();
-  if (!tg) return;
+  const host = getTelegramWebApp() || getVibeWebApp();
+  if (!host) return;
 
   try {
     const onSubView =
@@ -412,20 +447,20 @@ function syncTelegramMiniAppChrome() {
       screens.settings.classList.contains('active');
 
     if (onSubView) {
-      tg.BackButton?.show?.();
+      host.BackButton?.show?.();
     } else {
-      tg.BackButton?.hide?.();
+      host.BackButton?.hide?.();
     }
 
     const inActiveMatch =
       screens.game.classList.contains('active') && state.running && !engine.gameOver;
     if (inActiveMatch) {
-      tg.enableClosingConfirmation?.();
+      host.enableClosingConfirmation?.();
     } else {
-      tg.disableClosingConfirmation?.();
+      host.disableClosingConfirmation?.();
     }
   } catch {
-    // ignore on older Telegram clients
+    // ignore on older clients
   }
 }
 
@@ -527,17 +562,20 @@ function syncLocalBestWithServer() {
   }
 }
 
-// --- Telegram Authentication Flow (Start Screen) ---
+// --- Telegram & Vibe Authentication Flow (Start Screen) ---
 function stopAuthPolling() {
   clearInterval(state.authPollTimer);
   state.authPollTimer = null;
+  state.authProvider = null;
   state.authCode = null;
+  state.authCommand = null;
   state.authPollingBusy = false;
 }
 
 function onAuthenticatedSuccess() {
   stopAuthPolling();
   $('btn-auth-browser').classList.add('hidden');
+  $('btn-auth-copy-code')?.classList.add('hidden');
   syncLocalBestWithServer();
   net.connectWs();
   renderHomeSummary();
@@ -556,17 +594,21 @@ async function checkPendingTelegramPoll() {
   if (!state.authCode || state.authPollingBusy || net.hasSession()) return;
   state.authPollingBusy = true;
   try {
-    const res = await net.pollTelegramBotAuth(state.authCode);
+    const isVibe = state.authProvider === 'vibe';
+    const res = isVibe
+      ? await net.pollVibeBotAuth(state.authCode)
+      : await net.pollTelegramBotAuth(state.authCode);
     if (res?.status === 'approved' && res.token && res.user) {
       net.setSession(res.token, res.user);
       onAuthenticatedSuccess();
     } else if (res?.status === 'expired' || res?.status === 'not_found') {
       stopAuthPolling();
-      $('auth-status').textContent =
-        'Время ожидания кода истекло. Нажмите «Войти через Telegram» ещё раз.';
+      $('auth-status').textContent = isVibe
+        ? 'Время ожидания кода Vibe истекло. Нажмите «Войти через Vibe» ещё раз.'
+        : 'Время ожидания кода истекло. Нажмите «Войти через Telegram» ещё раз.';
     }
   } catch {
-    // keep polling quietly while user switches back from Telegram
+    // keep polling quietly while user switches back from bot
   } finally {
     state.authPollingBusy = false;
   }
@@ -610,13 +652,18 @@ async function handleTelegramAuthClick() {
   btn.disabled = true;
   btnText.textContent = 'Подключаемся...';
   browserFallbackBtn.classList.add('hidden');
+  $('btn-auth-copy-code')?.classList.add('hidden');
   statusEl.textContent = 'Создаём защищённый код входа на сервере...';
 
   try {
     const start = await net.startTelegramBotAuth();
     stopAuthPolling();
+    state.authProvider = 'telegram';
     state.authCode = start.code;
     state.authDeepLink = start.deepLink;
+    if ($('btn-auth-browser-text')) {
+      $('btn-auth-browser-text').textContent = 'Открыть бота Telegram в браузере';
+    }
     state.authPollTimer = setInterval(checkPendingTelegramPoll, 1500);
 
     if (Capacitor.isNativePlatform()) {
@@ -645,6 +692,74 @@ async function handleTelegramAuthClick() {
 }
 
 $('btn-auth-telegram').addEventListener('click', handleTelegramAuthClick);
+
+async function handleVibeAuthClick() {
+  const btn = $('btn-auth-vibe');
+  const btnText = $('btn-auth-vibe-text');
+  const statusEl = $('auth-status');
+  const copyBtn = $('btn-auth-copy-code');
+  const copyBtnText = $('btn-auth-copy-code-text');
+  const browserBtn = $('btn-auth-browser');
+
+  btn.disabled = true;
+  btnText.textContent = 'Подключаемся...';
+  browserBtn.classList.add('hidden');
+  copyBtn?.classList.add('hidden');
+  statusEl.textContent = 'Создаём код входа через Vibe...';
+
+  try {
+    const start = await net.startVibeBotAuth();
+    stopAuthPolling();
+    state.authProvider = 'vibe';
+    state.authCode = start.code;
+    state.authCommand = start.command;
+    state.authDeepLink = start.profileUrl;
+    if (start.appUrl) {
+      const slug = start.appUrl.split('/apps/')[1];
+      if (slug) state.vibeAppShortName = slug;
+    }
+    state.authPollTimer = setInterval(checkPendingTelegramPoll, 1500);
+
+    let copied = false;
+    try {
+      await copyTextSafe(start.command);
+      copied = true;
+    } catch {
+      copied = false;
+    }
+
+    if (copyBtn && copyBtnText) {
+      copyBtnText.textContent = copied
+        ? `Код ${start.command} скопирован (скопировать ещё раз)`
+        : `Скопировать код: ${start.command}`;
+      copyBtn.classList.remove('hidden');
+    }
+    if ($('btn-auth-browser-text')) {
+      $('btn-auth-browser-text').textContent = `Открыть @${start.botUsername} в Vibe`;
+    }
+    browserBtn.classList.remove('hidden');
+
+    statusEl.textContent = `Отправьте код ${start.command} боту @${start.botUsername} в Vibe и вернитесь сюда — вход выполнится автоматически.`;
+    openExternalUrl(start.profileUrl);
+  } catch (err) {
+    statusEl.textContent =
+      err?.message || 'Не удалось связаться с сервером для входа через Vibe.';
+  } finally {
+    btn.disabled = false;
+    btnText.textContent = 'Войти через Vibe';
+  }
+}
+
+$('btn-auth-vibe')?.addEventListener('click', handleVibeAuthClick);
+$('btn-auth-copy-code')?.addEventListener('click', async () => {
+  if (!state.authCommand) return;
+  try {
+    await copyTextSafe(state.authCommand);
+    $('btn-auth-copy-code-text').textContent = `Код ${state.authCommand} скопирован!`;
+  } catch {
+    // ignore
+  }
+});
 $('btn-auth-browser').addEventListener('click', () => {
   if (state.authDeepLink) {
     openExternalUrl(state.authDeepLink);
@@ -924,12 +1039,23 @@ function renderSettings() {
   $('val-nickname').textContent = net.user?.displayName || 'Игрок';
   if ($('val-auth-status')) {
     const handle = net.user?.username;
-    const prefix = isTelegramMiniApp() ? 'Telegram Mini App' : 'Вход через Telegram';
+    const isVibeUser = isVibeMiniApp() || net.user?.provider === 'vibe';
+    const prefix = isVibeMiniApp()
+      ? 'Vibe Mini App'
+      : isTelegramMiniApp()
+        ? 'Telegram Mini App'
+        : isVibeUser
+          ? 'Вход через Vibe'
+          : 'Вход через Telegram';
     $('val-auth-status').textContent = handle
       ? `${prefix} · @${handle}`
-      : isTelegramMiniApp()
-        ? 'Профиль Telegram Mini App'
-        : 'Вход выполнен через Telegram';
+      : isVibeMiniApp()
+        ? 'Профиль Vibe Mini App'
+        : isTelegramMiniApp()
+          ? 'Профиль Telegram Mini App'
+          : isVibeUser
+            ? 'Вход выполнен через Vibe'
+            : 'Вход выполнен через Telegram';
   }
 
   // Group: Оформление (Theme Segmented)
@@ -1001,7 +1127,7 @@ function renderSettings() {
 
   const updatesBtn = $('btn-open-updates');
   if (updatesBtn) {
-    updatesBtn.classList.toggle('hidden', isTelegramMiniApp());
+    updatesBtn.classList.toggle('hidden', isEmbeddedMiniApp());
   }
   $('val-channel-summary').textContent =
     settings.updateChannel === UPDATE_CHANNELS.PRERELEASE ? 'Предрелизы' : 'Стабильные';
@@ -1034,7 +1160,7 @@ function renderSettings() {
   }
   const logoutBtn = $('btn-logout');
   if (logoutBtn) {
-    logoutBtn.classList.toggle('hidden', isTelegramMiniApp());
+    logoutBtn.classList.toggle('hidden', isEmbeddedMiniApp());
   }
 }
 
@@ -1153,7 +1279,7 @@ function openBottomSheet(mode) {
   } else if (mode === 'logout') {
     $('sheet-confirm-title').textContent = 'Выйти из аккаунта?';
     $('sheet-confirm-text').textContent =
-      'Онлайн-рейтинг и синхронизация остановятся до нового входа через Telegram.';
+      'Онлайн-рейтинг и синхронизация остановятся до нового входа через Telegram или Vibe.';
     $('btn-sheet-confirm-action').textContent = 'Выйти';
     setTimeout(() => $('btn-sheet-confirm-action').focus(), 30);
   }
@@ -1455,6 +1581,22 @@ async function shareRoomInvite(code) {
     }
   }
 
+  const vb = getVibeWebApp();
+  if (vb) {
+    const slug = encodeURIComponent(state.vibeAppShortName || 'tetris');
+    const vibeInviteUrl = `https://invibe.world/apps/${slug}?startapp=room_${encodeURIComponent(
+      code
+    )}`;
+    const vibeText = `⚔️ ${shareMessage}\nВ Vibe: ${vibeInviteUrl}\nВеб / Android: ${inviteUrl}`;
+    try {
+      await copyTextSafe(vibeText);
+      $('lobby-hint').textContent = `Приглашение и код ${code} скопированы — отправьте их сопернику в чат Vibe!`;
+      return;
+    } catch {
+      // fall through
+    }
+  }
+
   if (Capacitor.isNativePlatform()) {
     try {
       await AppUpdater.shareInvite({
@@ -1481,7 +1623,7 @@ async function shareRoomInvite(code) {
   }
 
   try {
-    await navigator.clipboard.writeText(fullText);
+    await copyTextSafe(fullText);
     $('lobby-hint').textContent = `Ссылка и код ${code} скопированы — отправьте их сопернику!`;
   } catch {
     $('lobby-hint').textContent = `Код комнаты: ${code} · ${inviteUrl}`;
@@ -1521,7 +1663,7 @@ $('btn-lobby-primary').addEventListener('click', () => {
 $('btn-lobby-secondary').addEventListener('click', async () => {
   if (state.lobbyMode === 'room_host' && state.hostedRoomCode) {
     try {
-      await navigator.clipboard.writeText(state.hostedRoomCode);
+      await copyTextSafe(state.hostedRoomCode);
       $('lobby-hint').textContent = `Код ${state.hostedRoomCode} скопирован в буфер обмена!`;
     } catch {
       $('lobby-hint').textContent = `Код комнаты: ${state.hostedRoomCode}`;
@@ -2421,6 +2563,20 @@ function performAction(action) {
 
 // --- Auto-Updater (GitHub Releases APK) ---
 async function openExternalUrl(url) {
+  const vb = getVibeWebApp();
+  if (vb && typeof vb.openLink === 'function') {
+    try {
+      if (String(url).startsWith('https://invibe.world/')) {
+        const path = String(url).slice('https://invibe.world'.length) || '/';
+        vb.openVibeLink?.(path);
+      } else {
+        vb.openLink(url);
+      }
+      return;
+    } catch {
+      // fall through
+    }
+  }
   if (Capacitor.isNativePlatform()) {
     try {
       await Browser.open({ url });
@@ -2433,7 +2589,7 @@ async function openExternalUrl(url) {
 }
 
 async function runUpdateCheck(manual = false) {
-  if (typeof __APP_VERSION__ === 'undefined' || isTelegramMiniApp()) return;
+  if (typeof __APP_VERSION__ === 'undefined' || isEmbeddedMiniApp()) return;
   const statusEl = $('updates-status');
   const checkText = $('btn-check-update-text');
   const installBtn = $('btn-install-update');
@@ -3134,13 +3290,16 @@ function extractRoomCodeFromUrl(rawUrl) {
   const raw = String(rawUrl);
   const match = raw.match(/[?&]room=(\d{4})(?:\D|$)/);
   if (match) return match[1];
-  const tgMatch = raw.match(/[?&]tgWebAppStartParam=(?:room_)?(\d{4})(?:\D|$)/i);
-  if (tgMatch) return tgMatch[1];
+  const startAppMatch = raw.match(/[?&](?:tgWebAppStartParam|startapp)=(?:room_)?(\d{4})(?:\D|$)/i);
+  if (startAppMatch) return startAppMatch[1];
   try {
     const parsed = new URL(raw, 'https://tetris.rahvalov.by');
     const fromRoom = (parsed.searchParams.get('room') || '').replace(/\D/g, '').slice(0, 4);
     if (fromRoom.length === 4) return fromRoom;
-    return extractRoomCodeFromStartParam(parsed.searchParams.get('tgWebAppStartParam'));
+    return (
+      extractRoomCodeFromStartParam(parsed.searchParams.get('tgWebAppStartParam')) ||
+      extractRoomCodeFromStartParam(parsed.searchParams.get('startapp'))
+    );
   } catch {
     return null;
   }
@@ -3180,7 +3339,7 @@ window.__onAndroidDeepLink = (rawUrl) => {
 };
 
 function setupAndroidBrowserOpenAppBanner(roomCode = null) {
-  if (Capacitor.isNativePlatform() || isTelegramMiniApp()) return;
+  if (Capacitor.isNativePlatform() || isEmbeddedMiniApp()) return;
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
   if (!/Android/i.test(ua)) return;
 
@@ -3255,21 +3414,47 @@ function initTelegramMiniAppEnvironment() {
   return tg;
 }
 
+function initVibeMiniAppEnvironment() {
+  const vb = getVibeWebApp();
+  if (!vb) return null;
+
+  document.documentElement.classList.add('is-vibe-miniapp');
+  try {
+    vb.ready?.();
+    vb.expand?.();
+    vb.BackButton?.onClick?.(() => {
+      window.__handleAndroidBack();
+      syncTelegramMiniAppChrome();
+    });
+    vb.onEvent?.('viewportChanged', () => {
+      if (screens.game.classList.contains('active')) {
+        requestAnimationFrame(fitBoardCanvas);
+      }
+    });
+  } catch {
+    // ignore SDK capability differences across Vibe clients
+  }
+  return vb;
+}
+
 // --- Bootstrap ---
 async function bootstrap() {
   const tg = initTelegramMiniAppEnvironment();
+  const vb = tg ? null : initVibeMiniAppEnvironment();
   applyTheme(settings.theme);
   const verEl = $('app-version');
   if (verEl && typeof __APP_VERSION__ !== 'undefined') {
     verEl.textContent = `v${__APP_VERSION__}`;
   }
 
-  // Check invite room code (?room=1234 or Telegram start_param=room_1234)
+  // Check invite room code (?room=1234 or Telegram/Vibe start_param=room_1234)
   let browserInviteRoom = null;
   try {
     const urlRoom = extractRoomCodeFromUrl(window.location.href);
-    const tgStartRoom = extractRoomCodeFromStartParam(tg?.initDataUnsafe?.start_param);
-    const inviteRoom = urlRoom || tgStartRoom;
+    const hostStartRoom =
+      extractRoomCodeFromStartParam(tg?.initDataUnsafe?.start_param) ||
+      extractRoomCodeFromStartParam(vb?.initDataUnsafe?.start_param);
+    const inviteRoom = urlRoom || hostStartRoom;
     if (inviteRoom) {
       browserInviteRoom = inviteRoom;
       state.pendingInviteRoom = inviteRoom;
@@ -3300,12 +3485,14 @@ async function bootstrap() {
     }
   }
 
-  // Auto-login & active account sync inside Telegram Mini App WebView
+  // Auto-login & active account sync inside Telegram Mini App or Vibe Mini App
   const tgInitData = tg?.initData;
   const tgUserId = tg?.initDataUnsafe?.user?.id;
   if (
     tgInitData &&
-    (!net.hasSession() || (tgUserId && String(net.user?.telegramId) !== String(tgUserId)))
+    (!net.hasSession() ||
+      net.user?.provider !== 'telegram' ||
+      (tgUserId && String(net.user?.telegramId) !== String(tgUserId)))
   ) {
     try {
       await net.loginWithTelegramWebApp(tgInitData);
@@ -3313,6 +3500,31 @@ async function bootstrap() {
       // fall through to standard auth screen if signature expired
     }
   }
+
+  const vbInitData = vb?.initData;
+  const vbUserId = vb?.initDataUnsafe?.user?.id;
+  if (
+    vbInitData &&
+    (!net.hasSession() ||
+      net.user?.provider !== 'vibe' ||
+      (vbUserId && String(net.user?.vibeId) !== String(vbUserId)))
+  ) {
+    try {
+      await net.loginWithVibeWebApp(vbInitData);
+    } catch {
+      // fall through to standard auth screen if signature expired
+    }
+  }
+
+  net
+    .fetchHealth()
+    .then((h) => {
+      if (h?.vibeAppShortName) state.vibeAppShortName = h.vibeAppShortName;
+      if (h && h.vibeConfigured === false) {
+        $('btn-auth-vibe')?.classList.add('hidden');
+      }
+    })
+    .catch(() => {});
 
   renderSettings();
 

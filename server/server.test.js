@@ -7,10 +7,16 @@ import WebSocket from 'ws';
 import { TetrisEngine } from '../shared/tetris-core.js';
 import { calculateEloUpdate, getAllowedMmrGap } from './elo.js';
 import { verifyTelegramLoginWidget, verifyTelegramWebAppInitData } from './auth.js';
-import { buildTelegramBotMessageResponse, createAppServer } from './index.js';
+import {
+  buildTelegramBotMessageResponse,
+  buildVibeBotMessageResponse,
+  createAppServer
+} from './index.js';
 
 const TEST_BOT_TOKEN = '123456789:TEST_SECRET_BOT_TOKEN_FOR_HMAC';
 const TEST_BOT_USERNAME = 'test_tetris_bot';
+const TEST_VIBE_TOKEN = '11111111-2222-3333-4444-555555555555:TEST_VIBE_SECRET_TOKEN';
+const TEST_VIBE_USERNAME = 'test_vibe_tetris_bot';
 
 function signWidgetPayload(fields, botToken) {
   const dataCheckString = Object.keys(fields)
@@ -42,6 +48,10 @@ async function startTestServer(overrides = {}) {
     dbPath: ':memory:',
     botToken: TEST_BOT_TOKEN,
     botUsername: TEST_BOT_USERNAME,
+    vibeBotToken: TEST_VIBE_TOKEN,
+    vibeBotUsername: TEST_VIBE_USERNAME,
+    vibeAppShortName: 'tetris',
+    disableExternalVibeFetch: true,
     publicOrigin: 'https://tetris.rahvalov.by',
     countdownMs: 0,
     reconnectGraceMs: 250,
@@ -207,6 +217,89 @@ test('Telegram Mini App (/api/auth/telegram/webapp) & Bot commands (/start, /sta
       publicOrigin: 'https://tetris.rahvalov.by'
     });
     assert.match(topReply?.text || '', /Дмитрий — 4200/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Vibe Mini App (/api/auth/vibe/webapp), Vibe Bot Auth & Cross-Platform Leaderboard', async () => {
+  const srv = await startTestServer();
+  try {
+    // 1. Vibe Mini App seamless initData login
+    const vibeInitData = signWebAppInitData(
+      { id: 'f47ac10b-58cc-4372-a567-0e02b2c3d479', first_name: 'Алина', username: 'alina_vibe' },
+      TEST_VIBE_TOKEN
+    );
+    const authRes = await fetch(`${srv.baseUrl}/api/auth/vibe/webapp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ initData: vibeInitData })
+    });
+    assert.equal(authRes.status, 200);
+    const authData = await authRes.json();
+    assert.ok(authData.token);
+    assert.equal(authData.user.provider, 'vibe');
+    assert.equal(authData.user.vibeId, 'f47ac10b-58cc-4372-a567-0e02b2c3d479');
+    assert.equal(authData.user.telegramId, null);
+    assert.equal(authData.user.username, 'alina_vibe');
+
+    // Wrong token signature must be rejected
+    const forged = signWebAppInitData({ id: 'bad', first_name: 'Bad' }, TEST_BOT_TOKEN);
+    const badRes = await fetch(`${srv.baseUrl}/api/auth/vibe/webapp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ initData: forged })
+    });
+    assert.equal(badRes.status, 401);
+
+    // 2. External Vibe Bot login flow (/api/auth/vibe/start -> webhook -> /api/auth/vibe/poll)
+    const startRes = await fetch(`${srv.baseUrl}/api/auth/vibe/start`, { method: 'POST' }).then((r) =>
+      r.json()
+    );
+    assert.ok(startRes.code);
+    assert.equal(startRes.command, `auth_${startRes.code}`);
+
+    // Webhook rejects wrong secret
+    const badWh = await fetch(`${srv.baseUrl}/api/webhook/vibe/wrong_secret`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    assert.equal(badWh.status, 403);
+
+    // Webhook approves auth_<code > when user messages the Vibe bot
+    const whRes = await fetch(`${srv.baseUrl}/api/webhook/vibe/${srv.vibeWebhookSecret}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: {
+          chat: { id: 'vibe-user-2' },
+          from: { id: 'vibe-user-2', first_name: 'Максим', username: 'max_vibe' },
+          text: `auth_${startRes.code}`
+        }
+      })
+    });
+    assert.equal(whRes.status, 200);
+
+    const pollRes = await fetch(
+      `${srv.baseUrl}/api/auth/vibe/poll?code=${encodeURIComponent(startRes.code)}`
+    ).then((r) => r.json());
+    assert.equal(pollRes.status, 'approved');
+    assert.ok(pollRes.token);
+    assert.equal(pollRes.user.provider, 'vibe');
+    assert.equal(pollRes.user.displayName, 'Максим');
+
+    const replyPreview = buildVibeBotMessageResponse({
+      text: '/start',
+      from: { id: 'vibe-user-2', first_name: 'Максим' },
+      store: srv.store,
+      publicOrigin: 'https://tetris.rahvalov.by',
+      vibeAppShortName: 'tetris'
+    });
+    assert.equal(
+      replyPreview?.reply_markup?.inline_keyboard?.[0]?.[0]?.url,
+      'https://invibe.world/apps/tetris'
+    );
   } finally {
     await srv.close();
   }

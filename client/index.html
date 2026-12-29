@@ -79,8 +79,8 @@
         </div>
       </section>
 
-      <!-- AUTH SCREEN (Mandatory Telegram Login on First Launch) -->
-      <section id="screen-auth" class="screen" aria-label="Вход через Telegram">
+      <!-- AUTH SCREEN (Telegram & Vibe Login on First Launch) -->
+      <section id="screen-auth" class="screen" aria-label="Вход в аккаунт">
         <div class="home-top">
           <div class="swiss-mark" aria-hidden="true">
             <span style="background: #0a9fc4"></span>
@@ -94,20 +94,34 @@
 
         <div class="auth-body">
           <span class="section-caption">Авторизация игрока</span>
-          <h2 class="auth-heading">Вход через Telegram</h2>
+          <h2 class="auth-heading">Вход в игру</h2>
           <p class="auth-copy">
-            Войдите один раз при запуске, чтобы отправлять лучшие очки в общий лидерборд, играть с
-            соперниками по коду и участвовать в рейтинговых соревнованиях.
+            Войдите через <strong>Telegram</strong> или <strong>Vibe</strong>, чтобы отправлять
+            лучшие очки в единый лидерборд, играть с соперниками по коду и участвовать в
+            рейтинговых соревнованиях 1×1.
           </p>
 
           <div id="tg-widget-wrap" class="tg-widget-wrap hidden"></div>
 
           <div id="auth-status" class="updates-status">
-            Нажмите кнопку ниже и подтвердите запуск в боте <strong>@my_supper_tetriss_bot</strong>.
+            Выберите удобный способ входа — <strong>Telegram</strong> или <strong>Vibe</strong>
+            (бот <strong>@my_supper_tetriss_bot</strong>).
           </div>
 
-          <button id="btn-auth-browser" class="action-row action-sm accent-blue hidden">
-            <span>Открыть бота в браузере</span>
+          <button id="btn-auth-copy-code" type="button" class="action-row action-sm accent-blue hidden">
+            <span id="btn-auth-copy-code-text">Скопировать код для бота Vibe</span>
+            <span class="arrow" aria-hidden="true">→</span>
+          </button>
+
+          <button id="btn-auth-browser" type="button" class="action-row action-sm accent-blue hidden">
+            <span id="btn-auth-browser-text">Открыть бота в браузере</span>
+            <span class="arrow" aria-hidden="true">→</span>
+          </button>
+        </div>
+
+        <div class="sub-actions">
+          <button id="btn-auth-vibe" type="button" class="action-row action-md">
+            <span id="btn-auth-vibe-text">Войти через Vibe</span>
             <span class="arrow" aria-hidden="true">→</span>
           </button>
         </div>
@@ -723,7 +737,7 @@
                       <span class="row-title">Версия</span>
                     </span>
                     <span class="value-row-right">
-                      <span id="app-version">v0.2.3-dev.1</span>
+                      <span id="app-version">v0.2.3-dev.2</span>
                     </span>
                   </div>
                 </div>
@@ -756,7 +770,7 @@
                 </button>
 
                 <button id="btn-logout" type="button" class="danger-row">
-                  <span id="logout-label" class="danger-row-title">Выйти из Telegram</span>
+                  <span id="logout-label" class="danger-row-title">Выйти из аккаунта</span>
                   <svg
                     aria-hidden="true"
                     width="20"
@@ -1024,6 +1038,7 @@
     </div>
 
     <script src="./telegram-web-app.js"></script>
+    <script src="./vibe-web-app.js"></script>
     <script type="module" src="./src/main.js"></script>
   </body>
 </html>

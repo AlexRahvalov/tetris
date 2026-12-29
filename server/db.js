@@ -71,12 +71,23 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH) {
     CREATE INDEX IF NOT EXISTS idx_users_mmr ON users(mmr DESC, ranked_wins DESC);
   `);
 
+  const userCols = db.prepare('PRAGMA table_info(users)').all();
+  if (!userCols.some((c) => c.name === 'auth_provider')) {
+    db.exec("ALTER TABLE users ADD COLUMN auth_provider TEXT NOT NULL DEFAULT 'telegram';");
+  }
+
   function publicUser(row) {
     if (!row) return null;
+    const rawExtId = String(row.telegram_id || '');
+    const provider =
+      row.auth_provider === 'vibe' || rawExtId.startsWith('vibe:') ? 'vibe' : 'telegram';
+    const cleanExtId = provider === 'vibe' ? rawExtId.replace(/^vibe:/, '') : rawExtId;
     const displayName = (row.nickname && row.nickname.trim()) || row.tg_name;
     return {
       id: row.id,
-      telegramId: row.telegram_id,
+      provider,
+      telegramId: provider === 'telegram' ? cleanExtId : null,
+      vibeId: provider === 'vibe' ? cleanExtId : null,
       username: row.username || null,
       tgName: row.tg_name,
       nickname: row.nickname || null,
@@ -138,10 +149,35 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH) {
     const now = Date.now();
     const res = db
       .prepare(
-        `INSERT INTO users (telegram_id, username, tg_name, avatar_url, created_at)
-         VALUES (?, ?, ?, ?, ?)`
+        `INSERT INTO users (telegram_id, auth_provider, username, tg_name, avatar_url, created_at)
+         VALUES (?, 'telegram', ?, ?, ?, ?)`
       )
       .run(telegramId, username || null, tgName, photo_url || null, now);
+    return getUserById(res.lastInsertRowid);
+  }
+
+  function upsertVibeUser({ id, username, first_name, last_name, photo_url }) {
+    const cleanId = String(id);
+    const storageKey = `vibe:${cleanId}`;
+    const profileName =
+      [first_name, last_name].filter(Boolean).join(' ').trim() ||
+      (username ? `@${username}` : `Vibe #${cleanId.slice(0, 4)}`);
+    const existing = db.prepare('SELECT * FROM users WHERE telegram_id = ?').get(storageKey);
+
+    if (existing) {
+      db.prepare(
+        `UPDATE users SET auth_provider = 'vibe', username = ?, tg_name = ?, avatar_url = ? WHERE id = ?`
+      ).run(username || null, profileName, photo_url || existing.avatar_url || null, existing.id);
+      return getUserById(existing.id);
+    }
+
+    const now = Date.now();
+    const res = db
+      .prepare(
+        `INSERT INTO users (telegram_id, auth_provider, username, tg_name, avatar_url, created_at)
+         VALUES (?, 'vibe', ?, ?, ?, ?)`
+      )
+      .run(storageKey, username || null, profileName, photo_url || null, now);
     return getUserById(res.lastInsertRowid);
   }
 
@@ -199,6 +235,43 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH) {
     };
   }
 
+  function createVibeAuthCode() {
+    const code = crypto.randomBytes(4).toString('hex');
+    const dbKey = `vibe_${code}`;
+    const now = Date.now();
+    const expiresAt = now + 10 * 60 * 1000;
+    db.prepare(
+      `INSERT INTO telegram_auth_codes (code, status, created_at, expires_at)
+       VALUES (?, 'pending', ?, ?)`
+    ).run(dbKey, now, expiresAt);
+    return { code, expiresAt };
+  }
+
+  function approveVibeAuthCode(rawCode, vibeUser) {
+    const clean = String(rawCode || '').trim().toLowerCase();
+    if (!clean) return false;
+    const dbKey = `vibe_${clean}`;
+    const now = Date.now();
+    const row = db
+      .prepare('SELECT * FROM telegram_auth_codes WHERE code = ? AND expires_at > ?')
+      .get(dbKey, now);
+    if (!row || row.status !== 'pending') return false;
+
+    const user = upsertVibeUser(vibeUser);
+    const sessionToken = createSession(user.id);
+    db.prepare(
+      `UPDATE telegram_auth_codes
+       SET status = 'approved', user_id = ?, session_token = ?
+       WHERE code = ?`
+    ).run(user.id, sessionToken, dbKey);
+    return true;
+  }
+
+  function pollVibeAuthCode(rawCode) {
+    const clean = String(rawCode || '').trim().toLowerCase();
+    if (!clean) return { status: 'not_found' };
+    return pollTelegramAuthCode(`vibe_${clean}`);
+  }
   /**
    * 1 player = 1 highest score in global records leaderboard, with basic plausibility guard.
    */
@@ -434,10 +507,14 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH) {
     createSession,
     getUserByToken,
     upsertTelegramUser,
+    upsertVibeUser,
     updateNickname,
     createTelegramAuthCode,
     approveTelegramAuthCode,
     pollTelegramAuthCode,
+    createVibeAuthCode,
+    approveVibeAuthCode,
+    pollVibeAuthCode,
     submitBestRecord,
     getRecordsLeaderboard,
     getRankedLeaderboard,

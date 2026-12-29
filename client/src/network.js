@@ -242,6 +242,36 @@ export class NetworkClient {
     return data.user;
   }
 
+  async loginWithVibeWebApp(initData) {
+    const data = await this.requestJson('/api/auth/vibe/webapp', {
+      method: 'POST',
+      body: { initData },
+      auth: false
+    });
+    if (!data?.token || !data?.user) {
+      throw new Error('Не удалось войти через Vibe Mini App');
+    }
+    this.setSession(data.token, data.user);
+    return data.user;
+  }
+
+  async startVibeBotAuth() {
+    const data = await this.requestJson('/api/auth/vibe/start', {
+      method: 'POST',
+      auth: false
+    });
+    if (!data?.code || !data?.profileUrl) {
+      throw new Error('Сервер не вернул код авторизации Vibe');
+    }
+    return data;
+  }
+
+  async pollVibeBotAuth(code) {
+    return this.requestJson(`/api/auth/vibe/poll?code=${encodeURIComponent(code)}`, {
+      auth: false
+    });
+  }
+
   queueBestRecordSync({ score, level = 0, lines = 0, durationMs = null }) {
     const cleanScore = Math.max(0, Math.floor(Number(score) || 0));
     if (cleanScore <= 0) return;

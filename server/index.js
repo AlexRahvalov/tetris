@@ -1,4 +1,5 @@
 import http from 'node:http';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +18,20 @@ export function createAppServer(options = {}) {
     /^@/,
     ''
   );
+  const vibeBotToken = options.vibeBotToken ?? process.env.VIBE_BOT_TOKEN ?? '';
+  const vibeBotUsername = (
+    options.vibeBotUsername ??
+    process.env.VIBE_BOT_USERNAME ??
+    'my_supper_tetriss_bot'
+  ).replace(/^@/, '');
+  let vibeAppShortName = (
+    options.vibeAppShortName ??
+    process.env.VIBE_APP_SHORT_NAME ??
+    'tetris'
+  ).trim();
+  const vibeWebhookSecret = vibeBotToken
+    ? crypto.createHmac('sha256', 'vibe-webhook').update(vibeBotToken).digest('hex').slice(0, 24)
+    : '';
   const publicOrigin = (
     options.publicOrigin ??
     process.env.PUBLIC_ORIGIN ??
@@ -91,6 +106,9 @@ export function createAppServer(options = {}) {
       ok: true,
       telegramConfigured: Boolean(botToken && botUsername),
       botUsername: botUsername || null,
+      vibeConfigured: Boolean(vibeBotToken && vibeBotUsername),
+      vibeBotUsername: vibeBotUsername || null,
+      vibeAppShortName: vibeAppShortName || null,
       publicOrigin
     });
   });
@@ -151,6 +169,87 @@ export function createAppServer(options = {}) {
     const user = store.upsertTelegramUser(tgUser);
     const token = store.createSession(user.id);
     res.json({ user: store.publicUser(user), token });
+  });
+
+  // --- Vibe (invibe.world) Mini App & Bot Auth ---
+  app.post('/api/auth/vibe/webapp', (req, res) => {
+    if (!vibeBotToken) {
+      return res.status(503).json({ error: 'Vibe-бот не настроен на сервере' });
+    }
+    const vibeUser = verifyTelegramWebAppInitData(req.body?.initData, vibeBotToken);
+    if (!vibeUser) {
+      return res.status(401).json({ error: 'Неверная подпись Vibe Mini App' });
+    }
+    const user = store.upsertVibeUser(vibeUser);
+    const token = store.createSession(user.id);
+    res.json({ user: store.publicUser(user), token });
+  });
+
+  app.post('/api/auth/vibe/start', (_req, res) => {
+    if (!vibeBotToken || !vibeBotUsername) {
+      return res.status(503).json({ error: 'Vibe-бот не настроен на сервере' });
+    }
+    const { code, expiresAt } = store.createVibeAuthCode();
+    const command = `auth_${code}`;
+    const profileUrl = `https://invibe.world/profile/${encodeURIComponent(vibeBotUsername)}`;
+    const appUrl = `https://invibe.world/apps/${encodeURIComponent(vibeAppShortName || 'tetris')}`;
+    res.json({
+      code,
+      command,
+      botUsername: vibeBotUsername,
+      profileUrl,
+      appUrl,
+      expiresAt
+    });
+  });
+
+  app.get('/api/auth/vibe/poll', (req, res) => {
+    const code = String(req.query.code || '').trim();
+    if (!code) return res.status(400).json({ error: 'Отсутствует код авторизации Vibe' });
+    res.json(store.pollVibeAuthCode(code));
+  });
+
+  app.post('/api/webhook/vibe/:secret', async (req, res) => {
+    if (!vibeBotToken || !vibeWebhookSecret) {
+      return res.status(503).json({ ok: false });
+    }
+    const provided = String(req.params.secret || '');
+    if (
+      provided.length !== vibeWebhookSecret.length ||
+      !crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(vibeWebhookSecret))
+    ) {
+      return res.status(403).json({ ok: false });
+    }
+
+    const update = req.body || {};
+    const msg = update.message || update.edited_message || null;
+    res.json({ ok: true });
+
+    if (!msg || !msg.text || !msg.from) return;
+    const chatId = msg.chat?.id ?? msg.from.id;
+    if (!chatId) return;
+
+    const reply = buildVibeBotMessageResponse({
+      text: msg.text,
+      from: msg.from,
+      store,
+      publicOrigin,
+      vibeAppShortName: vibeAppShortName || 'tetris'
+    });
+    if (reply && options.disableExternalVibeFetch !== true) {
+      try {
+        await fetch(`https://invibe.world/api/bot/tg/bot${vibeBotToken}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: String(chatId),
+            ...reply
+          })
+        });
+      } catch (err) {
+        console.warn('Vibe webhook sendMessage warning:', err.message);
+      }
+    }
   });
 
   // --- Global Leaderboards ---
@@ -265,7 +364,145 @@ export function createAppServer(options = {}) {
     });
   });
 
-  return { app, server, wss, store, matchmaker };
+  function setVibeAppShortName(nextSlug) {
+    if (nextSlug && typeof nextSlug === 'string') {
+      vibeAppShortName = nextSlug.trim();
+    }
+  }
+
+  return {
+    app,
+    server,
+    wss,
+    store,
+    matchmaker,
+    vibeWebhookSecret,
+    setVibeAppShortName
+  };
+}
+
+export function buildVibeBotMessageResponse({
+  text,
+  from,
+  store,
+  publicOrigin,
+  vibeAppShortName = 'tetris'
+}) {
+  const cleanText = String(text || '').trim();
+  const vibeAppUrl = `https://invibe.world/apps/${encodeURIComponent(vibeAppShortName)}`;
+
+  // 1. External app / browser login approval: "/start auth_<code>" or bare "auth_<code>"
+  const authMatch = cleanText.match(/^(?:\/start\s+)?auth_([a-f0-9]{6,32})$/i);
+  if (authMatch) {
+    const code = authMatch[1];
+    const ok = store.approveVibeAuthCode(code, from);
+    const replyText = ok
+      ? '✅ Вход в «Тетрис» через Vibe подтверждён! Вернитесь в игру — профиль уже активен.'
+      : '⚠️ Этот код входа устарел или уже был использован. Нажмите «Войти через Vibe» в игре ещё раз.';
+    return {
+      text: replyText,
+      reply_markup: {
+        inline_keyboard: [[{ text: '🎮 Мини-приложение в Vibe', url: vibeAppUrl }]]
+      }
+    };
+  }
+
+  // 2. Room invite code
+  const roomMatch = cleanText.match(/^(?:\/start\s+)?(?:room_)?(\d{4})$/i);
+  if (roomMatch) {
+    const roomCode = roomMatch[1];
+    return {
+      text: `⚔️ Приглашение в дуэль 1×1 «Тетрис»!\nКод комнаты: ${roomCode}`,
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: `⚔️ Открыть комнату #${roomCode} в Vibe`, url: `${vibeAppUrl}?startapp=room_${roomCode}` }],
+          [{ text: '🌐 Открыть в браузере / Android', url: `${publicOrigin}/?room=${roomCode}` }]
+        ]
+      }
+    };
+  }
+
+  // 3. /top — Live Top-5 Records & Ranked MMR summary
+  if (/^\/top(?:@\S+)?$/i.test(cleanText)) {
+    const records = store.getRecordsLeaderboard(5)?.top || [];
+    const ranked = store.getRankedLeaderboard(5)?.top || [];
+
+    const recLines = records.length
+      ? records.map((r) => `${r.rank}. ${r.displayName} — ${r.score} очк. (${r.lines} лин.)`).join('\n')
+      : 'Пока нет сыгранных партий';
+    const rankLines = ranked.length
+      ? ranked.map((r) => `${r.rank}. ${r.displayName} — ${r.mmr} MMR (${r.wins}В/${r.losses}П)`).join('\n')
+      : 'Пока нет рейтинговых матчей';
+
+    return {
+      text: `🏆 Рекорды (одиночная):\n${recLines}\n\n⚔️ Рейтинг 1×1:\n${rankLines}`,
+      reply_markup: {
+        inline_keyboard: [[{ text: '🎮 Играть в Vibe', url: vibeAppUrl }]]
+      }
+    };
+  }
+
+  // 4. Default /start or greeting
+  if (/^\/start(?:@\S+)?(?:\s+.*)?$/i.test(cleanText)) {
+    return {
+      text:
+        'Привет! Это бот игры «Тетрис» в Vibe — классика 10×20, общий рейтинг и онлайн-дуэли 1×1.\n' +
+        'Для подтверждения входа из браузера или Android просто отправьте сюда код вида auth_XXXXXXXX.',
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: '🎮 Открыть Тетрис в Vibe', url: vibeAppUrl }],
+          [{ text: '🌐 Веб-версия / Android', url: publicOrigin }]
+        ]
+      }
+    };
+  }
+
+  return null;
+}
+
+async function configureVibeBot({
+  vibeBotToken,
+  vibeBotUsername,
+  vibeWebhookSecret,
+  publicOrigin,
+  setVibeAppShortName
+}) {
+  if (!vibeBotToken || !vibeWebhookSecret || !publicOrigin) return;
+  const webhookUrl = `${publicOrigin}/api/webhook/vibe/${vibeWebhookSecret}`;
+  try {
+    const resp = await fetch(`https://invibe.world/api/bot/tg/bot${vibeBotToken}/setWebhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: webhookUrl })
+    });
+    const data = await resp.json().catch(() => ({}));
+    console.log(
+      `Vibe bot webhook registered for @${vibeBotUsername || 'bot'}: ok=${Boolean(data?.ok)}`
+    );
+  } catch (err) {
+    console.warn('Vibe setWebhook warning:', err.message);
+  }
+
+  // Auto-discover registered Mini App shortName on invibe.world if listed
+  try {
+    const botId = vibeBotToken.split(':')[0];
+    const appsResp = await fetch('https://invibe.world/api/apps');
+    const appsData = await appsResp.json().catch(() => null);
+    if (Array.isArray(appsData?.apps)) {
+      const match = appsData.apps.find(
+        (a) =>
+          a?.bot?.id === botId ||
+          a?.bot?.username === vibeBotUsername ||
+          String(a?.url || '').includes('tetris.rahvalov.by')
+      );
+      if (match?.shortName) {
+        setVibeAppShortName(match.shortName);
+        console.log(`Discovered Vibe Mini App shortName: /apps/${match.shortName}`);
+      }
+    }
+  } catch {
+    // ignore optional discovery
+  }
 }
 
 // --- Telegram Bot Commands, Menu Button & Long Polling ---
@@ -434,14 +671,34 @@ if (isMain) {
   const port = Number(process.env.PORT || 25120);
   const botToken = process.env.TELEGRAM_BOT_TOKEN || '';
   const botUsername = (process.env.TELEGRAM_BOT_USERNAME || '').replace(/^@/, '');
+  const vibeBotToken = process.env.VIBE_BOT_TOKEN || '';
+  const vibeBotUsername = (process.env.VIBE_BOT_USERNAME || 'my_supper_tetriss_bot').replace(
+    /^@/,
+    ''
+  );
+  const vibeAppShortName = (process.env.VIBE_APP_SHORT_NAME || 'tetris').trim();
   const publicOrigin = (process.env.PUBLIC_ORIGIN || 'https://tetris.rahvalov.by').replace(
     /\/+$/,
     ''
   );
 
-  const { server, store } = createAppServer({ botToken, botUsername, publicOrigin });
+  const { server, store, vibeWebhookSecret, setVibeAppShortName } = createAppServer({
+    botToken,
+    botUsername,
+    vibeBotToken,
+    vibeBotUsername,
+    vibeAppShortName,
+    publicOrigin
+  });
   server.listen(port, host, () => {
     console.log(`Tetris server listening on http://${host}:${port} (${publicOrigin})`);
     startTelegramBotPolling({ botToken, botUsername, publicOrigin, store });
+    configureVibeBot({
+      vibeBotToken,
+      vibeBotUsername,
+      vibeWebhookSecret,
+      publicOrigin,
+      setVibeAppShortName
+    });
   });
 }

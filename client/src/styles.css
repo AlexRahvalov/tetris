@@ -175,6 +175,10 @@ html.is-tg-miniapp #app {
   padding-top: var(--tg-content-safe-area-inset-top, 0px);
 }
 
+html.is-vibe-miniapp #app {
+  height: 100dvh;
+}
+
 .screen {
   display: none;
   flex: 1;
