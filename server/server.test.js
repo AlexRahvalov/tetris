@@ -222,7 +222,8 @@ test('Telegram Mini App (/api/auth/telegram/webapp) & Bot commands (/start, /sta
   }
 });
 
-test('Vibe Mini App (/api/auth/vibe/webapp), Vibe Bot Auth & Cross-Platform Leaderboard', async () => {
+// [VIBE AUTH TEMPORARILY COMMENTED OUT]
+test.skip('Vibe Mini App (/api/auth/vibe/webapp), Vibe Bot Auth & Cross-Platform Leaderboard', async () => {
   const srv = await startTestServer();
   try {
     // 1. Vibe Mini App seamless initData login

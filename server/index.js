@@ -172,7 +172,8 @@ export function createAppServer(options = {}) {
     res.json({ user: store.publicUser(user), token });
   });
 
-  // --- Vibe (invibe.world) Mini App & Bot Auth ---
+  // --- [VIBE AUTH TEMPORARILY COMMENTED OUT] Vibe (invibe.world) Mini App & Bot Auth ---
+  /*
   app.post('/api/auth/vibe/webapp', (req, res) => {
     if (!vibeBotToken) {
       return res.status(503).json({ error: 'Vibe-бот не настроен на сервере' });
@@ -273,6 +274,7 @@ export function createAppServer(options = {}) {
       }
     }
   });
+  */
 
   // --- Global Leaderboards ---
   app.post('/api/leaderboard/records', (req, res) => {
@@ -716,6 +718,7 @@ if (isMain) {
   server.listen(port, host, () => {
     console.log(`Tetris server listening on http://${host}:${port} (${publicOrigin})`);
     startTelegramBotPolling({ botToken, botUsername, publicOrigin, store });
+    /* [VIBE AUTH TEMPORARILY COMMENTED OUT]
     configureVibeBot({
       vibeBotToken,
       vibeBotUsername,
@@ -723,5 +726,6 @@ if (isMain) {
       publicOrigin,
       setVibeAppShortName
     });
+    */
   });
 }

@@ -123,11 +123,12 @@
         <div class="auth-body">
           <h2 class="settings-group-title">
             <span aria-hidden="true" class="group-square sq-blue"></span>
-            <span>Выберите сервис для входа</span>
+            <span>Вход в игру</span>
+            <!-- <span>Выберите сервис для входа</span> -->
           </h2>
           <p class="auth-copy">
-            Войдите через удобный аккаунт — таблица рекордов и поиск соперников 1×1 едины для всех
-            игроков.
+            Войдите через аккаунт Telegram, чтобы отправлять лучшие очки в общий лидерборд и
+            играть онлайн 1×1.
           </p>
 
           <div class="auth-services-list" role="group" aria-label="Доступные сервисы авторизации">
@@ -158,7 +159,7 @@
               </svg>
             </button>
 
-            <!-- Service 2: Vibe (invibe.world) -->
+            <!-- [VIBE AUTH TEMPORARILY COMMENTED OUT] Service 2: Vibe (invibe.world)
             <button id="btn-choose-vibe" type="button" class="auth-service-card">
               <span class="auth-service-icon is-vibe" aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="square" stroke-linejoin="miter">
@@ -182,6 +183,7 @@
                 <path d="M0 8h18M11.5 1.5 18 8l-6.5 6.5" />
               </svg>
             </button>
+            -->
           </div>
         </div>
 
@@ -795,7 +797,7 @@
                       <span class="row-title">Версия</span>
                     </span>
                     <span class="value-row-right">
-                      <span id="app-version">v0.2.3-dev.3</span>
+                      <span id="app-version">v0.2.3-dev.4</span>
                     </span>
                   </div>
                 </div>
@@ -991,7 +993,7 @@
               Подключаемся к серверу авторизации...
             </div>
 
-            <!-- Copyable Vibe code box (shown for Vibe bot login) -->
+            <!-- [VIBE AUTH TEMPORARILY COMMENTED OUT] Copyable Vibe code box
             <button id="btn-auth-copy-code" type="button" class="auth-code-box hidden">
               <span class="auth-code-meta">Код для бота @my_supper_tetriss_bot (нажмите, чтобы скопировать)</span>
               <span class="auth-code-row">
@@ -999,6 +1001,7 @@
                 <span id="auth-code-badge" class="auth-code-badge">СКОПИРОВАНО</span>
               </span>
             </button>
+            -->
 
             <!-- Telegram Web Login Widget container (desktop/mobile web browser) -->
             <div id="tg-widget-wrap" class="tg-widget-wrap hidden"></div>
@@ -1006,7 +1009,7 @@
 
           <div class="sheet-cancel-wrap">
             <button type="button" class="sheet-cancel-btn" data-close-sheet>
-              ← Выбрать другой сервис
+              Отмена
             </button>
           </div>
           <button id="btn-sheet-auth-open" type="button" class="sheet-slab-btn sheet-slab-blue">
@@ -1132,7 +1135,7 @@
     </div>
 
     <script src="./telegram-web-app.js"></script>
-    <script src="./vibe-web-app.js"></script>
+    <!-- [VIBE AUTH TEMPORARILY COMMENTED OUT] <script src="./vibe-web-app.js"></script> -->
     <script type="module" src="./src/main.js"></script>
   </body>
 </html>

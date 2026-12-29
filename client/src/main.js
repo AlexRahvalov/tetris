@@ -689,6 +689,9 @@ async function handleTelegramServiceChoose() {
   }
 }
 
+$('btn-choose-telegram')?.addEventListener('click', handleTelegramServiceChoose);
+
+/* [VIBE AUTH TEMPORARILY COMMENTED OUT]
 async function handleVibeServiceChoose() {
   stopAuthPolling();
   openBottomSheet('auth_vibe');
@@ -750,7 +753,6 @@ async function handleVibeServiceChoose() {
   }
 }
 
-$('btn-choose-telegram')?.addEventListener('click', handleTelegramServiceChoose);
 $('btn-choose-vibe')?.addEventListener('click', handleVibeServiceChoose);
 
 $('btn-auth-copy-code')?.addEventListener('click', async () => {
@@ -762,11 +764,11 @@ $('btn-auth-copy-code')?.addEventListener('click', async () => {
     // ignore
   }
 });
+*/
 
 $('btn-sheet-auth-open')?.addEventListener('click', () => {
   if (!state.authCode) {
-    if (state.sheetMode === 'auth_vibe') handleVibeServiceChoose();
-    else handleTelegramServiceChoose();
+    handleTelegramServiceChoose();
     return;
   }
   if (state.authDeepLink) {
@@ -1294,7 +1296,7 @@ function openBottomSheet(mode) {
   } else if (mode === 'logout') {
     $('sheet-confirm-title').textContent = 'Выйти из аккаунта?';
     $('sheet-confirm-text').textContent =
-      'Онлайн-рейтинг и синхронизация остановятся до нового входа через Telegram или Vibe.';
+      'Онлайн-рейтинг и синхронизация остановятся до нового входа через Telegram.';
     $('btn-sheet-confirm-action').textContent = 'Выйти';
     setTimeout(() => $('btn-sheet-confirm-action').focus(), 30);
   }
@@ -3523,6 +3525,7 @@ async function bootstrap() {
     }
   }
 
+  /* [VIBE AUTH TEMPORARILY COMMENTED OUT]
   const vbInitData = vb?.initData;
   const vbUserId = vb?.initDataUnsafe?.user?.id;
   const vbStartParam = String(vb?.initDataUnsafe?.start_param || '').trim();
@@ -3556,6 +3559,7 @@ async function bootstrap() {
       }
     })
     .catch(() => {});
+  */
 
   renderSettings();
 
