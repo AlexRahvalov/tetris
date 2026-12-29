@@ -1,0 +1,450 @@
+import { DatabaseSync } from 'node:sqlite';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { INITIAL_MMR, calculateEloUpdate, getLeagueForMmr } from './elo.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_DB_PATH = process.env.DB_PATH || path.join(__dirname, 'tetris.db');
+
+export function createDatabase(dbPath = DEFAULT_DB_PATH) {
+  const db = new DatabaseSync(dbPath);
+
+  if (dbPath !== ':memory:') {
+    db.exec('PRAGMA journal_mode = WAL;');
+  }
+  db.exec(`
+    PRAGMA foreign_keys = ON;
+
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      telegram_id TEXT UNIQUE NOT NULL,
+      username TEXT,
+      tg_name TEXT NOT NULL,
+      nickname TEXT,
+      avatar_url TEXT,
+      best_score INTEGER NOT NULL DEFAULT 0,
+      best_level INTEGER NOT NULL DEFAULT 0,
+      best_lines INTEGER NOT NULL DEFAULT 0,
+      best_updated_at INTEGER NOT NULL DEFAULT 0,
+      mmr INTEGER NOT NULL DEFAULT ${INITIAL_MMR},
+      ranked_games INTEGER NOT NULL DEFAULT 0,
+      ranked_wins INTEGER NOT NULL DEFAULT 0,
+      ranked_losses INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      token TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS telegram_auth_codes (
+      code TEXT PRIMARY KEY,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      session_token TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS matches (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      kind TEXT NOT NULL,
+      room_code TEXT,
+      p1_id INTEGER NOT NULL REFERENCES users(id),
+      p2_id INTEGER NOT NULL REFERENCES users(id),
+      winner_id INTEGER REFERENCES users(id),
+      p1_score INTEGER NOT NULL DEFAULT 0,
+      p2_score INTEGER NOT NULL DEFAULT 0,
+      p1_lines INTEGER NOT NULL DEFAULT 0,
+      p2_lines INTEGER NOT NULL DEFAULT 0,
+      p1_mmr_delta INTEGER NOT NULL DEFAULT 0,
+      p2_mmr_delta INTEGER NOT NULL DEFAULT 0,
+      reason TEXT,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_users_best_score ON users(best_score DESC, best_lines DESC);
+    CREATE INDEX IF NOT EXISTS idx_users_mmr ON users(mmr DESC, ranked_wins DESC);
+  `);
+
+  function publicUser(row) {
+    if (!row) return null;
+    const displayName = (row.nickname && row.nickname.trim()) || row.tg_name;
+    const league = getLeagueForMmr(row.mmr);
+    return {
+      id: row.id,
+      telegramId: row.telegram_id,
+      username: row.username || null,
+      tgName: row.tg_name,
+      nickname: row.nickname || null,
+      displayName,
+      avatarUrl: row.avatar_url || null,
+      bestScore: row.best_score,
+      bestLevel: row.best_level,
+      bestLines: row.best_lines,
+      bestUpdatedAt: row.best_updated_at,
+      mmr: row.mmr,
+      league,
+      rankedGames: row.ranked_games,
+      rankedWins: row.ranked_wins,
+      rankedLosses: row.ranked_losses
+    };
+  }
+
+  function getUserById(id) {
+    return db.prepare('SELECT * FROM users WHERE id = ?').get(id) || null;
+  }
+
+  function createSession(userId) {
+    const token = crypto.randomBytes(32).toString('hex');
+    const now = Date.now();
+    const expiresAt = now + 90 * 24 * 60 * 60 * 1000; // 90 days
+    db.prepare(
+      'INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)'
+    ).run(token, userId, now, expiresAt);
+    return token;
+  }
+
+  function getUserByToken(token) {
+    if (!token) return null;
+    const now = Date.now();
+    return (
+      db
+        .prepare(
+          `SELECT u.* FROM sessions s
+           JOIN users u ON u.id = s.user_id
+           WHERE s.token = ? AND s.expires_at > ?`
+        )
+        .get(token, now) || null
+    );
+  }
+
+  function upsertTelegramUser({ id, username, first_name, last_name, photo_url }) {
+    const telegramId = String(id);
+    const tgName =
+      [first_name, last_name].filter(Boolean).join(' ').trim() ||
+      (username ? `@${username}` : `Игрок #${telegramId.slice(-4)}`);
+    const existing = db.prepare('SELECT * FROM users WHERE telegram_id = ?').get(telegramId);
+
+    if (existing) {
+      db.prepare(
+        `UPDATE users SET username = ?, tg_name = ?, avatar_url = ? WHERE id = ?`
+      ).run(username || null, tgName, photo_url || existing.avatar_url || null, existing.id);
+      return getUserById(existing.id);
+    }
+
+    const now = Date.now();
+    const res = db
+      .prepare(
+        `INSERT INTO users (telegram_id, username, tg_name, avatar_url, created_at)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(telegramId, username || null, tgName, photo_url || null, now);
+    return getUserById(res.lastInsertRowid);
+  }
+
+  function updateNickname(userId, rawNickname) {
+    const clean = String(rawNickname || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 20);
+    const val = clean.length >= 2 ? clean : null;
+    db.prepare('UPDATE users SET nickname = ? WHERE id = ?').run(val, userId);
+    return publicUser(getUserById(userId));
+  }
+
+  function createTelegramAuthCode() {
+    const code = crypto.randomBytes(10).toString('hex');
+    const now = Date.now();
+    const expiresAt = now + 10 * 60 * 1000;
+    db.prepare(
+      `INSERT INTO telegram_auth_codes (code, status, created_at, expires_at)
+       VALUES (?, 'pending', ?, ?)`
+    ).run(code, now, expiresAt);
+    return { code, expiresAt };
+  }
+
+  function approveTelegramAuthCode(code, tgUser) {
+    const now = Date.now();
+    const row = db
+      .prepare('SELECT * FROM telegram_auth_codes WHERE code = ? AND expires_at > ?')
+      .get(code, now);
+    if (!row || row.status !== 'pending') return false;
+
+    const user = upsertTelegramUser(tgUser);
+    const sessionToken = createSession(user.id);
+    db.prepare(
+      `UPDATE telegram_auth_codes
+       SET status = 'approved', user_id = ?, session_token = ?
+       WHERE code = ?`
+    ).run(user.id, sessionToken, code);
+    return true;
+  }
+
+  function pollTelegramAuthCode(code) {
+    const now = Date.now();
+    const row = db.prepare('SELECT * FROM telegram_auth_codes WHERE code = ?').get(code);
+    if (!row) return { status: 'not_found' };
+    if (row.expires_at <= now) return { status: 'expired' };
+    if (row.status === 'pending') return { status: 'pending' };
+
+    const user = getUserById(row.user_id);
+    db.prepare('DELETE FROM telegram_auth_codes WHERE code = ?').run(code);
+    return {
+      status: 'approved',
+      token: row.session_token,
+      user: publicUser(user)
+    };
+  }
+
+  /**
+   * 1 player = 1 highest score in global records leaderboard, with basic plausibility guard.
+   */
+  function submitBestRecord(userId, { score, level = 0, lines = 0, durationMs = null }) {
+    const s = Math.max(0, Math.floor(Number(score) || 0));
+    const lv = Math.max(0, Math.floor(Number(level) || 0));
+    const ln = Math.max(0, Math.floor(Number(lines) || 0));
+
+    // Basic plausibility checks against trivial curl spoofing
+    if (s > 9_999_999 || ln > 20_000 || lv > 2_000) {
+      throw new Error('Недопустимое значение счёта');
+    }
+    if (ln === 0 && s > 2000) {
+      throw new Error('Некорректное соотношение очков и линий');
+    }
+    if (durationMs !== null && Number(durationMs) > 0 && s > 5000 && Number(durationMs) < 5000) {
+      throw new Error('Слишком короткая партия для такого счёта');
+    }
+
+    const existing = getUserById(userId);
+    if (!existing) throw new Error('Пользователь не найден');
+
+    let updated = false;
+    if (s > existing.best_score || (s === existing.best_score && s > 0 && ln > existing.best_lines)) {
+      db.prepare(
+        `UPDATE users
+         SET best_score = ?, best_level = ?, best_lines = ?, best_updated_at = ?
+         WHERE id = ?`
+      ).run(s, lv, ln, Date.now(), userId);
+      updated = true;
+    }
+
+    return {
+      updated,
+      user: publicUser(getUserById(userId))
+    };
+  }
+
+  function getRecordsLeaderboard(limit = 10, viewerUserId = null) {
+    const cap = Math.min(50, Math.max(1, Number(limit) || 10));
+    const rows = db
+      .prepare(
+        `SELECT * FROM users
+         WHERE best_score > 0
+         ORDER BY best_score DESC, best_lines DESC, best_updated_at ASC
+         LIMIT ?`
+      )
+      .all(cap);
+
+    const top = rows.map((row, idx) => ({
+      rank: idx + 1,
+      id: row.id,
+      displayName: (row.nickname && row.nickname.trim()) || row.tg_name,
+      score: row.best_score,
+      level: row.best_level,
+      lines: row.best_lines,
+      date: row.best_updated_at || row.created_at
+    }));
+
+    let me = null;
+    if (viewerUserId) {
+      const user = getUserById(viewerUserId);
+      if (user && user.best_score > 0) {
+        const ahead = db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM users
+             WHERE best_score > ?
+                OR (best_score = ? AND best_lines > ?)
+                OR (best_score = ? AND best_lines = ? AND best_updated_at < ?)`
+          )
+          .get(
+            user.best_score,
+            user.best_score,
+            user.best_lines,
+            user.best_score,
+            user.best_lines,
+            user.best_updated_at
+          );
+        me = {
+          rank: (ahead?.cnt || 0) + 1,
+          id: user.id,
+          displayName: (user.nickname && user.nickname.trim()) || user.tg_name,
+          score: user.best_score,
+          level: user.best_level,
+          lines: user.best_lines,
+          date: user.best_updated_at
+        };
+      }
+    }
+
+    return { top, me };
+  }
+
+  function getRankedLeaderboard(limit = 10, viewerUserId = null) {
+    const cap = Math.min(50, Math.max(1, Number(limit) || 10));
+    const rows = db
+      .prepare(
+        `SELECT * FROM users
+         ORDER BY mmr DESC, ranked_wins DESC, best_score DESC
+         LIMIT ?`
+      )
+      .all(cap);
+
+    const top = rows.map((row, idx) => ({
+      rank: idx + 1,
+      id: row.id,
+      displayName: (row.nickname && row.nickname.trim()) || row.tg_name,
+      mmr: row.mmr,
+      league: getLeagueForMmr(row.mmr),
+      wins: row.ranked_wins,
+      losses: row.ranked_losses,
+      games: row.ranked_games
+    }));
+
+    let me = null;
+    if (viewerUserId) {
+      const user = getUserById(viewerUserId);
+      if (user) {
+        const ahead = db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM users
+             WHERE mmr > ?
+                OR (mmr = ? AND ranked_wins > ?)
+                OR (mmr = ? AND ranked_wins = ? AND id < ?)`
+          )
+          .get(user.mmr, user.mmr, user.ranked_wins, user.mmr, user.ranked_wins, user.id);
+        me = {
+          rank: (ahead?.cnt || 0) + 1,
+          id: user.id,
+          displayName: (user.nickname && user.nickname.trim()) || user.tg_name,
+          mmr: user.mmr,
+          league: getLeagueForMmr(user.mmr),
+          wins: user.ranked_wins,
+          losses: user.ranked_losses,
+          games: user.ranked_games
+        };
+      }
+    }
+
+    return { top, me };
+  }
+
+  /**
+   * Records a finished 1v1 duel. Updates Elo MMR ONLY when kind === 'ranked'.
+   * Also updates personal best_score if a player achieved a new high score during the duel!
+   */
+  function recordDuelMatch({ kind, roomCode = null, p1, p2, winnerUserId = null, reason = 'normal' }) {
+    const u1 = getUserById(p1.userId);
+    const u2 = getUserById(p2.userId);
+    if (!u1 || !u2) return { delta1: 0, delta2: 0, u1: null, u2: null };
+
+    // Update best_score if beaten during a duel
+    if (p1.score > u1.best_score) {
+      submitBestRecord(u1.id, { score: p1.score, level: p1.level || 0, lines: p1.lines || 0 });
+    }
+    if (p2.score > u2.best_score) {
+      submitBestRecord(u2.id, { score: p2.score, level: p2.level || 0, lines: p2.lines || 0 });
+    }
+
+    let delta1 = 0;
+    let delta2 = 0;
+
+    if (kind === 'ranked') {
+      const outcomeA =
+        winnerUserId === null ? 0.5 : winnerUserId === u1.id ? 1 : 0;
+      const elo = calculateEloUpdate({
+        mmrA: u1.mmr,
+        gamesA: u1.ranked_games,
+        mmrB: u2.mmr,
+        gamesB: u2.ranked_games,
+        outcomeA
+      });
+      delta1 = elo.deltaA;
+      delta2 = elo.deltaB;
+
+      db.prepare(
+        `UPDATE users
+         SET mmr = ?, ranked_games = ranked_games + 1,
+             ranked_wins = ranked_wins + ?, ranked_losses = ranked_losses + ?
+         WHERE id = ?`
+      ).run(
+        elo.nextA,
+        winnerUserId === u1.id ? 1 : 0,
+        winnerUserId === u2.id ? 1 : 0,
+        u1.id
+      );
+
+      db.prepare(
+        `UPDATE users
+         SET mmr = ?, ranked_games = ranked_games + 1,
+             ranked_wins = ranked_wins + ?, ranked_losses = ranked_losses + ?
+         WHERE id = ?`
+      ).run(
+        elo.nextB,
+        winnerUserId === u2.id ? 1 : 0,
+        winnerUserId === u1.id ? 1 : 0,
+        u2.id
+      );
+    }
+
+    db.prepare(
+      `INSERT INTO matches (
+        kind, room_code, p1_id, p2_id, winner_id,
+        p1_score, p2_score, p1_lines, p2_lines,
+        p1_mmr_delta, p2_mmr_delta, reason, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      kind,
+      roomCode,
+      u1.id,
+      u2.id,
+      winnerUserId,
+      p1.score || 0,
+      p2.score || 0,
+      p1.lines || 0,
+      p2.lines || 0,
+      delta1,
+      delta2,
+      reason,
+      Date.now()
+    );
+
+    return {
+      delta1,
+      delta2,
+      u1: publicUser(getUserById(u1.id)),
+      u2: publicUser(getUserById(u2.id))
+    };
+  }
+
+  return {
+    db,
+    publicUser,
+    getUserById,
+    createSession,
+    getUserByToken,
+    upsertTelegramUser,
+    updateNickname,
+    createTelegramAuthCode,
+    approveTelegramAuthCode,
+    pollTelegramAuthCode,
+    submitBestRecord,
+    getRecordsLeaderboard,
+    getRankedLeaderboard,
+    recordDuelMatch
+  };
+}

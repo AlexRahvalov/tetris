@@ -1,0 +1,564 @@
+import { getAllowedMmrGap } from './elo.js';
+
+function sendJson(ws, payload) {
+  if (ws && ws.readyState === 1) {
+    ws.send(JSON.stringify(payload));
+  }
+}
+
+export class Matchmaker {
+  /**
+   * @param {{
+   *   store: ReturnType<import('./db.js').createDatabase>,
+   *   reconnectGraceMs?: number,
+   *   countdownMs?: number,
+   *   now?: () => number
+   * }} options
+   */
+  constructor(options) {
+    this.store = options.store;
+    this.reconnectGraceMs = options.reconnectGraceMs ?? 15000;
+    this.countdownMs = options.countdownMs ?? 3000;
+    this.now = options.now || (() => Date.now());
+
+    this.rooms = new Map(); // code -> Room
+    this.userRoom = new Map(); // userId -> roomCode
+    this.rankedQueue = []; // [{ client, enqueuedAt }]
+
+    this.queueTimer = setInterval(() => this.tryMatchRankedQueue(), 1000);
+    this.queueTimer.unref?.();
+  }
+
+  destroy() {
+    clearInterval(this.queueTimer);
+    for (const room of this.rooms.values()) {
+      for (const p of room.players) {
+        clearTimeout(p.disconnectTimer);
+      }
+      clearTimeout(room.countdownTimer);
+    }
+  }
+
+  _generatePinCode() {
+    for (let i = 0; i < 200; i++) {
+      const code = String(Math.floor(1000 + Math.random() * 9000));
+      if (!this.rooms.has(code)) return code;
+    }
+    return String(Math.floor(10000 + Math.random() * 90000));
+  }
+
+  onClientConnected(client) {
+    // Refresh latest user snapshot from DB
+    const fresh = this.store.publicUser(this.store.getUserById(client.user.id));
+    if (fresh) client.user = fresh;
+
+    // Check if player has an active match to resume within the 15s reconnect grace window
+    const activeCode = this.userRoom.get(client.user.id);
+    if (!activeCode) return false;
+    const room = this.rooms.get(activeCode);
+    if (!room) {
+      this.userRoom.delete(client.user.id);
+      return false;
+    }
+
+    const slot = room.players.find((p) => p.userId === client.user.id);
+    if (!slot) return false;
+
+    clearTimeout(slot.disconnectTimer);
+    slot.disconnectTimer = null;
+    slot.disconnected = false;
+    slot.client = client;
+    client.roomCode = room.code;
+
+    const opp = room.players.find((p) => p.userId !== client.user.id);
+    if (opp && opp.client) {
+      sendJson(opp.client.ws, { type: 'opponent_reconnected' });
+    }
+
+    sendJson(client.ws, {
+      type: 'match_resume',
+      code: room.code,
+      kind: room.kind,
+      status: room.status,
+      seed: room.seed,
+      series: this._serializeSeries(room, slot, opp),
+      you: {
+        score: slot.score,
+        lines: slot.lines,
+        level: slot.level,
+        toppedOut: slot.toppedOut
+      },
+      opponent: opp
+        ? {
+            id: opp.userId,
+            displayName: opp.displayName,
+            mmr: opp.mmr,
+            league: opp.league,
+            score: opp.score,
+            lines: opp.lines,
+            level: opp.level,
+            toppedOut: opp.toppedOut,
+            board: opp.board
+          }
+        : null
+    });
+    return true;
+  }
+
+  leaveRankedQueue(client) {
+    this.rankedQueue = this.rankedQueue.filter(
+      (entry) => entry.client !== client && entry.client.user.id !== client.user.id
+    );
+  }
+
+  enqueueRanked(client) {
+    // Refresh latest MMR from DB
+    const fresh = this.store.publicUser(this.store.getUserById(client.user.id));
+    if (fresh) client.user = fresh;
+
+    this.leaveRoom(client, true);
+    this.leaveRankedQueue(client);
+
+    this.rankedQueue.push({
+      client,
+      enqueuedAt: this.now()
+    });
+
+    sendJson(client.ws, {
+      type: 'queued',
+      mmr: client.user.mmr,
+      league: client.user.league
+    });
+
+    this.tryMatchRankedQueue();
+  }
+
+  tryMatchRankedQueue() {
+    const now = this.now();
+    // Prune closed sockets
+    this.rankedQueue = this.rankedQueue.filter((e) => e.client.ws?.readyState === 1);
+    if (this.rankedQueue.length < 2) return;
+
+    const matchedIndices = new Set();
+
+    for (let i = 0; i < this.rankedQueue.length; i++) {
+      if (matchedIndices.has(i)) continue;
+      const a = this.rankedQueue[i];
+      const waitA = now - a.enqueuedAt;
+
+      let bestJ = -1;
+      let bestDiff = Infinity;
+
+      for (let j = i + 1; j < this.rankedQueue.length; j++) {
+        if (matchedIndices.has(j)) continue;
+        const b = this.rankedQueue[j];
+        if (a.client.user.id === b.client.user.id) continue;
+
+        const waitB = now - b.enqueuedAt;
+        const allowedGap = getAllowedMmrGap(Math.max(waitA, waitB));
+        const diff = Math.abs((a.client.user.mmr || 1000) - (b.client.user.mmr || 1000));
+
+        if (diff <= allowedGap && diff < bestDiff) {
+          bestDiff = diff;
+          bestJ = j;
+        }
+      }
+
+      if (bestJ !== -1) {
+        matchedIndices.add(i);
+        matchedIndices.add(bestJ);
+        const b = this.rankedQueue[bestJ];
+        const room = this._createRoom('ranked');
+        this._addPlayer(room, a.client);
+        this._addPlayer(room, b.client);
+        this._beginMatchCountdown(room);
+      }
+    }
+
+    if (matchedIndices.size > 0) {
+      this.rankedQueue = this.rankedQueue.filter((_, idx) => !matchedIndices.has(idx));
+    }
+  }
+
+  createPrivateRoom(client) {
+    const fresh = this.store.publicUser(this.store.getUserById(client.user.id));
+    if (fresh) client.user = fresh;
+
+    this.leaveRankedQueue(client);
+    this.leaveRoom(client, true);
+
+    const room = this._createRoom('room');
+    this._addPlayer(room, client);
+
+    sendJson(client.ws, {
+      type: 'room_created',
+      code: room.code
+    });
+  }
+
+  joinPrivateRoom(client, rawCode) {
+    const code = String(rawCode || '').trim();
+    if (!/^\d{4,5}$/.test(code)) {
+      sendJson(client.ws, { type: 'error', message: 'Введите 4-значный цифровой код комнаты' });
+      return;
+    }
+
+    const room = this.rooms.get(code);
+    if (!room || room.kind !== 'room') {
+      sendJson(client.ws, { type: 'error', message: 'Комната с таким кодом не найдена' });
+      return;
+    }
+    if (room.players.length >= 2) {
+      sendJson(client.ws, { type: 'error', message: 'В комнате уже два игрока' });
+      return;
+    }
+    if (room.players.some((p) => p.userId === client.user.id)) {
+      sendJson(client.ws, { type: 'error', message: 'Вы уже находитесь в этой комнате' });
+      return;
+    }
+
+    const fresh = this.store.publicUser(this.store.getUserById(client.user.id));
+    if (fresh) client.user = fresh;
+
+    this.leaveRankedQueue(client);
+    this.leaveRoom(client, true);
+
+    this._addPlayer(room, client);
+    this._beginMatchCountdown(room);
+  }
+
+  _createRoom(kind) {
+    const code = this._generatePinCode();
+    const room = {
+      code,
+      kind, // 'ranked' | 'room'
+      status: 'waiting', // 'waiting' | 'countdown' | 'playing' | 'finished'
+      seed: 0,
+      players: [],
+      seriesWins: new Map(),
+      countdownTimer: null
+    };
+    this.rooms.set(code, room);
+    return room;
+  }
+
+  _addPlayer(room, client) {
+    client.roomCode = room.code;
+    this.userRoom.set(client.user.id, room.code);
+    if (!room.seriesWins.has(client.user.id)) {
+      room.seriesWins.set(client.user.id, 0);
+    }
+    room.players.push({
+      userId: client.user.id,
+      displayName: client.user.displayName,
+      mmr: client.user.mmr,
+      league: client.user.league,
+      client,
+      score: 0,
+      lines: 0,
+      level: 0,
+      board: [],
+      toppedOut: false,
+      rematchRequested: false,
+      disconnected: false,
+      disconnectTimer: null
+    });
+  }
+
+  _serializeSeries(room, selfSlot, oppSlot) {
+    return {
+      you: room.seriesWins.get(selfSlot.userId) || 0,
+      opponent: oppSlot ? room.seriesWins.get(oppSlot.userId) || 0 : 0
+    };
+  }
+
+  _beginMatchCountdown(room) {
+    clearTimeout(room.countdownTimer);
+    room.status = 'countdown';
+    room.seed = (Math.floor(Math.random() * 0xffffffff) >>> 0) || 1;
+
+    for (const p of room.players) {
+      const fresh = this.store.publicUser(this.store.getUserById(p.userId));
+      if (fresh) {
+        p.displayName = fresh.displayName;
+        p.mmr = fresh.mmr;
+        p.league = fresh.league;
+      }
+      p.score = 0;
+      p.lines = 0;
+      p.level = 0;
+      p.board = [];
+      p.toppedOut = false;
+      p.rematchRequested = false;
+    }
+
+    const [p1, p2] = room.players;
+    for (const [self, opp] of [
+      [p1, p2],
+      [p2, p1]
+    ]) {
+      sendJson(self.client?.ws, {
+        type: 'match_start',
+        code: room.code,
+        kind: room.kind,
+        seed: room.seed,
+        countdownMs: this.countdownMs,
+        series: this._serializeSeries(room, self, opp),
+        opponent: {
+          id: opp.userId,
+          displayName: opp.displayName,
+          mmr: opp.mmr,
+          league: opp.league
+        }
+      });
+    }
+
+    if (this.countdownMs <= 0) {
+      room.status = 'playing';
+    } else {
+      room.countdownTimer = setTimeout(() => {
+        if (room.status === 'countdown') {
+          room.status = 'playing';
+        }
+      }, this.countdownMs);
+      room.countdownTimer.unref?.();
+    }
+  }
+
+  _findSlots(client) {
+    const code = client.roomCode || this.userRoom.get(client.user.id);
+    if (!code) return null;
+    const room = this.rooms.get(code);
+    if (!room) return null;
+    const self = room.players.find((p) => p.userId === client.user.id);
+    const opponent = room.players.find((p) => p.userId !== client.user.id);
+    if (!self) return null;
+    return { room, self, opponent };
+  }
+
+  handleState(client, msg) {
+    const found = this._findSlots(client);
+    if (!found) return;
+    const { room, self, opponent } = found;
+    if (room.status !== 'playing' && room.status !== 'countdown') return;
+    if (self.toppedOut) return;
+
+    self.score = Math.max(0, Math.floor(Number(msg.score) || 0));
+    self.lines = Math.max(0, Math.floor(Number(msg.lines) || 0));
+    self.level = Math.max(0, Math.floor(Number(msg.level) || 0));
+    if (Array.isArray(msg.board)) {
+      self.board = msg.board.slice(0, 20);
+    }
+
+    if (opponent && opponent.client) {
+      sendJson(opponent.client.ws, {
+        type: 'opponent_state',
+        board: self.board,
+        score: self.score,
+        lines: self.lines,
+        level: self.level
+      });
+    }
+
+    // "Гонка до обгона": if opponent already topped out and we just surpassed their score -> immediate win!
+    if (opponent && opponent.toppedOut && self.score > opponent.score) {
+      this._finishMatch(room, self.userId, 'overtake');
+    }
+  }
+
+  handleGameOver(client, msg) {
+    const found = this._findSlots(client);
+    if (!found) return;
+    const { room, self, opponent } = found;
+    if (room.status !== 'playing' && room.status !== 'countdown') return;
+    if (self.toppedOut) return;
+
+    self.score = Math.max(self.score, Math.floor(Number(msg.score) || 0));
+    self.lines = Math.max(self.lines, Math.floor(Number(msg.lines) || 0));
+    self.level = Math.max(self.level, Math.floor(Number(msg.level) || 0));
+    if (Array.isArray(msg.board)) {
+      self.board = msg.board.slice(0, 20);
+    }
+    self.toppedOut = true;
+
+    if (!opponent) {
+      this._finishMatch(room, null, 'solo_end');
+      return;
+    }
+
+    // Sync final board/score to opponent
+    if (opponent.client) {
+      sendJson(opponent.client.ws, {
+        type: 'opponent_state',
+        board: self.board,
+        score: self.score,
+        lines: self.lines,
+        level: self.level
+      });
+    }
+
+    if (!opponent.toppedOut) {
+      // Opponent is still alive!
+      // If opponent ALREADY has strictly higher score -> opponent wins immediately!
+      if (opponent.score > self.score) {
+        this._finishMatch(room, opponent.userId, 'ahead_on_topout');
+        return;
+      }
+
+      // Otherwise opponent plays on to overtake self.score + 1
+      sendJson(self.client?.ws, {
+        type: 'waiting_for_opponent',
+        yourScore: self.score,
+        opponentScore: opponent.score
+      });
+      sendJson(opponent.client?.ws, {
+        type: 'opponent_topped_out',
+        opponentScore: self.score,
+        targetScore: self.score + 1
+      });
+      return;
+    }
+
+    // Both players have now topped out -> compare final scores
+    let winnerId = null;
+    if (self.score > opponent.score) winnerId = self.userId;
+    else if (opponent.score > self.score) winnerId = opponent.userId;
+    this._finishMatch(room, winnerId, 'both_topped_out');
+  }
+
+  handleRematch(client) {
+    const found = this._findSlots(client);
+    if (!found) return;
+    const { room, self, opponent } = found;
+    if (room.status !== 'finished' || !opponent || opponent.disconnected) return;
+
+    self.rematchRequested = true;
+    if (opponent.rematchRequested) {
+      this._beginMatchCountdown(room);
+    } else {
+      sendJson(opponent.client?.ws, { type: 'rematch_requested' });
+    }
+  }
+
+  _finishMatch(room, winnerUserId, reason) {
+    if (room.status === 'finished') return;
+    room.status = 'finished';
+    clearTimeout(room.countdownTimer);
+    for (const p of room.players) {
+      clearTimeout(p.disconnectTimer);
+      p.disconnectTimer = null;
+    }
+
+    if (room.players.length < 2) return;
+    const [p1, p2] = room.players;
+
+    if (winnerUserId) {
+      room.seriesWins.set(winnerUserId, (room.seriesWins.get(winnerUserId) || 0) + 1);
+    }
+
+    const result = this.store.recordDuelMatch({
+      kind: room.kind,
+      roomCode: room.code,
+      p1: { userId: p1.userId, score: p1.score, lines: p1.lines, level: p1.level },
+      p2: { userId: p2.userId, score: p2.score, lines: p2.lines, level: p2.level },
+      winnerUserId,
+      reason
+    });
+
+    const pairs = [
+      { self: p1, opp: p2, mmrDelta: result.delta1, updatedUser: result.u1 },
+      { self: p2, opp: p1, mmrDelta: result.delta2, updatedUser: result.u2 }
+    ];
+
+    for (const { self, opp, mmrDelta, updatedUser } of pairs) {
+      if (updatedUser) {
+        self.mmr = updatedUser.mmr;
+        self.league = updatedUser.league;
+        if (self.client) self.client.user = updatedUser;
+      }
+      sendJson(self.client?.ws, {
+        type: 'match_end',
+        code: room.code,
+        kind: room.kind,
+        reason,
+        winnerId: winnerUserId,
+        youWon: winnerUserId === self.userId,
+        draw: winnerUserId === null,
+        yourScore: self.score,
+        yourLines: self.lines,
+        yourLevel: self.level,
+        opponentScore: opp.score,
+        opponentLines: opp.lines,
+        opponentLevel: opp.level,
+        mmrDelta,
+        user: updatedUser,
+        series: this._serializeSeries(room, self, opp)
+      });
+    }
+  }
+
+  onClientDisconnected(client) {
+    this.leaveRankedQueue(client);
+    const found = this._findSlots(client);
+    if (!found) return;
+    const { room, self, opponent } = found;
+    if (self.client !== client) return; // superseded by newer reconnected socket
+
+    // During active duel, hold slot open for reconnectGraceMs (15s) instead of instant forfeit
+    if ((room.status === 'playing' || room.status === 'countdown') && this.reconnectGraceMs > 0) {
+      self.disconnected = true;
+      self.client = null;
+      if (opponent && opponent.client) {
+        sendJson(opponent.client.ws, {
+          type: 'opponent_reconnecting',
+          graceSeconds: Math.round(this.reconnectGraceMs / 1000)
+        });
+      }
+      clearTimeout(self.disconnectTimer);
+      self.disconnectTimer = setTimeout(() => {
+        if (self.disconnected && (room.status === 'playing' || room.status === 'countdown')) {
+          if (opponent && !opponent.disconnected) {
+            this._finishMatch(room, opponent.userId, 'forfeit');
+          } else {
+            this._destroyRoom(room);
+          }
+        }
+      }, this.reconnectGraceMs);
+      self.disconnectTimer.unref?.();
+      return;
+    }
+
+    this.leaveRoom(client, false);
+  }
+
+  leaveRoom(client, silent = false) {
+    this.leaveRankedQueue(client);
+    const found = this._findSlots(client);
+    client.roomCode = null;
+    if (!found) return;
+    const { room, self, opponent } = found;
+
+    clearTimeout(self.disconnectTimer);
+    this.userRoom.delete(self.userId);
+
+    if ((room.status === 'playing' || room.status === 'countdown') && opponent) {
+      this._finishMatch(room, opponent.userId, 'forfeit');
+    } else if (opponent && opponent.client && !silent) {
+      sendJson(opponent.client.ws, { type: 'opponent_left' });
+    }
+
+    room.players = room.players.filter((p) => p.userId !== self.userId);
+    if (room.players.length === 0) {
+      this._destroyRoom(room);
+    }
+  }
+
+  _destroyRoom(room) {
+    clearTimeout(room.countdownTimer);
+    for (const p of room.players) {
+      clearTimeout(p.disconnectTimer);
+      this.userRoom.delete(p.userId);
+    }
+    this.rooms.delete(room.code);
+  }
+}

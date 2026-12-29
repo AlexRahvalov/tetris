@@ -1,0 +1,423 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { once } from 'node:events';
+import WebSocket from 'ws';
+
+import { TetrisEngine } from '../shared/tetris-core.js';
+import { calculateEloUpdate, getAllowedMmrGap, getLeagueForMmr } from './elo.js';
+import { verifyTelegramLoginWidget, verifyTelegramWebAppInitData } from './auth.js';
+import { createAppServer } from './index.js';
+
+const TEST_BOT_TOKEN = '123456789:TEST_SECRET_BOT_TOKEN_FOR_HMAC';
+const TEST_BOT_USERNAME = 'test_tetris_bot';
+
+function signWidgetPayload(fields, botToken) {
+  const dataCheckString = Object.keys(fields)
+    .sort()
+    .map((k) => `${k}=${fields[k]}`)
+    .join('\n');
+  const secretKey = crypto.createHash('sha256').update(botToken).digest();
+  const hash = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
+  return { ...fields, hash };
+}
+
+function signWebAppInitData(userObj, botToken) {
+  const params = new URLSearchParams();
+  params.set('auth_date', String(Math.floor(Date.now() / 1000)));
+  params.set('query_id', 'AAHdF6IQAAAAAN0XohDhrOrc');
+  params.set('user', JSON.stringify(userObj));
+  const dataCheckString = Array.from(params.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('\n');
+  const secretKey = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
+  const hash = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
+  params.set('hash', hash);
+  return params.toString();
+}
+
+async function startTestServer(overrides = {}) {
+  const ctx = createAppServer({
+    dbPath: ':memory:',
+    botToken: TEST_BOT_TOKEN,
+    botUsername: TEST_BOT_USERNAME,
+    publicOrigin: 'https://tetris.rahvalov.by',
+    countdownMs: 0,
+    reconnectGraceMs: 250,
+    ...overrides
+  });
+
+  await new Promise((resolve) => ctx.server.listen(0, '127.0.0.1', resolve));
+  const { port } = ctx.server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const wsUrl = `ws://127.0.0.1:${port}/ws`;
+
+  async function close() {
+    ctx.matchmaker.destroy();
+    for (const client of ctx.wss.clients) {
+      client.terminate();
+    }
+    await new Promise((resolve) => ctx.server.close(resolve));
+  }
+
+  return { ...ctx, port, baseUrl, wsUrl, close };
+}
+
+function connectWsClient(wsUrl, token) {
+  const ws = new WebSocket(`${wsUrl}?token=${encodeURIComponent(token)}`);
+  const queue = [];
+  const waiters = [];
+
+  ws.on('message', (raw) => {
+    const msg = JSON.parse(String(raw));
+    const idx = waiters.findIndex((w) => w.predicate(msg));
+    if (idx !== -1) {
+      const [w] = waiters.splice(idx, 1);
+      clearTimeout(w.timer);
+      w.resolve(msg);
+    } else {
+      queue.push(msg);
+    }
+  });
+
+  function waitFor(typeOrPred, timeoutMs = 2000) {
+    const predicate =
+      typeof typeOrPred === 'function' ? typeOrPred : (m) => m.type === typeOrPred;
+    const queuedIdx = queue.findIndex(predicate);
+    if (queuedIdx !== -1) {
+      const [found] = queue.splice(queuedIdx, 1);
+      return Promise.resolve(found);
+    }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const i = waiters.findIndex((w) => w.resolve === resolve);
+        if (i !== -1) waiters.splice(i, 1);
+        reject(new Error(`Timed out waiting for WS message: ${typeOrPred}`));
+      }, timeoutMs);
+      waiters.push({ predicate, resolve, timer });
+    });
+  }
+
+  function send(payload) {
+    ws.send(JSON.stringify(payload));
+  }
+
+  return { ws, waitFor, send, queue };
+}
+
+test('TetrisEngine.serializeBoardCompact encodes 20x10 grid with active piece', () => {
+  const engine = new TetrisEngine({ seed: 42 });
+  const rows = engine.serializeBoardCompact();
+  assert.equal(rows.length, 20);
+  assert.ok(rows.every((r) => r.length === 10));
+  const filledCells = rows.join('').replace(/\./g, '');
+  assert.equal(filledCells.length, 4);
+});
+
+test('Telegram HMAC verifiers validate authentic Widget and Mini App payloads and reject tampering', () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const signedWidget = signWidgetPayload(
+    {
+      id: '777001',
+      first_name: 'Алексей',
+      username: 'alex_tetris',
+      auth_date: String(nowSec)
+    },
+    TEST_BOT_TOKEN
+  );
+
+  const verified = verifyTelegramLoginWidget(signedWidget, TEST_BOT_TOKEN);
+  assert.equal(verified?.id, '777001');
+  assert.equal(verified?.first_name, 'Алексей');
+  assert.equal(verifyTelegramLoginWidget({ ...signedWidget, first_name: 'Подмена' }, TEST_BOT_TOKEN), null);
+
+  const initData = signWebAppInitData({ id: 888002, first_name: 'Мария', username: 'maria' }, TEST_BOT_TOKEN);
+  const webAppUser = verifyTelegramWebAppInitData(initData, TEST_BOT_TOKEN);
+  assert.equal(webAppUser?.id, 888002);
+  assert.equal(verifyTelegramWebAppInitData(initData + 'x', TEST_BOT_TOKEN), null);
+});
+
+test('Elo calculator, leagues, and expanding matchmaking window match roadmap rules', () => {
+  assert.equal(getAllowedMmrGap(1000), 75);
+  assert.equal(getAllowedMmrGap(7000), 175);
+  assert.equal(getAllowedMmrGap(15000), 350);
+  assert.equal(getAllowedMmrGap(22000), Infinity);
+
+  // Equal 1000 MMR calibration win -> +16 / -16 (K=32)
+  const equalCalib = calculateEloUpdate({ mmrA: 1000, gamesA: 0, mmrB: 1000, gamesB: 0, outcomeA: 1 });
+  assert.equal(equalCalib.deltaA, 16);
+  assert.equal(equalCalib.deltaB, -16);
+
+  // Underdog beating heavy favorite gets bigger bonus than 16
+  const upset = calculateEloUpdate({ mmrA: 1000, gamesA: 12, mmrB: 1300, gamesB: 12, outcomeA: 1 });
+  assert.ok(upset.deltaA >= 19);
+  assert.equal(getLeagueForMmr(1000).id, 'blue');
+  assert.equal(getLeagueForMmr(1650).id, 'red');
+});
+
+test('REST Auth (Bot code + Widget) & Global Records Leaderboard ("1 player = 1 max score")', async () => {
+  const srv = await startTestServer();
+  try {
+    // 1. Bot auth flow (/start auth_<code>)
+    const startRes = await fetch(`${srv.baseUrl}/api/auth/telegram/start`, { method: 'POST' }).then((r) =>
+      r.json()
+    );
+    assert.ok(startRes.code);
+    assert.match(startRes.tgLink, /^tg:\/\/resolve\?domain=test_tetris_bot&start=auth_/);
+
+    const pendingPoll = await fetch(
+      `${srv.baseUrl}/api/auth/telegram/poll?code=${startRes.code}`
+    ).then((r) => r.json());
+    assert.equal(pendingPoll.status, 'pending');
+
+    assert.equal(
+      srv.store.approveTelegramAuthCode(startRes.code, {
+        id: 101,
+        first_name: 'Иван',
+        username: 'ivan101'
+      }),
+      true
+    );
+
+    const approvedPoll = await fetch(
+      `${srv.baseUrl}/api/auth/telegram/poll?code=${startRes.code}`
+    ).then((r) => r.json());
+    assert.equal(approvedPoll.status, 'approved');
+    assert.ok(approvedPoll.token);
+    assert.equal(approvedPoll.user.displayName, 'Иван');
+
+    // Second poll of consumed code must not leak token again
+    const consumedPoll = await fetch(
+      `${srv.baseUrl}/api/auth/telegram/poll?code=${startRes.code}`
+    ).then((r) => r.json());
+    assert.equal(consumedPoll.status, 'not_found');
+
+    // 2. Widget login for second player
+    const widgetPayload = signWidgetPayload(
+      {
+        id: '202',
+        first_name: 'Ольга',
+        auth_date: String(Math.floor(Date.now() / 1000))
+      },
+      TEST_BOT_TOKEN
+    );
+    const widgetRes = await fetch(`${srv.baseUrl}/api/auth/telegram/widget`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(widgetPayload)
+    }).then((r) => r.json());
+    assert.ok(widgetRes.token);
+
+    // 3. Submit records: 1 player = 1 row with maximum score
+    await fetch(`${srv.baseUrl}/api/leaderboard/records`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${approvedPoll.token}`
+      },
+      body: JSON.stringify({ score: 5400, level: 3, lines: 32, durationMs: 90000 })
+    });
+
+    // Lower score must NOT overwrite best score
+    const lowerAttempt = await fetch(`${srv.baseUrl}/api/leaderboard/records`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${approvedPoll.token}`
+      },
+      body: JSON.stringify({ score: 2100, level: 1, lines: 14, durationMs: 45000 })
+    }).then((r) => r.json());
+    assert.equal(lowerAttempt.updated, false);
+    assert.equal(lowerAttempt.user.bestScore, 5400);
+
+    // Higher score updates existing row
+    const higherAttempt = await fetch(`${srv.baseUrl}/api/leaderboard/records`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${approvedPoll.token}`
+      },
+      body: JSON.stringify({ score: 9800, level: 5, lines: 54, durationMs: 160000 })
+    }).then((r) => r.json());
+    assert.equal(higherAttempt.updated, true);
+    assert.equal(higherAttempt.user.bestScore, 9800);
+
+    // Second player submits 12400 -> takes #1, Ivan becomes #2
+    await fetch(`${srv.baseUrl}/api/leaderboard/records`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${widgetRes.token}`
+      },
+      body: JSON.stringify({ score: 12400, level: 6, lines: 65, durationMs: 200000 })
+    });
+
+    // Anti-spoof: 50000 points with 0 lines must fail with 400
+    const spoofResp = await fetch(`${srv.baseUrl}/api/leaderboard/records`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${approvedPoll.token}`
+      },
+      body: JSON.stringify({ score: 50000, level: 0, lines: 0 })
+    });
+    assert.equal(spoofResp.status, 400);
+
+    // Update Ivan's custom nickname
+    await fetch(`${srv.baseUrl}/api/profile/nickname`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${approvedPoll.token}`
+      },
+      body: JSON.stringify({ nickname: 'IvanPro' })
+    });
+
+    const board = await fetch(`${srv.baseUrl}/api/leaderboard/records`, {
+      headers: { Authorization: `Bearer ${approvedPoll.token}` }
+    }).then((r) => r.json());
+
+    assert.equal(board.top.length, 2);
+    assert.equal(board.top[0].displayName, 'Ольга');
+    assert.equal(board.top[0].score, 12400);
+    assert.equal(board.top[1].displayName, 'IvanPro');
+    assert.equal(board.top[1].score, 9800);
+    assert.equal(board.me.rank, 2);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Private Room 4-digit PIN, "Race to Overtake", Rematch Series, and Zero MMR mutation', async () => {
+  const srv = await startTestServer();
+  try {
+    const u1 = srv.store.upsertTelegramUser({ id: '301', first_name: 'Синий' });
+    const u2 = srv.store.upsertTelegramUser({ id: '302', first_name: 'Красный' });
+    const t1 = srv.store.createSession(u1.id);
+    const t2 = srv.store.createSession(u2.id);
+
+    const c1 = connectWsClient(srv.wsUrl, t1);
+    const c2 = connectWsClient(srv.wsUrl, t2);
+    await Promise.all([c1.waitFor('connected'), c2.waitFor('connected')]);
+
+    // Create 4-digit PIN room
+    c1.send({ type: 'create_room' });
+    const created = await c1.waitFor('room_created');
+    assert.match(created.code, /^\d{4}$/);
+
+    // Join by PIN -> synchronized match_start with identical seed
+    c2.send({ type: 'join_room', code: created.code });
+    const [start1, start2] = await Promise.all([
+      c1.waitFor('match_start'),
+      c2.waitFor('match_start')
+    ]);
+    assert.equal(start1.seed, start2.seed);
+    assert.equal(start1.kind, 'room');
+
+    // Game 1: Player 1 leads with 1500, Player 2 tops out with 900 -> immediate win for Player 1!
+    c1.send({ type: 'state', score: 1500, lines: 12, level: 1, board: Array(20).fill('..........') });
+    await c2.waitFor('opponent_state');
+    c2.send({ type: 'game_over', score: 900, lines: 8, level: 0, board: Array(20).fill('..........') });
+
+    const [end1, end2] = await Promise.all([c1.waitFor('match_end'), c2.waitFor('match_end')]);
+    assert.equal(end1.reason, 'ahead_on_topout');
+    assert.equal(end1.youWon, true);
+    assert.equal(end2.youWon, false);
+    assert.equal(end1.mmrDelta, 0);
+    assert.equal(end2.mmrDelta, 0);
+    assert.deepEqual(end1.series, { you: 1, opponent: 0 });
+
+    // Rematch in the same room -> Game 2: "Race to Overtake" when topped-out player is AHEAD!
+    c1.send({ type: 'rematch' });
+    await c2.waitFor('rematch_requested');
+    c2.send({ type: 'rematch' });
+
+    await Promise.all([c1.waitFor('match_start'), c2.waitFor('match_start')]);
+
+    // Player 1 tops out at 2000 while Player 2 currently has 1400 -> game continues for Player 2!
+    c2.send({ type: 'state', score: 1400, lines: 10, level: 1, board: [] });
+    c1.send({ type: 'game_over', score: 2000, lines: 16, level: 1, board: [] });
+
+    const [waitMsg, targetMsg] = await Promise.all([
+      c1.waitFor('waiting_for_opponent'),
+      c2.waitFor('opponent_topped_out')
+    ]);
+    assert.equal(waitMsg.yourScore, 2000);
+    assert.equal(targetMsg.targetScore, 2001);
+
+    // Player 2 scores 2040 -> overtakes 2000 and immediately wins Game 2!
+    c2.send({ type: 'state', score: 2040, lines: 15, level: 1, board: [] });
+    const [g2End1, g2End2] = await Promise.all([c1.waitFor('match_end'), c2.waitFor('match_end')]);
+    assert.equal(g2End2.reason, 'overtake');
+    assert.equal(g2End2.youWon, true);
+    assert.equal(g2End2.mmrDelta, 0);
+    assert.deepEqual(g2End2.series, { you: 1, opponent: 1 });
+    assert.equal(srv.store.getUserById(u1.id).mmr, 1000);
+    assert.equal(srv.store.getUserById(u2.id).mmr, 1000);
+
+    c1.ws.close();
+    c2.ws.close();
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Ranked Matchmaking updates Elo MMR and supports 15s reconnect grace window', async () => {
+  const srv = await startTestServer({ reconnectGraceMs: 400 });
+  try {
+    const u1 = srv.store.upsertTelegramUser({ id: '401', first_name: 'Рейтинг1' });
+    const u2 = srv.store.upsertTelegramUser({ id: '402', first_name: 'Рейтинг2' });
+    const t1 = srv.store.createSession(u1.id);
+    const t2 = srv.store.createSession(u2.id);
+
+    let c1 = connectWsClient(srv.wsUrl, t1);
+    const c2 = connectWsClient(srv.wsUrl, t2);
+    await Promise.all([c1.waitFor('connected'), c2.waitFor('connected')]);
+
+    c1.send({ type: 'find_ranked' });
+    await c1.waitFor('queued');
+    c2.send({ type: 'find_ranked' });
+
+    const [m1, m2] = await Promise.all([c1.waitFor('match_start'), c2.waitFor('match_start')]);
+    assert.equal(m1.kind, 'ranked');
+    assert.equal(m1.seed, m2.seed);
+
+    c1.send({ type: 'state', score: 800, lines: 6, level: 0, board: [] });
+    await c2.waitFor('opponent_state');
+
+    // Simulate mobile network drop on Player 1 and reconnect within grace window
+    c1.ws.close();
+    await once(c1.ws, 'close');
+    await c2.waitFor('opponent_reconnecting');
+
+    c1 = connectWsClient(srv.wsUrl, t1);
+    await c1.waitFor('connected');
+    const [resumed] = await Promise.all([
+      c1.waitFor('match_resume'),
+      c2.waitFor('opponent_reconnected')
+    ]);
+    assert.equal(resumed.you.score, 800);
+    assert.equal(resumed.seed, m1.seed);
+
+    // Finish ranked duel -> verify Elo MMR updates (+16 / -16)
+    c2.send({ type: 'game_over', score: 300, lines: 3, level: 0, board: [] });
+    const [end1, end2] = await Promise.all([c1.waitFor('match_end'), c2.waitFor('match_end')]);
+    assert.equal(end1.youWon, true);
+    assert.equal(end1.mmrDelta, 16);
+    assert.equal(end2.mmrDelta, -16);
+    assert.equal(end1.user.mmr, 1016);
+    assert.equal(end2.user.mmr, 984);
+
+    const rankedBoard = await fetch(`${srv.baseUrl}/api/leaderboard/ranked`, {
+      headers: { Authorization: `Bearer ${t1}` }
+    }).then((r) => r.json());
+    assert.equal(rankedBoard.top[0].mmr, 1016);
+    assert.equal(rankedBoard.me.rank, 1);
+
+    c1.ws.close();
+    c2.ws.close();
+  } finally {
+    await srv.close();
+  }
+});

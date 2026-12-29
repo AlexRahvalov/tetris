@@ -1,11 +1,13 @@
 node_modules/
 dist/
 .env
+server/.env
 *.db
 *.db-shm
 *.db-wal
 client/android/
 client/ios/
+deploy/
 *.log
 *.zip
 .DS_Store

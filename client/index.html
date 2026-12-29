@@ -10,7 +10,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <link rel="manifest" href="./manifest.json" />
-    <title>Тетрис — Классика</title>
+    <title>Тетрис — Классика и Онлайн 1×1</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -32,8 +32,8 @@
         </div>
       </div>
 
-      <!-- HOME SCREEN -->
-      <section id="screen-home" class="screen active" aria-label="Главный экран">
+      <!-- AUTH SCREEN (Mandatory Telegram Login on First Launch) -->
+      <section id="screen-auth" class="screen" aria-label="Вход через Telegram">
         <div class="home-top">
           <div class="swiss-mark" aria-hidden="true">
             <span style="background: #0a9fc4"></span>
@@ -42,40 +42,111 @@
             <span style="background: #1d3fd6"></span>
           </div>
           <h1 class="poster-title">ТЕТРИС</h1>
-          <p class="lead-sub">Классическая одиночная игра · 10×20</p>
+          <p class="lead-sub">Классика 10×20 · Общий рейтинг · Дуэли 1×1</p>
         </div>
 
-        <div class="home-record">
-          <span class="section-caption">Личный рекорд</span>
-          <div id="home-best-score" class="big-number home-big-score">0</div>
-          <p id="home-best-meta" class="home-meta">Уровень 0 · Линий 0</p>
+        <div class="auth-body">
+          <span class="section-caption">Авторизация игрока</span>
+          <h2 class="auth-heading">Вход через Telegram</h2>
+          <p class="auth-copy">
+            Войдите один раз при запуске, чтобы отправлять лучшие очки в общий лидерборд, играть с
+            соперниками по коду и участвовать в рейтинговых соревнованиях.
+          </p>
+
+          <div id="tg-widget-wrap" class="tg-widget-wrap hidden"></div>
+
+          <div id="auth-status" class="updates-status">
+            Нажмите кнопку ниже и подтвердите запуск в боте <strong>@my_supper_tetriss_bot</strong>.
+          </div>
+
+          <button id="btn-auth-browser" class="action-row action-sm accent-blue hidden">
+            <span>Открыть бота в браузере</span>
+            <span class="arrow" aria-hidden="true">→</span>
+          </button>
         </div>
 
-        <div class="home-actions">
-          <button id="btn-home-new" class="action-row action-md hidden">
-            <span>Новая игра</span>
-            <span class="arrow" aria-hidden="true">→</span>
-          </button>
-          <button id="btn-home-leaders" class="action-row action-md">
-            <span>Лидерборд</span>
-            <span class="arrow" aria-hidden="true">→</span>
-          </button>
-          <button id="btn-home-settings" class="action-row action-md">
-            <span>Настройки</span>
-            <span class="arrow" aria-hidden="true">→</span>
-          </button>
-        </div>
-
-        <button id="btn-home-play" class="slab-btn slab-blue">
-          <span id="btn-home-play-text">Играть</span>
+        <button id="btn-auth-telegram" class="slab-btn slab-blue">
+          <span id="btn-auth-telegram-text">Войти через Telegram</span>
           <span class="slab-arrow" aria-hidden="true">→</span>
         </button>
       </section>
 
-      <!-- GAME SCREEN -->
+      <!-- HOME SCREEN -->
+      <section id="screen-home" class="screen" aria-label="Главный экран">
+        <div class="home-top">
+          <div class="home-brand-row">
+            <div class="swiss-mark" aria-hidden="true">
+              <span style="background: #0a9fc4"></span>
+              <span style="background: #f5b800"></span>
+              <span style="background: #d9291c"></span>
+              <span style="background: #1d3fd6"></span>
+            </div>
+            <button id="btn-home-profile" class="user-pill" title="Профиль и никнейм">
+              <span id="home-league-dot" class="league-dot"></span>
+              <span id="home-user-name" class="user-pill-name">Игрок</span>
+            </button>
+          </div>
+          <h1 class="poster-title">ТЕТРИС</h1>
+        </div>
+
+        <div class="home-stats-grid">
+          <div class="home-stat-box">
+            <span class="section-caption">Личный рекорд</span>
+            <div id="home-best-score" class="big-number home-stat-num">0</div>
+            <p id="home-best-meta" class="home-stat-meta">Ур. 0 · Линий 0</p>
+          </div>
+          <div class="home-stat-box home-stat-right">
+            <span class="section-caption">Рейтинг 1×1</span>
+            <div id="home-mmr-score" class="big-number home-stat-num">1000</div>
+            <p id="home-league-meta" class="home-stat-meta">Синяя лига · 0 побед</p>
+          </div>
+        </div>
+
+        <div class="home-actions">
+          <button id="btn-home-ranked" class="action-row action-md action-ranked">
+            <span>Соревнование 1×1</span>
+            <span class="arrow" aria-hidden="true">→</span>
+          </button>
+
+          <div class="action-split">
+            <button id="btn-home-create-room" class="action-cell">
+              <span>Создать код</span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </button>
+            <button id="btn-home-join-room" class="action-cell">
+              <span>Ввести код</span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </button>
+          </div>
+
+          <button id="btn-home-new" class="action-row action-sm hidden">
+            <span>Новая одиночная игра</span>
+            <span class="arrow" aria-hidden="true">→</span>
+          </button>
+
+          <div class="action-split">
+            <button id="btn-home-leaders" class="action-cell">
+              <span>Лидерборд</span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </button>
+            <button id="btn-home-settings" class="action-cell">
+              <span>Настройки</span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </button>
+          </div>
+        </div>
+
+        <button id="btn-home-play" class="slab-btn slab-blue">
+          <span id="btn-home-play-text">Одиночная игра</span>
+          <span class="slab-arrow" aria-hidden="true">→</span>
+        </button>
+      </section>
+
+      <!-- GAME SCREEN (Solo & Asymmetric 65/35 Blue-vs-Red Duel) -->
       <section id="screen-game" class="screen" aria-label="Игра">
         <div class="game-shell">
-          <header class="game-top">
+          <!-- SOLO HEADER -->
+          <header id="solo-header" class="game-top">
             <div class="score-block">
               <span class="rail-label">Счёт</span>
               <div id="hud-score" class="big-number game-score">0</div>
@@ -88,26 +159,71 @@
             </button>
           </header>
 
+          <!-- DUEL HEADER (~64% Blue Player Left / ~36% Red Opponent Right) -->
+          <header id="duel-header" class="duel-top hidden">
+            <div class="duel-head-card duel-head-blue">
+              <div class="duel-head-row">
+                <span class="duel-role-badge badge-blue">ВЫ</span>
+                <span id="duel-your-name" class="duel-player-name">Синий</span>
+              </div>
+              <div class="duel-score-line">
+                <span id="duel-your-score" class="big-number duel-head-score">0</span>
+                <span id="duel-target-pill" class="duel-target-pill hidden">ЦЕЛЬ 0</span>
+              </div>
+            </div>
+
+            <div class="duel-head-card duel-head-red">
+              <div class="duel-head-row">
+                <span id="duel-opp-name" class="duel-player-name">Соперник</span>
+                <button
+                  id="btn-duel-leave"
+                  class="duel-leave-btn"
+                  aria-label="Выйти из дуэли"
+                  title="Выйти из дуэли"
+                >
+                  ✕
+                </button>
+              </div>
+              <div class="duel-score-line">
+                <span id="duel-opp-score" class="big-number duel-head-score">0</span>
+                <span id="duel-opp-status" class="duel-opp-status">ИГРАЕТ</span>
+              </div>
+            </div>
+          </header>
+
           <div class="game-stage">
             <div class="board-wrap">
               <canvas id="canvas-board" width="300" height="600"></canvas>
               <div id="toast" class="toast hidden"></div>
+              <div id="duel-board-overlay" class="duel-board-overlay hidden">
+                <div id="duel-overlay-num" class="big-number duel-overlay-num">3</div>
+                <div id="duel-overlay-text" class="duel-overlay-text">ГОТОВЬТЕСЬ</div>
+              </div>
             </div>
 
-            <aside class="game-rail" aria-label="Показатели">
-              <div class="rail-section">
-                <span class="rail-label">Далее</span>
-                <canvas id="canvas-next" width="60" height="54"></canvas>
+            <aside class="game-rail" aria-label="Показатели и соперник">
+              <!-- RED OPPONENT 10x20 MINI-BOARD (visible only in duel) -->
+              <div id="opp-panel" class="opp-panel hidden">
+                <div id="opp-board-wrap" class="opp-board-wrap">
+                  <canvas id="canvas-opponent" width="120" height="240"></canvas>
+                </div>
               </div>
 
-              <div class="rail-metrics">
-                <div class="rail-metric">
-                  <div id="hud-level" class="big-number rail-num">0</div>
-                  <span class="rail-label">Уровень</span>
+              <div class="rail-self-panel">
+                <div class="rail-section">
+                  <span class="rail-label">Далее</span>
+                  <canvas id="canvas-next" width="60" height="54"></canvas>
                 </div>
-                <div class="rail-metric">
-                  <div id="hud-lines" class="big-number rail-num">0</div>
-                  <span class="rail-label">Линии</span>
+
+                <div class="rail-metrics">
+                  <div class="rail-metric">
+                    <div id="hud-level" class="big-number rail-num">0</div>
+                    <span class="rail-label">Ур.</span>
+                  </div>
+                  <div class="rail-metric">
+                    <div id="hud-lines" class="big-number rail-num">0</div>
+                    <span class="rail-label">Линии</span>
+                  </div>
                 </div>
               </div>
             </aside>
@@ -146,15 +262,27 @@
         </div>
       </section>
 
-      <!-- LEADERBOARD SCREEN (Top-10 without scroll) -->
+      <!-- LEADERBOARD SCREEN (3 Tabs, Top-10 without scroll) -->
       <section id="screen-leaders" class="screen" aria-label="Лидерборд">
         <header class="sub-header">
           <h2 class="sub-title">Лидерборд</h2>
-          <span class="muted-label">Топ-10 на устройстве</span>
+          <span id="leaders-subtitle" class="muted-label">Топ-10 на устройстве</span>
         </header>
 
+        <div class="leaders-tabs" role="tablist" aria-label="Разделы лидерборда">
+          <button class="tab-btn active" role="tab" aria-selected="true" data-tab="local">
+            Личные
+          </button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="records">
+            Рекорды
+          </button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="ranked">
+            Соревнования
+          </button>
+        </div>
+
         <div class="table-wrap">
-          <div class="table-head">
+          <div id="leaders-head" class="table-head">
             <span>#</span>
             <span>Очки</span>
             <span>Ур.</span>
@@ -162,6 +290,7 @@
             <span>Дата</span>
           </div>
           <ol id="leaders-rows" class="table-body"></ol>
+          <div id="leaders-me-footer" class="leaders-me-footer hidden"></div>
         </div>
 
         <div class="sub-actions">
@@ -172,7 +301,7 @@
         </div>
 
         <button id="btn-leaders-play" class="slab-btn slab-blue">
-          <span>Играть</span>
+          <span id="btn-leaders-play-text">Одиночная игра</span>
           <span class="slab-arrow" aria-hidden="true">→</span>
         </button>
       </section>
@@ -181,10 +310,14 @@
       <section id="screen-settings" class="screen" aria-label="Настройки">
         <header class="sub-header">
           <h2 class="sub-title">Настройки</h2>
-          <span id="app-version" class="muted-label">v0.1.0</span>
+          <span id="app-version" class="muted-label">v0.2.0-dev.1</span>
         </header>
 
         <div class="settings-list">
+          <button id="btn-edit-nickname" class="action-row action-sm">
+            <span>Игровой никнейм</span>
+            <strong id="val-nickname" class="setting-val accent-blue">Игрок ✎</strong>
+          </button>
           <button id="btn-cycle-sensitivity" class="action-row action-sm">
             <span>Чувствительность сдвига</span>
             <strong id="val-sensitivity" class="setting-val">1.0× (1 кл.)</strong>
@@ -214,8 +347,12 @@
             <strong id="val-channel-summary" class="setting-val">Стабильная →</strong>
           </button>
           <button id="btn-reset-records" class="action-row action-sm danger-text">
-            <span id="reset-records-label">Очистить таблицу рекордов</span>
+            <span id="reset-records-label">Очистить личные рекорды</span>
             <span aria-hidden="true">✕</span>
+          </button>
+          <button id="btn-logout" class="action-row action-sm danger-text">
+            <span id="logout-label">Выйти из Telegram</span>
+            <span aria-hidden="true">→</span>
           </button>
         </div>
 
@@ -231,7 +368,7 @@
       <section id="screen-updates" class="screen" aria-label="Обновления">
         <header class="sub-header">
           <h2 class="sub-title">Обновления</h2>
-          <span id="updates-current-version" class="muted-label">v0.1.0</span>
+          <span id="updates-current-version" class="muted-label">v0.2.0-dev.1</span>
         </header>
 
         <div class="updates-content">
@@ -286,7 +423,74 @@
         </div>
       </section>
 
-      <!-- POSTER OVERLAY: PAUSE / GAME OVER -->
+      <!-- LOBBY OVERLAY (Ranked Queue / 4-digit Room Host / 4-digit Room Join / Nickname) -->
+      <section id="lobby-overlay" class="poster poster-paper hidden" role="dialog" aria-modal="true">
+        <div class="poster-inner">
+          <div class="poster-top">
+            <span id="lobby-badge" class="poster-badge">ОНЛАЙН 1×1</span>
+            <h2 id="lobby-title" class="poster-head">Поиск соперника</h2>
+            <p id="lobby-sub" class="poster-sub"></p>
+          </div>
+
+          <div class="lobby-center">
+            <!-- Ranked Queue Timer / Room 4-digit PIN display -->
+            <div id="lobby-big-display-wrap" class="lobby-display-wrap">
+              <span id="lobby-display-caption" class="section-caption">Время поиска</span>
+              <div id="lobby-big-display" class="big-number lobby-big-num">00:00</div>
+              <p id="lobby-hint" class="lobby-hint"></p>
+            </div>
+
+            <!-- 4-digit PIN Numeric Input -->
+            <div id="lobby-pin-wrap" class="lobby-input-wrap hidden">
+              <label for="room-pin-input" class="section-caption">4-значный PIN-код комнаты</label>
+              <input
+                id="room-pin-input"
+                class="pin-input"
+                type="tel"
+                inputmode="numeric"
+                pattern="[0-9]*"
+                maxlength="4"
+                placeholder="0000"
+                autocomplete="off"
+              />
+              <p id="lobby-input-error" class="lobby-error"></p>
+            </div>
+
+            <!-- Nickname Input -->
+            <div id="lobby-nick-wrap" class="lobby-input-wrap hidden">
+              <label for="nickname-input" class="section-caption">Отображаемое имя (до 20 символов)</label>
+              <input
+                id="nickname-input"
+                class="nick-input"
+                type="text"
+                maxlength="20"
+                placeholder="Ваш никнейм"
+                autocomplete="off"
+              />
+              <p id="lobby-nick-hint" class="lobby-hint">
+                Оставьте пустым, чтобы использовать имя из Telegram.
+              </p>
+            </div>
+          </div>
+
+          <div class="poster-actions">
+            <button id="btn-lobby-primary" class="action-row action-md accent-blue">
+              <span id="btn-lobby-primary-text">Подключиться</span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </button>
+            <button id="btn-lobby-secondary" class="action-row action-sm hidden">
+              <span id="btn-lobby-secondary-text">Скопировать код</span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </button>
+            <button id="btn-lobby-cancel" class="action-row action-sm">
+              <span id="btn-lobby-cancel-text">Отмена</span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- POSTER OVERLAY: PAUSE / SOLO GAME OVER / DUEL RESULT -->
       <section id="poster-overlay" class="poster poster-yellow hidden" role="dialog" aria-modal="true">
         <div class="poster-inner">
           <div class="poster-top">
@@ -295,9 +499,26 @@
             <p id="poster-sub" class="poster-sub"></p>
           </div>
 
-          <div class="poster-score-area">
+          <!-- Solo Score Block -->
+          <div id="poster-solo-score-wrap" class="poster-score-area">
             <span class="section-caption">Очки</span>
             <div id="poster-score" class="big-number poster-big-score">0</div>
+          </div>
+
+          <!-- Duel Side-by-Side Comparison (Blue Player vs Red Opponent) -->
+          <div id="poster-duel-compare" class="duel-compare hidden">
+            <div class="duel-compare-col compare-blue">
+              <span class="compare-role">СИНИЙ · ВЫ</span>
+              <strong id="compare-your-name" class="compare-name">Вы</strong>
+              <div id="compare-your-score" class="big-number compare-score">0</div>
+              <span id="compare-your-meta" class="compare-meta">Ур. 0 · Линий 0</span>
+            </div>
+            <div class="duel-compare-col compare-red">
+              <span class="compare-role">КРАСНЫЙ · СОПЕРНИК</span>
+              <strong id="compare-opp-name" class="compare-name">Соперник</strong>
+              <div id="compare-opp-score" class="big-number compare-score">0</div>
+              <span id="compare-opp-meta" class="compare-meta">Ур. 0 · Линий 0</span>
+            </div>
           </div>
 
           <div class="poster-actions">
@@ -310,7 +531,7 @@
               <span class="arrow" aria-hidden="true">→</span>
             </button>
             <button id="btn-poster-home" class="action-row action-sm">
-              <span>На главный экран</span>
+              <span id="btn-poster-home-text">На главный экран</span>
               <span class="arrow" aria-hidden="true">→</span>
             </button>
           </div>

@@ -24,6 +24,17 @@ import java.net.URL;
 @CapacitorPlugin(name = "AppUpdater")
 public class AppUpdaterPlugin extends Plugin {
     private static final String UPDATES_DIR = "updates";
+    private static final String[] TELEGRAM_PACKAGES = new String[] {
+            "org.telegram.messenger",
+            "org.telegram.messenger.web",
+            "org.thunderdog.challegram",
+            "org.telegram.plus",
+            "com.radolyn.ayugram",
+            "nekox.messenger",
+            "xyz.nextalone.nagram",
+            "app.nicegram",
+            "org.vidogram.messenger"
+    };
 
     private File getUpdatesDir(Context context) {
         File dir = new File(context.getCacheDir(), UPDATES_DIR);
@@ -31,6 +42,89 @@ public class AppUpdaterPlugin extends Plugin {
             dir.mkdirs();
         }
         return dir;
+    }
+
+    /**
+     * Launches an installed Telegram client directly via tg:// (or Android 11+ non-browser App Link)
+     * WITHOUT ever falling back automatically to a web browser.
+     */
+    @PluginMethod
+    public void openTelegramLink(PluginCall call) {
+        String tgUrl = call.getString("tgUrl", "");
+        String httpsUrl = call.getString("httpsUrl", "");
+        Context context = getContext();
+
+        if ((tgUrl == null || tgUrl.trim().isEmpty()) && (httpsUrl == null || httpsUrl.trim().isEmpty())) {
+            call.reject("Missing Telegram URL");
+            return;
+        }
+
+        Uri tgUri = (tgUrl != null && !tgUrl.trim().isEmpty()) ? Uri.parse(tgUrl.trim()) : null;
+        Uri httpsUri = (httpsUrl != null && !httpsUrl.trim().isEmpty()) ? Uri.parse(httpsUrl.trim()) : null;
+
+        // 1. Explicit Telegram client package intents with tg:// URI
+        if (tgUri != null) {
+            for (String pkg : TELEGRAM_PACKAGES) {
+                try {
+                    Intent pkgIntent = new Intent(Intent.ACTION_VIEW, tgUri);
+                    pkgIntent.setPackage(pkg);
+                    pkgIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    context.startActivity(pkgIntent);
+
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("launchedApp", true);
+                    ret.put("method", "package:" + pkg);
+                    call.resolve(ret);
+                    return;
+                } catch (Exception ignored) {
+                    // Try next package
+                }
+            }
+
+            // 2. Generic tg:// scheme handler (any custom Telegram fork)
+            try {
+                Intent tgIntent = new Intent(Intent.ACTION_VIEW, tgUri);
+                tgIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(tgIntent);
+
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("launchedApp", true);
+                ret.put("method", "scheme:tg");
+                call.resolve(ret);
+                return;
+            } catch (Exception ignored) {
+                // Fall through to non-browser App Link attempt
+            }
+        }
+
+        // 3. Android 11+ verified App Link strictly excluding browsers
+        if (httpsUri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                Intent appLinkIntent = new Intent(Intent.ACTION_VIEW, httpsUri);
+                appLinkIntent.addCategory(Intent.CATEGORY_BROWSABLE);
+                appLinkIntent.addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER
+                );
+                context.startActivity(appLinkIntent);
+
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("launchedApp", true);
+                ret.put("method", "applink:non_browser");
+                call.resolve(ret);
+                return;
+            } catch (Exception ignored) {
+                // Do NOT open browser automatically
+            }
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("ok", false);
+        ret.put("launchedApp", false);
+        ret.put("reason", "telegram_not_found");
+        call.resolve(ret);
     }
 
     @PluginMethod

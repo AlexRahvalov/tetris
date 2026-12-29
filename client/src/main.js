@@ -19,10 +19,22 @@ import {
 import { sfx } from './audio.js';
 import { UPDATE_CHANNELS, checkForAppUpdate } from './updater.js';
 import { DEFAULT_GESTURE_CONFIG, GestureRecognizer } from '@shared/gestures.js';
+import { DEFAULT_BOT_USERNAME, net } from './network.js';
 
 const AppUpdater = registerPlugin('AppUpdater');
 const SETTINGS_KEY = 'tetris_classic_settings_v1';
 const AUTOSAVE_KEY = 'tetris_classic_autosave_v1';
+
+const $ = (id) => document.getElementById(id);
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 function loadSavedSession() {
   try {
@@ -36,7 +48,7 @@ function loadSavedSession() {
 }
 
 function saveCurrentSession() {
-  if (engine.gameOver || !engine.current) return;
+  if (state.duel.active || engine.gameOver || !engine.current) return;
   try {
     const snap = engine.serializeSession();
     if (snap) {
@@ -110,9 +122,9 @@ function loadSettings() {
   }
 }
 
-function saveSettings(settings) {
+function saveSettings(nextSettings) {
   try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(nextSettings));
   } catch {
     // ignore
   }
@@ -124,38 +136,78 @@ sfx.muted = !settings.sound;
 const state = {
   paused: false,
   running: false,
+  gameStartedAt: 0,
   softDropActive: false,
   scoreFlash: 0,
   scoreFlashTimer: null,
   lastNewRecordId: null,
+  leadersTab: 'local', // 'local' | 'records' | 'ranked'
   leadersReturnTo: 'home', // 'home' | 'over'
-  posterMode: null, // 'pause' | 'over'
+  cachedRecordsBoard: null,
+  cachedRankedBoard: null,
+  posterMode: null, // 'pause' | 'over' | 'duel_end'
+  lobbyMode: null, // 'search' | 'room_host' | 'room_join' | 'nickname'
+  searchStartedAt: 0,
+  searchTimer: null,
+  hostedRoomCode: null,
+  pendingInviteRoom: null,
+  pendingWsAction: null,
+  authCode: null,
+  authDeepLink: null,
+  authPollTimer: null,
+  authPollingBusy: false,
+  tgWidgetMounted: false,
   resetConfirmArmed: false,
   resetConfirmTimer: null,
+  logoutConfirmArmed: false,
+  logoutConfirmTimer: null,
   updateInfo: null,
   rafId: 0,
   lastTick: 0,
   toastTimer: null,
-  hintTimer: null
+  hintTimer: null,
+  duel: {
+    active: false,
+    kind: null, // 'ranked' | 'room'
+    code: null,
+    seed: 0,
+    countdownEndAt: 0,
+    waitingForOpponent: false,
+    targetScore: null,
+    opponentName: 'Соперник',
+    opponentScore: 0,
+    opponentLines: 0,
+    opponentLevel: 0,
+    opponentBoard: [],
+    opponentStatus: 'ИГРАЕТ',
+    rematchSent: false,
+    rematchOffered: false,
+    opponentLeftAfterEnd: false,
+    lastSyncAt: 0,
+    syncTimer: null,
+    leaveConfirmArmed: false,
+    leaveConfirmTimer: null
+  }
 };
 
 const engine = new TetrisEngine();
 
 // --- DOM refs ---
 const screens = {
-  home: document.getElementById('screen-home'),
-  game: document.getElementById('screen-game'),
-  leaders: document.getElementById('screen-leaders'),
-  settings: document.getElementById('screen-settings'),
-  updates: document.getElementById('screen-updates')
+  auth: $('screen-auth'),
+  home: $('screen-home'),
+  game: $('screen-game'),
+  leaders: $('screen-leaders'),
+  settings: $('screen-settings'),
+  updates: $('screen-updates')
 };
 
-const boardCanvas = document.getElementById('canvas-board');
+const boardCanvas = $('canvas-board');
 const boardCtx = boardCanvas.getContext('2d');
-const nextCanvas = document.getElementById('canvas-next');
+const oppCanvas = $('canvas-opponent');
+const oppCtx = oppCanvas.getContext('2d');
+const nextCanvas = $('canvas-next');
 const nextCtx = nextCanvas.getContext('2d');
-
-const $ = (id) => document.getElementById(id);
 
 function vibrate(ms = 10) {
   if (!settings.vibration) return;
@@ -170,19 +222,33 @@ function vibrate(ms = 10) {
 
 function fitBoardCanvas() {
   const wrap = boardCanvas.parentElement;
-  if (!wrap) return;
-  const availW = Math.max(140, wrap.clientWidth - 2);
-  const availH = Math.max(240, wrap.clientHeight - 2);
-  const cell = Math.max(12, Math.floor(Math.min(availW / BOARD_WIDTH, availH / BOARD_HEIGHT)));
-  boardCanvas.style.width = `${cell * BOARD_WIDTH}px`;
-  boardCanvas.style.height = `${cell * BOARD_HEIGHT}px`;
+  if (wrap) {
+    const availW = Math.max(120, wrap.clientWidth - 6);
+    const availH = Math.max(220, wrap.clientHeight - 6);
+    const cell = Math.max(11, Math.floor(Math.min(availW / BOARD_WIDTH, availH / BOARD_HEIGHT)));
+    boardCanvas.style.width = `${cell * BOARD_WIDTH}px`;
+    boardCanvas.style.height = `${cell * BOARD_HEIGHT}px`;
+  }
+
+  if (state.duel.active) {
+    const oppWrap = $('opp-board-wrap');
+    if (oppWrap) {
+      const availW = Math.max(70, oppWrap.clientWidth - 6);
+      const availH = Math.max(140, oppWrap.clientHeight - 6);
+      const oppCell = Math.max(7, Math.floor(Math.min(availW / BOARD_WIDTH, availH / BOARD_HEIGHT)));
+      oppCanvas.style.width = `${oppCell * BOARD_WIDTH}px`;
+      oppCanvas.style.height = `${oppCell * BOARD_HEIGHT}px`;
+    }
+  }
 }
 
 function showScreen(name) {
   for (const [key, el] of Object.entries(screens)) {
     el.classList.toggle('active', key === name);
   }
-  if (name === 'game') {
+  if (name === 'auth') {
+    mountTelegramWebWidgetIfNeeded();
+  } else if (name === 'game') {
     applyGameControlsVisibility();
     requestAnimationFrame(fitBoardCanvas);
   } else if (name === 'home') {
@@ -200,7 +266,7 @@ window.addEventListener('resize', () => {
   if (screens.game.classList.contains('active')) fitBoardCanvas();
 });
 
-function showToast(text, duration = 1000) {
+function showToast(text, duration = 1100) {
   const el = $('toast');
   el.textContent = text;
   el.classList.remove('hidden');
@@ -223,12 +289,168 @@ function applyGameControlsVisibility() {
   $('gesture-hints').classList.toggle('hidden', settings.showButtons);
 }
 
-function renderHomeSummary() {
+// --- Sync Pre-Existing Local Best Score with Global Records ---
+function syncLocalBestWithServer() {
+  if (!net.hasSession()) return;
   const entries = loadLeaderboard();
   const top = entries[0];
-  if (top) {
-    $('home-best-score').textContent = String(top.score);
-    $('home-best-meta').textContent = `Уровень ${top.level} · Линий ${top.lines} · ${formatRecordDate(top.date)}`;
+  if (top && top.score > (net.user?.bestScore || 0)) {
+    net.queueBestRecordSync({
+      score: top.score,
+      level: top.level,
+      lines: top.lines
+    });
+  } else {
+    net.flushPendingBestRecord().catch(() => {});
+  }
+}
+
+// --- Telegram Authentication Flow (Start Screen) ---
+function stopAuthPolling() {
+  clearInterval(state.authPollTimer);
+  state.authPollTimer = null;
+  state.authCode = null;
+  state.authPollingBusy = false;
+}
+
+function onAuthenticatedSuccess() {
+  stopAuthPolling();
+  $('btn-auth-browser').classList.add('hidden');
+  syncLocalBestWithServer();
+  net.connectWs();
+  renderHomeSummary();
+  renderSettings();
+  showScreen('home');
+
+  if (state.pendingInviteRoom) {
+    const code = state.pendingInviteRoom;
+    state.pendingInviteRoom = null;
+    openJoinRoomLobby(code);
+    submitRoomPinJoin(code);
+  }
+}
+
+async function checkPendingTelegramPoll() {
+  if (!state.authCode || state.authPollingBusy || net.hasSession()) return;
+  state.authPollingBusy = true;
+  try {
+    const res = await net.pollTelegramBotAuth(state.authCode);
+    if (res?.status === 'approved' && res.token && res.user) {
+      net.setSession(res.token, res.user);
+      onAuthenticatedSuccess();
+    } else if (res?.status === 'expired' || res?.status === 'not_found') {
+      stopAuthPolling();
+      $('auth-status').textContent =
+        'Время ожидания кода истекло. Нажмите «Войти через Telegram» ещё раз.';
+    }
+  } catch {
+    // keep polling quietly while user switches back from Telegram
+  } finally {
+    state.authPollingBusy = false;
+  }
+}
+
+function mountTelegramWebWidgetIfNeeded() {
+  if (Capacitor.isNativePlatform() || state.tgWidgetMounted) return;
+  const wrap = $('tg-widget-wrap');
+  if (!wrap) return;
+  state.tgWidgetMounted = true;
+  wrap.classList.remove('hidden');
+
+  window.__onTelegramWidgetAuth = async (tgUser) => {
+    try {
+      $('auth-status').textContent = 'Проверяем подпись Telegram...';
+      await net.loginWithTelegramWidget(tgUser);
+      onAuthenticatedSuccess();
+    } catch (err) {
+      $('auth-status').textContent = err.message || 'Ошибка входа через виджет Telegram';
+    }
+  };
+
+  const script = document.createElement('script');
+  script.async = true;
+  script.src = 'https://telegram.org/js/telegram-widget.js?22';
+  script.setAttribute('data-telegram-login', DEFAULT_BOT_USERNAME);
+  script.setAttribute('data-size', 'large');
+  script.setAttribute('data-radius', '0');
+  script.setAttribute('data-onauth', '__onTelegramWidgetAuth(user)');
+  script.setAttribute('data-request-access', 'write');
+  wrap.innerHTML = '';
+  wrap.appendChild(script);
+}
+
+async function handleTelegramAuthClick() {
+  const btn = $('btn-auth-telegram');
+  const btnText = $('btn-auth-telegram-text');
+  const statusEl = $('auth-status');
+  const browserFallbackBtn = $('btn-auth-browser');
+
+  btn.disabled = true;
+  btnText.textContent = 'Подключаемся...';
+  browserFallbackBtn.classList.add('hidden');
+  statusEl.textContent = 'Создаём защищённый код входа на сервере...';
+
+  try {
+    const start = await net.startTelegramBotAuth();
+    stopAuthPolling();
+    state.authCode = start.code;
+    state.authDeepLink = start.deepLink;
+    state.authPollTimer = setInterval(checkPendingTelegramPoll, 1500);
+
+    if (Capacitor.isNativePlatform()) {
+      const launchRes = await AppUpdater.openTelegramLink({
+        tgUrl: start.tgLink,
+        httpsUrl: start.deepLink
+      });
+      if (launchRes?.ok && launchRes?.launchedApp) {
+        statusEl.textContent = `Нажмите «Запустить» (Start) в боте @${start.botUsername} и вернитесь в игру — вход выполнится автоматически.`;
+      } else {
+        statusEl.textContent =
+          'Приложение Telegram не найдено на устройстве. Установите Telegram или откройте бота в браузере кнопкой ниже.';
+        browserFallbackBtn.classList.remove('hidden');
+      }
+    } else {
+      window.open(start.deepLink, '_blank', 'noopener,noreferrer');
+      statusEl.textContent = `Нажмите «Start» в открывшемся чате @${start.botUsername} — эта вкладка войдёт автоматически.`;
+    }
+  } catch (err) {
+    statusEl.textContent =
+      err?.message || 'Не удалось связаться с сервером. Проверьте подключение к интернету.';
+  } finally {
+    btn.disabled = false;
+    btnText.textContent = 'Войти через Telegram';
+  }
+}
+
+$('btn-auth-telegram').addEventListener('click', handleTelegramAuthClick);
+$('btn-auth-browser').addEventListener('click', () => {
+  if (state.authDeepLink) {
+    openExternalUrl(state.authDeepLink);
+  }
+});
+
+// --- Home & Profile Rendering ---
+function renderHomeSummary() {
+  const user = net.user;
+  if (user) {
+    $('home-user-name').textContent = user.displayName || 'Игрок';
+    $('home-league-dot').style.background = user.league?.color || '#1d3fd6';
+    $('home-mmr-score').textContent = String(user.mmr ?? 1000);
+    $('home-league-meta').textContent = `${user.league?.name || 'Синяя лига'} · Побед: ${
+      user.rankedWins ?? 0
+    }`;
+  }
+
+  const entries = loadLeaderboard();
+  const localTop = entries[0];
+  const serverBest = user?.bestScore || 0;
+
+  if (localTop && localTop.score >= serverBest) {
+    $('home-best-score').textContent = String(localTop.score);
+    $('home-best-meta').textContent = `Ур. ${localTop.level} · Линий ${localTop.lines}`;
+  } else if (serverBest > 0) {
+    $('home-best-score').textContent = String(serverBest);
+    $('home-best-meta').textContent = `Ур. ${user.bestLevel || 0} · Линий ${user.bestLines || 0}`;
   } else {
     $('home-best-score').textContent = '0';
     $('home-best-meta').textContent = 'Сыграйте первую партию';
@@ -240,11 +462,47 @@ function renderHomeSummary() {
     $('btn-home-play-text').textContent = `Продолжить (${saved.score})`;
   } else {
     $('btn-home-new').classList.add('hidden');
-    $('btn-home-play-text').textContent = 'Играть';
+    $('btn-home-play-text').textContent = 'Одиночная игра';
   }
 }
 
-function renderLeaderboard() {
+net.onAuthChange((user) => {
+  if (!user) {
+    stopGameLoop();
+    closeLobbyOverlay(true);
+    hidePoster();
+    showScreen('auth');
+    return;
+  }
+  if (screens.home.classList.contains('active')) {
+    renderHomeSummary();
+  } else if (screens.settings.classList.contains('active')) {
+    renderSettings();
+  }
+});
+
+// --- 3-Tab Leaderboard Rendering (Zero Scroll) ---
+function setLeaderboardTab(tab) {
+  state.leadersTab = tab;
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    const active = btn.dataset.tab === tab;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+  renderLeaderboard();
+}
+
+document.querySelectorAll('.tab-btn').forEach((btn) => {
+  btn.addEventListener('click', () => setLeaderboardTab(btn.dataset.tab));
+});
+
+function renderLocalLeaderboardRows() {
+  $('leaders-subtitle').textContent = 'Топ-10 на устройстве';
+  const head = $('leaders-head');
+  head.className = 'table-head cols-local';
+  head.innerHTML = '<span>#</span><span>Очки</span><span>Ур.</span><span>Линии</span><span>Дата</span>';
+  $('leaders-me-footer').classList.add('hidden');
+
   const entries = loadLeaderboard();
   const lastId = getLastRecordId(entries);
   const rows = [];
@@ -253,7 +511,7 @@ function renderLeaderboard() {
     if (item) {
       const isNew = item.id === lastId;
       const isTop = i === 0;
-      const cls = ['leader-item', isTop ? 'is-top' : '', isNew ? 'is-new' : '']
+      const cls = ['leader-item', 'cols-local', isTop ? 'is-top' : '', isNew ? 'is-new' : '']
         .filter(Boolean)
         .join(' ');
       const badge = isNew ? '<span class="new-tag">НОВЫЙ</span>' : '';
@@ -268,7 +526,7 @@ function renderLeaderboard() {
       `);
     } else {
       rows.push(`
-        <li class="leader-item empty">
+        <li class="leader-item cols-local empty">
           <span class="leader-rank">${i + 1}</span>
           <span>—</span>
           <span class="leader-cell-right">—</span>
@@ -281,10 +539,157 @@ function renderLeaderboard() {
   $('leaders-rows').innerHTML = rows.join('');
 }
 
+function renderGlobalRecordsRows(data, loading = false) {
+  $('leaders-subtitle').textContent = loading ? 'Загрузка...' : '1 игрок = лучший счёт';
+  const head = $('leaders-head');
+  head.className = 'table-head cols-records';
+  head.innerHTML = '<span>#</span><span>Игрок</span><span>Очки</span><span>Линии</span>';
+
+  const top = data?.top || [];
+  const myId = net.user?.id;
+  const rows = [];
+
+  for (let i = 0; i < MAX_LEADERBOARD_ENTRIES; i++) {
+    const item = top[i];
+    if (item) {
+      const isTop = i === 0;
+      const isMe = myId && item.id === myId;
+      const cls = ['leader-item', 'cols-records', isTop ? 'is-top' : '', isMe ? 'is-me' : '']
+        .filter(Boolean)
+        .join(' ');
+      const meTag = isMe ? '<span class="new-tag me-tag">ВЫ</span>' : '';
+      rows.push(`
+        <li class="${cls}">
+          <span class="leader-rank">${item.rank}</span>
+          <span class="leader-name">${escapeHtml(item.displayName)}${meTag}</span>
+          <span class="leader-score leader-score-right">${item.score}</span>
+          <span class="leader-cell-right">${item.lines}</span>
+        </li>
+      `);
+    } else {
+      rows.push(`
+        <li class="leader-item cols-records empty">
+          <span class="leader-rank">${i + 1}</span>
+          <span>${loading && i === 0 ? 'Загрузка...' : '—'}</span>
+          <span class="leader-cell-right">—</span>
+          <span class="leader-cell-right">—</span>
+        </li>
+      `);
+    }
+  }
+  $('leaders-rows').innerHTML = rows.join('');
+
+  const footer = $('leaders-me-footer');
+  footer.classList.remove('hidden');
+  if (data?.me) {
+    footer.innerHTML = `<span>Ваше место: #${data.me.rank}</span><span>${data.me.score} очков · ${data.me.lines} лин.</span>`;
+  } else {
+    footer.innerHTML = `<span>Ваше место: —</span><span>Сыграйте партию для общего зачёта</span>`;
+  }
+}
+
+function renderGlobalRankedRows(data, loading = false) {
+  $('leaders-subtitle').textContent = loading ? 'Загрузка...' : 'Рейтинг дуэлей 1×1 (MMR)';
+  const head = $('leaders-head');
+  head.className = 'table-head cols-ranked';
+  head.innerHTML = '<span>#</span><span>Игрок</span><span>Лига</span><span>MMR</span><span>В/П</span>';
+
+  const top = data?.top || [];
+  const myId = net.user?.id;
+  const rows = [];
+
+  for (let i = 0; i < MAX_LEADERBOARD_ENTRIES; i++) {
+    const item = top[i];
+    if (item) {
+      const isTop = i === 0;
+      const isMe = myId && item.id === myId;
+      const cls = ['leader-item', 'cols-ranked', isTop ? 'is-top' : '', isMe ? 'is-me' : '']
+        .filter(Boolean)
+        .join(' ');
+      const meTag = isMe ? '<span class="new-tag me-tag">ВЫ</span>' : '';
+      const leagueColor = escapeHtml(item.league?.color || '#1d3fd6');
+      const leagueShort = escapeHtml((item.league?.name || 'Старт').replace(' лига', ''));
+      rows.push(`
+        <li class="${cls}">
+          <span class="leader-rank">${item.rank}</span>
+          <span class="leader-name">${escapeHtml(item.displayName)}${meTag}</span>
+          <span class="leader-cell-right"><span class="league-dot" style="display:inline-block;width:8px;height:8px;margin-right:4px;background:${leagueColor}"></span>${leagueShort}</span>
+          <span class="leader-score leader-score-right">${item.mmr}</span>
+          <span class="leader-cell-right">${item.wins}/${item.losses}</span>
+        </li>
+      `);
+    } else {
+      rows.push(`
+        <li class="leader-item cols-ranked empty">
+          <span class="leader-rank">${i + 1}</span>
+          <span>${loading && i === 0 ? 'Загрузка...' : '—'}</span>
+          <span class="leader-cell-right">—</span>
+          <span class="leader-cell-right">—</span>
+          <span class="leader-cell-right">—</span>
+        </li>
+      `);
+    }
+  }
+  $('leaders-rows').innerHTML = rows.join('');
+
+  const footer = $('leaders-me-footer');
+  footer.classList.remove('hidden');
+  if (data?.me) {
+    footer.innerHTML = `<span>Ваше место: #${data.me.rank}</span><span>${data.me.mmr} MMR · ${escapeHtml(
+      data.me.league?.name || 'Синяя лига'
+    )}</span>`;
+  } else {
+    footer.innerHTML = `<span>Ваш рейтинг: ${net.user?.mmr ?? 1000} MMR</span><span>Соревнования 1×1</span>`;
+  }
+}
+
+async function renderLeaderboard() {
+  $('btn-leaders-play-text').textContent =
+    state.leadersTab === 'ranked' ? 'Соревнование 1×1' : 'Одиночная игра';
+
+  if (state.leadersTab === 'local') {
+    renderLocalLeaderboardRows();
+    return;
+  }
+
+  if (state.leadersTab === 'records') {
+    renderGlobalRecordsRows(state.cachedRecordsBoard, !state.cachedRecordsBoard);
+    try {
+      await net.flushPendingBestRecord();
+      const fresh = await net.fetchRecordsLeaderboard();
+      state.cachedRecordsBoard = fresh;
+      if (screens.leaders.classList.contains('active') && state.leadersTab === 'records') {
+        renderGlobalRecordsRows(fresh, false);
+      }
+    } catch {
+      if (screens.leaders.classList.contains('active') && state.leadersTab === 'records') {
+        $('leaders-subtitle').textContent = 'Нет связи с сервером';
+      }
+    }
+    return;
+  }
+
+  if (state.leadersTab === 'ranked') {
+    renderGlobalRankedRows(state.cachedRankedBoard, !state.cachedRankedBoard);
+    try {
+      const fresh = await net.fetchRankedLeaderboard();
+      state.cachedRankedBoard = fresh;
+      if (screens.leaders.classList.contains('active') && state.leadersTab === 'ranked') {
+        renderGlobalRankedRows(fresh, false);
+      }
+    } catch {
+      if (screens.leaders.classList.contains('active') && state.leadersTab === 'ranked') {
+        $('leaders-subtitle').textContent = 'Нет связи с сервером';
+      }
+    }
+  }
+}
+
 function renderSettings() {
   const sensOpt =
     SENSITIVITY_OPTIONS.find((o) => o.value === settings.sensitivity) || SENSITIVITY_OPTIONS[1];
   const hdOpt = HARD_DROP_PRESETS[settings.hardDropPreset] || HARD_DROP_PRESETS[0];
+  $('val-nickname').textContent = `${net.user?.displayName || 'Игрок'} ✎`;
   $('val-sensitivity').textContent = sensOpt.label;
   $('val-harddrop').textContent = hdOpt.label;
   $('val-sound').textContent = settings.sound ? 'Вкл' : 'Выкл';
@@ -320,18 +725,267 @@ function renderUpdatesScreen() {
   }
 }
 
+// --- Lobby Overlays (Ranked Search / 4-digit PIN Host / 4-digit PIN Join / Nickname) ---
+function sendWsWhenReady(payload) {
+  if (net.sendWs(payload)) {
+    state.pendingWsAction = null;
+    return;
+  }
+  state.pendingWsAction = payload;
+  net.connectWs();
+}
+
+function closeLobbyOverlay(silent = false) {
+  clearInterval(state.searchTimer);
+  state.searchTimer = null;
+  const prevMode = state.lobbyMode;
+  state.lobbyMode = null;
+  state.pendingWsAction = null;
+  $('lobby-overlay').classList.add('hidden');
+
+  if (!silent) {
+    if (prevMode === 'search') {
+      net.sendWs({ type: 'cancel_queue' });
+    } else if (prevMode === 'room_host') {
+      net.sendWs({ type: 'leave_room' });
+      state.hostedRoomCode = null;
+    }
+  }
+}
+
+function formatSearchClock(elapsedMs) {
+  const totalSec = Math.max(0, Math.floor(elapsedMs / 1000));
+  const mm = String(Math.floor(totalSec / 60)).padStart(2, '0');
+  const ss = String(totalSec % 60).padStart(2, '0');
+  return `${mm}:${ss}`;
+}
+
+function getSearchWindowHint(elapsedMs) {
+  const sec = elapsedMs / 1000;
+  if (sec < 5) return 'Коридор поиска: ±75 MMR (равный рейтинг)';
+  if (sec < 12) return 'Коридор поиска расширен до ±175 MMR';
+  if (sec < 20) return 'Широкий коридор поиска: ±350 MMR';
+  return 'Подбираем ближайшего свободного игрока в очереди';
+}
+
+function openRankedSearchLobby() {
+  state.lobbyMode = 'search';
+  state.searchStartedAt = Date.now();
+  $('lobby-overlay').classList.remove('hidden');
+
+  $('lobby-badge').textContent = 'РЕЙТИНГОВЫЙ МАТЧ (MMR)';
+  $('lobby-title').textContent = 'Поиск соперника';
+  $('lobby-sub').textContent = `${net.user?.displayName || 'Вы'} · ${net.user?.mmr ?? 1000} MMR · ${
+    net.user?.league?.name || 'Синяя лига'
+  }`;
+
+  $('lobby-big-display-wrap').classList.remove('hidden');
+  $('lobby-pin-wrap').classList.add('hidden');
+  $('lobby-nick-wrap').classList.add('hidden');
+
+  $('lobby-display-caption').textContent = 'Время в очереди';
+  $('lobby-big-display').textContent = '00:00';
+  $('lobby-hint').textContent = getSearchWindowHint(0);
+
+  $('btn-lobby-primary').classList.add('hidden');
+  $('btn-lobby-secondary').classList.add('hidden');
+  $('btn-lobby-cancel-text').textContent = 'Отменить поиск';
+
+  clearInterval(state.searchTimer);
+  state.searchTimer = setInterval(() => {
+    const elapsed = Date.now() - state.searchStartedAt;
+    $('lobby-big-display').textContent = formatSearchClock(elapsed);
+    $('lobby-hint').textContent = getSearchWindowHint(elapsed);
+  }, 500);
+
+  sendWsWhenReady({ type: 'find_ranked' });
+}
+
+function openCreateRoomLobby() {
+  state.lobbyMode = 'room_host';
+  state.hostedRoomCode = null;
+  $('lobby-overlay').classList.remove('hidden');
+
+  $('lobby-badge').textContent = 'ДРУЖЕСКАЯ ДУЭЛЬ · БЕЗ ИЗМЕНЕНИЯ MMR';
+  $('lobby-title').textContent = 'Код комнаты';
+  $('lobby-sub').textContent = 'Сообщите 4 цифры сопернику или отправьте приглашение';
+
+  $('lobby-big-display-wrap').classList.remove('hidden');
+  $('lobby-pin-wrap').classList.add('hidden');
+  $('lobby-nick-wrap').classList.add('hidden');
+
+  $('lobby-display-caption').textContent = 'PIN-код подключения';
+  $('lobby-big-display').textContent = '····';
+  $('lobby-hint').textContent = 'Создаём комнату на сервере...';
+
+  $('btn-lobby-primary').classList.remove('hidden');
+  $('btn-lobby-primary-text').textContent = 'Пригласить в Telegram';
+  $('btn-lobby-secondary').classList.remove('hidden');
+  $('btn-lobby-secondary-text').textContent = 'Скопировать код';
+  $('btn-lobby-cancel-text').textContent = 'Закрыть комнату';
+
+  sendWsWhenReady({ type: 'create_room' });
+}
+
+function openJoinRoomLobby(prefillCode = '') {
+  state.lobbyMode = 'room_join';
+  $('lobby-overlay').classList.remove('hidden');
+
+  $('lobby-badge').textContent = 'ПОДКЛЮЧЕНИЕ К СОПЕРНИКУ';
+  $('lobby-title').textContent = 'Вход по коду';
+  $('lobby-sub').textContent = 'Введите 4-значный цифровой код комнаты';
+
+  $('lobby-big-display-wrap').classList.add('hidden');
+  $('lobby-pin-wrap').classList.remove('hidden');
+  $('lobby-nick-wrap').classList.add('hidden');
+
+  const input = $('room-pin-input');
+  input.value = String(prefillCode || '').replace(/\D/g, '').slice(0, 4);
+  $('lobby-input-error').textContent = '';
+
+  $('btn-lobby-primary').classList.remove('hidden');
+  $('btn-lobby-primary-text').textContent = 'Подключиться';
+  $('btn-lobby-secondary').classList.add('hidden');
+  $('btn-lobby-cancel-text').textContent = 'Отмена';
+
+  setTimeout(() => input.focus(), 60);
+}
+
+function submitRoomPinJoin(explicitCode = null) {
+  const code = String(explicitCode ?? $('room-pin-input').value)
+    .replace(/\D/g, '')
+    .trim();
+  if (code.length < 4) {
+    $('lobby-input-error').textContent = 'Введите все 4 цифры кода';
+    return;
+  }
+  $('lobby-input-error').textContent = 'Подключаемся к комнате...';
+  sendWsWhenReady({ type: 'join_room', code });
+}
+
+function openNicknameLobby() {
+  state.lobbyMode = 'nickname';
+  $('lobby-overlay').classList.remove('hidden');
+
+  $('lobby-badge').textContent = 'ПРОФИЛЬ ИГРОКА';
+  $('lobby-title').textContent = 'Никнейм';
+  $('lobby-sub').textContent = `Аккаунт Telegram: ${net.user?.tgName || 'Подключён'}`;
+
+  $('lobby-big-display-wrap').classList.add('hidden');
+  $('lobby-pin-wrap').classList.add('hidden');
+  $('lobby-nick-wrap').classList.remove('hidden');
+
+  const input = $('nickname-input');
+  input.value = net.user?.nickname || net.user?.displayName || '';
+
+  $('btn-lobby-primary').classList.remove('hidden');
+  $('btn-lobby-primary-text').textContent = 'Сохранить никнейм';
+  $('btn-lobby-secondary').classList.add('hidden');
+  $('btn-lobby-cancel-text').textContent = 'Отмена';
+
+  setTimeout(() => input.focus(), 60);
+}
+
+async function saveNicknameFromLobby() {
+  const val = $('nickname-input').value.trim();
+  $('btn-lobby-primary').disabled = true;
+  try {
+    await net.updateNickname(val);
+    closeLobbyOverlay(true);
+    renderSettings();
+    renderHomeSummary();
+  } catch (err) {
+    $('lobby-nick-hint').textContent = err.message || 'Не удалось сохранить никнейм';
+  } finally {
+    $('btn-lobby-primary').disabled = false;
+  }
+}
+
+async function shareRoomToTelegram(code) {
+  if (!code) return;
+  const inviteUrl = `https://tetris.rahvalov.by/?room=${encodeURIComponent(code)}`;
+  const text = `Заходи сыграть 1×1 в Тетрис! Код комнаты: ${code}`;
+  const httpsShare = `https://t.me/share/url?url=${encodeURIComponent(inviteUrl)}&text=${encodeURIComponent(text)}`;
+  const tgShare = `tg://msg_url?url=${encodeURIComponent(inviteUrl)}&text=${encodeURIComponent(text)}`;
+
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const res = await AppUpdater.openTelegramLink({ tgUrl: tgShare, httpsUrl: httpsShare });
+      if (res?.ok && res?.launchedApp) return;
+    } catch {
+      // fall back to external share URL
+    }
+  }
+  openExternalUrl(httpsShare);
+}
+
+$('room-pin-input').addEventListener('input', (e) => {
+  const clean = e.target.value.replace(/\D/g, '').slice(0, 4);
+  if (e.target.value !== clean) e.target.value = clean;
+  $('lobby-input-error').textContent = '';
+});
+
+$('room-pin-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    submitRoomPinJoin();
+  }
+});
+
+$('nickname-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    saveNicknameFromLobby();
+  }
+});
+
+$('btn-lobby-primary').addEventListener('click', () => {
+  if (state.lobbyMode === 'room_host' && state.hostedRoomCode) {
+    shareRoomToTelegram(state.hostedRoomCode);
+  } else if (state.lobbyMode === 'room_join') {
+    submitRoomPinJoin();
+  } else if (state.lobbyMode === 'nickname') {
+    saveNicknameFromLobby();
+  }
+});
+
+$('btn-lobby-secondary').addEventListener('click', async () => {
+  if (state.lobbyMode === 'room_host' && state.hostedRoomCode) {
+    try {
+      await navigator.clipboard.writeText(state.hostedRoomCode);
+      $('lobby-hint').textContent = `Код ${state.hostedRoomCode} скопирован в буфер обмена!`;
+    } catch {
+      $('lobby-hint').textContent = `Код комнаты: ${state.hostedRoomCode}`;
+    }
+  }
+});
+
+$('btn-lobby-cancel').addEventListener('click', () => closeLobbyOverlay(false));
+
+// --- HUD & Canvas Rendering ---
 function updateHud() {
   $('hud-score').textContent = String(engine.score);
   $('hud-lines').textContent = String(engine.lines);
   $('hud-level').textContent = String(engine.level);
+
+  if (state.duel.active) {
+    $('duel-your-score').textContent = String(engine.score);
+    $('duel-opp-score').textContent = String(state.duel.opponentScore);
+    $('duel-opp-status').textContent = state.duel.opponentStatus;
+    const targetPill = $('duel-target-pill');
+    if (state.duel.targetScore !== null) {
+      targetPill.textContent = `ЦЕЛЬ ${state.duel.targetScore}`;
+      targetPill.classList.remove('hidden');
+    } else {
+      targetPill.classList.add('hidden');
+    }
+  }
 }
 
-// --- Canvas Rendering ---
-function drawFlatCell(ctx, x, y, size, color, ghost = false) {
-  const pad = 1.5;
+function drawFlatCell(ctx, x, y, size, color, ghost = false, pad = 1.5) {
   const px = x * size + pad;
   const py = y * size + pad;
-  const s = size - pad * 2;
+  const s = Math.max(2, size - pad * 2);
   if (ghost) {
     ctx.strokeStyle = color;
     ctx.lineWidth = 2;
@@ -378,6 +1032,42 @@ function renderNextPiece(type) {
         cellSize - 2,
         cellSize - 2
       );
+    }
+  }
+}
+
+function renderOpponentBoard() {
+  if (!state.duel.active) return;
+  const cell = oppCanvas.width / BOARD_WIDTH;
+  oppCtx.fillStyle = '#fffdf8';
+  oppCtx.fillRect(0, 0, oppCanvas.width, oppCanvas.height);
+
+  oppCtx.strokeStyle = '#f1ece1';
+  oppCtx.lineWidth = 1;
+  for (let x = 1; x < BOARD_WIDTH; x++) {
+    oppCtx.beginPath();
+    oppCtx.moveTo(x * cell + 0.5, 0);
+    oppCtx.lineTo(x * cell + 0.5, oppCanvas.height);
+    oppCtx.stroke();
+  }
+  for (let y = 1; y < BOARD_HEIGHT; y++) {
+    oppCtx.beginPath();
+    oppCtx.moveTo(0, y * cell + 0.5);
+    oppCtx.lineTo(oppCanvas.width, y * cell + 0.5);
+    oppCtx.stroke();
+  }
+
+  const rows = state.duel.opponentBoard;
+  if (Array.isArray(rows)) {
+    for (let y = 0; y < Math.min(BOARD_HEIGHT, rows.length); y++) {
+      const rowStr = String(rows[y] || '');
+      for (let x = 0; x < Math.min(BOARD_WIDTH, rowStr.length); x++) {
+        const ch = rowStr[x];
+        const color = PIECE_COLORS[ch];
+        if (color) {
+          drawFlatCell(oppCtx, x, y, cell, color, false, 0.8);
+        }
+      }
     }
   }
 }
@@ -454,13 +1144,27 @@ function renderBoard() {
   }
 
   renderNextPiece(engine.getNextPiece());
+  if (state.duel.active) {
+    renderOpponentBoard();
+  }
 }
 
-// --- Game Loop & Flow ---
-function openPoster({ tone, badge = '', title, subtitle, score, primaryText, secondaryText, mode }) {
+// --- Poster Overlay (Pause / Solo Game Over / Duel End) ---
+function openPoster({
+  tone,
+  badge = '',
+  title,
+  subtitle,
+  score = 0,
+  duelCompare = null,
+  primaryText,
+  secondaryText,
+  homeText = 'На главный экран',
+  mode
+}) {
   state.posterMode = mode;
   const el = $('poster-overlay');
-  el.classList.remove('poster-yellow', 'poster-red', 'hidden');
+  el.classList.remove('poster-yellow', 'poster-red', 'poster-blue', 'hidden');
   el.classList.add(`poster-${tone}`);
 
   const badgeEl = $('poster-badge');
@@ -473,14 +1177,110 @@ function openPoster({ tone, badge = '', title, subtitle, score, primaryText, sec
 
   $('poster-title').textContent = title;
   $('poster-sub').textContent = subtitle;
-  $('poster-score').textContent = String(score);
+
+  if (duelCompare) {
+    $('poster-solo-score-wrap').classList.add('hidden');
+    $('poster-duel-compare').classList.remove('hidden');
+    $('compare-your-name').textContent = duelCompare.yourName;
+    $('compare-your-score').textContent = String(duelCompare.yourScore);
+    $('compare-your-meta').textContent = `Ур. ${duelCompare.yourLevel} · Линий ${duelCompare.yourLines}`;
+    $('compare-opp-name').textContent = duelCompare.oppName;
+    $('compare-opp-score').textContent = String(duelCompare.oppScore);
+    $('compare-opp-meta').textContent = `Ур. ${duelCompare.oppLevel} · Линий ${duelCompare.oppLines}`;
+  } else {
+    $('poster-duel-compare').classList.add('hidden');
+    $('poster-solo-score-wrap').classList.remove('hidden');
+    $('poster-score').textContent = String(score);
+  }
+
+  $('btn-poster-primary').disabled = false;
   $('btn-poster-primary-text').textContent = primaryText;
   $('btn-poster-secondary-text').textContent = secondaryText;
+  $('btn-poster-home-text').textContent = homeText;
 }
 
 function hidePoster() {
   $('poster-overlay').classList.add('hidden');
   state.posterMode = null;
+}
+
+// --- Duel Network Sync Helpers ---
+function applyGameLayoutMode(isDuel) {
+  $('screen-game').classList.toggle('is-duel', isDuel);
+  $('solo-header').classList.toggle('hidden', isDuel);
+  $('duel-header').classList.toggle('hidden', !isDuel);
+  $('opp-panel').classList.toggle('hidden', !isDuel);
+  if (!isDuel) {
+    $('duel-board-overlay').classList.add('hidden');
+  }
+}
+
+function sendDuelState(force = false) {
+  if (!state.duel.active || engine.gameOver) return;
+  const now = performance.now();
+  if (!force && now - state.duel.lastSyncAt < 90) {
+    if (!state.duel.syncTimer) {
+      state.duel.syncTimer = setTimeout(() => {
+        state.duel.syncTimer = null;
+        sendDuelState(true);
+      }, 95);
+    }
+    return;
+  }
+  clearTimeout(state.duel.syncTimer);
+  state.duel.syncTimer = null;
+  state.duel.lastSyncAt = now;
+
+  net.sendWs({
+    type: 'state',
+    score: engine.score,
+    lines: engine.lines,
+    level: engine.level,
+    board: engine.serializeBoardCompact()
+  });
+}
+
+function isDuelInCountdown() {
+  return state.duel.active && performance.now() < state.duel.countdownEndAt;
+}
+
+function updateDuelBoardOverlay() {
+  const overlay = $('duel-board-overlay');
+  if (!state.duel.active) {
+    overlay.classList.add('hidden');
+    return;
+  }
+  if (isDuelInCountdown()) {
+    const secLeft = Math.max(1, Math.ceil((state.duel.countdownEndAt - performance.now()) / 1000));
+    $('duel-overlay-num').textContent = String(secLeft);
+    $('duel-overlay-text').textContent = 'СИНХРОННЫЙ СТАРТ';
+    overlay.classList.remove('hidden');
+  } else if (state.duel.waitingForOpponent) {
+    $('duel-overlay-num').textContent = String(engine.score);
+    $('duel-overlay-text').textContent = 'ЖДЁМ СОПЕРНИКА...';
+    overlay.classList.remove('hidden');
+  } else {
+    overlay.classList.add('hidden');
+  }
+}
+
+function recordAndSyncScore(durationMs) {
+  const recorded = recordGameScore({
+    score: engine.score,
+    level: engine.level,
+    lines: engine.lines
+  });
+  state.lastNewRecordId = recorded.entryId;
+
+  if (engine.score > 0 && engine.score > (net.user?.bestScore || 0)) {
+    net.queueBestRecordSync({
+      score: engine.score,
+      level: engine.level,
+      lines: engine.lines,
+      durationMs
+    });
+  }
+  return recorded;
 }
 
 function handleLockOutcome(res) {
@@ -498,8 +1298,18 @@ function handleLockOutcome(res) {
     vibrate(res.linesCleared >= 4 ? 32 : 16);
     if (res.linesCleared === 4) showToast('ТЕТРИС!');
   }
+
+  if (state.duel.active) {
+    if (res.gameOver) {
+      onDuelLocalTopOut();
+    } else {
+      sendDuelState(true);
+    }
+    return;
+  }
+
   if (res.gameOver) {
-    onGameOver();
+    onSoloGameOver();
   } else {
     saveCurrentSession();
   }
@@ -521,24 +1331,311 @@ function launchGameLoop() {
   state.rafId = requestAnimationFrame(gameLoop);
 }
 
-function startGame() {
+// --- Solo Start / Resume ---
+function startSoloGame() {
   gestures.reset();
+  state.duel.active = false;
+  applyGameLayoutMode(false);
   clearSavedSession();
   engine.reset(Date.now());
+  state.gameStartedAt = Date.now();
   saveCurrentSession();
   launchGameLoop();
 }
 
-function resumeOrStartGame() {
+function resumeOrStartSoloGame() {
   gestures.reset();
+  state.duel.active = false;
+  applyGameLayoutMode(false);
   const saved = loadSavedSession();
   if (saved && engine.restoreSession(saved)) {
+    state.gameStartedAt = Date.now();
     launchGameLoop();
     return;
   }
-  startGame();
+  startSoloGame();
 }
 
+// --- Duel Start / Lifecycle ---
+function startDuelMatch(msg) {
+  closeLobbyOverlay(true);
+  hidePoster();
+  gestures.reset();
+
+  clearTimeout(state.duel.syncTimer);
+  clearTimeout(state.duel.leaveConfirmTimer);
+
+  const countdownMs = Math.max(0, Number(msg.countdownMs) || 0);
+  state.duel = {
+    active: true,
+    kind: msg.kind,
+    code: msg.code,
+    seed: msg.seed,
+    countdownEndAt: performance.now() + countdownMs,
+    waitingForOpponent: false,
+    targetScore: null,
+    opponentName: msg.opponent?.displayName || 'Соперник',
+    opponentScore: msg.opponent?.score || 0,
+    opponentLines: msg.opponent?.lines || 0,
+    opponentLevel: msg.opponent?.level || 0,
+    opponentBoard: Array.isArray(msg.opponent?.board) ? msg.opponent.board : [],
+    opponentStatus: msg.opponent?.toppedOut ? 'ЗАВЕРШИЛ' : 'ИГРАЕТ',
+    rematchSent: false,
+    rematchOffered: false,
+    opponentLeftAfterEnd: false,
+    lastSyncAt: 0,
+    syncTimer: null,
+    leaveConfirmArmed: false,
+    leaveConfirmTimer: null
+  };
+
+  $('duel-your-name').textContent = net.user?.displayName || 'Вы';
+  $('duel-opp-name').textContent = state.duel.opponentName;
+
+  applyGameLayoutMode(true);
+  engine.reset(msg.seed);
+  state.gameStartedAt = Date.now();
+  launchGameLoop();
+  requestAnimationFrame(fitBoardCanvas);
+  sendDuelState(true);
+}
+
+function onDuelLocalTopOut() {
+  sfx.gameOver();
+  vibrate(35);
+  state.softDropActive = false;
+  gestures.reset();
+
+  const durationMs = Math.max(1000, Date.now() - state.gameStartedAt);
+  recordAndSyncScore(durationMs);
+
+  net.sendWs({
+    type: 'game_over',
+    score: engine.score,
+    lines: engine.lines,
+    level: engine.level,
+    board: engine.serializeBoardCompact()
+  });
+}
+
+function describeDuelReason(msg) {
+  if (msg.draw) return 'Оба игрока набрали одинаковое количество очков';
+  if (msg.reason === 'forfeit') {
+    return msg.youWon ? 'Соперник покинул матч' : 'Вы покинули матч';
+  }
+  if (msg.reason === 'overtake') {
+    return msg.youWon
+      ? 'Вы обогнали результат соперника в гонке!'
+      : 'Соперник обогнал ваш итоговый счёт';
+  }
+  if (msg.reason === 'ahead_on_topout') {
+    return msg.youWon
+      ? 'Соперник забился, уступая вам по очкам'
+      : 'Ваш стакан заполнился при меньшем счёте';
+  }
+  return msg.youWon ? 'У вас больше очков к концу партии' : 'У соперника больше очков';
+}
+
+function onDuelMatchEnd(msg) {
+  clearTimeout(state.duel.syncTimer);
+  clearTimeout(state.duel.leaveConfirmTimer);
+  state.duel.waitingForOpponent = false;
+  stopGameLoop();
+
+  if (msg.youWon) {
+    sfx.clear(4);
+    vibrate(28);
+  } else {
+    sfx.gameOver();
+    vibrate(40);
+  }
+
+  // Ensure our best score is saved locally & synced if not already recorded on top-out
+  if (!engine.gameOver && engine.score > 0) {
+    const durationMs = Math.max(1000, Date.now() - state.gameStartedAt);
+    recordAndSyncScore(durationMs);
+  }
+
+  const tone = msg.draw ? 'yellow' : msg.youWon ? 'blue' : 'red';
+  const title = msg.draw ? 'Ничья' : msg.youWon ? 'Победа!' : 'Поражение';
+
+  let badge = '';
+  if (msg.kind === 'ranked') {
+    const sign = msg.mmrDelta > 0 ? '+' : '';
+    const newMmr = msg.user?.mmr ?? net.user?.mmr ?? 1000;
+    badge = `${sign}${msg.mmrDelta} MMR → ${newMmr} MMR`;
+  } else {
+    const sYou = msg.series?.you ?? 0;
+    const sOpp = msg.series?.opponent ?? 0;
+    badge = `СЧЁТ СЕРИИ ${sYou} : ${sOpp} · БЕЗ MMR`;
+  }
+
+  const isRoom = msg.kind === 'room';
+  state.duel.rematchSent = false;
+  state.duel.rematchOffered = false;
+
+  openPoster({
+    tone,
+    badge,
+    title,
+    subtitle: describeDuelReason(msg),
+    duelCompare: {
+      yourName: net.user?.displayName || 'Вы',
+      yourScore: msg.yourScore,
+      yourLevel: msg.yourLevel,
+      yourLines: msg.yourLines,
+      oppName: state.duel.opponentName,
+      oppScore: msg.opponentScore,
+      oppLevel: msg.opponentLevel,
+      oppLines: msg.opponentLines
+    },
+    primaryText: isRoom ? 'Реванш' : 'Новый бой 1×1',
+    secondaryText: 'Лидерборд',
+    homeText: isRoom ? 'Выйти из комнаты' : 'На главный экран',
+    mode: 'duel_end'
+  });
+
+  state.cachedRecordsBoard = null;
+  state.cachedRankedBoard = null;
+}
+
+function requestDuelForfeitOrConfirm() {
+  if (!state.duel.active) return;
+  if (!state.duel.leaveConfirmArmed) {
+    state.duel.leaveConfirmArmed = true;
+    showToast('НАЖМИТЕ ЕЩЁ РАЗ ДЛЯ ВЫХОДА', 2200);
+    clearTimeout(state.duel.leaveConfirmTimer);
+    state.duel.leaveConfirmTimer = setTimeout(() => {
+      state.duel.leaveConfirmArmed = false;
+    }, 2300);
+    return;
+  }
+  clearTimeout(state.duel.leaveConfirmTimer);
+  state.duel.leaveConfirmArmed = false;
+  net.sendWs({ type: 'leave_room' });
+  state.duel.active = false;
+  stopGameLoop();
+  applyGameLayoutMode(false);
+  hidePoster();
+  showScreen('home');
+}
+
+$('btn-duel-leave').addEventListener('pointerdown', (e) => e.stopPropagation());
+$('btn-duel-leave').addEventListener('click', requestDuelForfeitOrConfirm);
+
+// --- WebSocket Event Dispatcher ---
+net.onEvent((msg) => {
+  switch (msg.type) {
+    case 'ws_open':
+      if (state.pendingWsAction) {
+        net.sendWs(state.pendingWsAction);
+        state.pendingWsAction = null;
+      }
+      break;
+
+    case 'room_created':
+      state.hostedRoomCode = msg.code;
+      if (state.lobbyMode === 'room_host') {
+        $('lobby-big-display').textContent = msg.code;
+        $('lobby-hint').textContent = 'Ожидаем подключения соперника...';
+      }
+      break;
+
+    case 'match_start':
+      startDuelMatch(msg);
+      break;
+
+    case 'match_resume':
+      if (state.duel.active && state.duel.code === msg.code) {
+        // Socket reconnected smoothly mid-duel; push our live state immediately!
+        if (msg.opponent) {
+          state.duel.opponentScore = msg.opponent.score || 0;
+          state.duel.opponentLines = msg.opponent.lines || 0;
+          state.duel.opponentLevel = msg.opponent.level || 0;
+          if (Array.isArray(msg.opponent.board)) state.duel.opponentBoard = msg.opponent.board;
+          state.duel.opponentStatus = msg.opponent.toppedOut ? 'ЗАВЕРШИЛ' : 'ИГРАЕТ';
+        }
+        updateHud();
+        sendDuelState(true);
+      } else if (msg.status === 'playing' || msg.status === 'countdown') {
+        startDuelMatch({
+          ...msg,
+          countdownMs: 0
+        });
+      }
+      break;
+
+    case 'opponent_state':
+      if (!state.duel.active) break;
+      state.duel.opponentScore = msg.score || 0;
+      state.duel.opponentLines = msg.lines || 0;
+      state.duel.opponentLevel = msg.level || 0;
+      if (Array.isArray(msg.board)) {
+        state.duel.opponentBoard = msg.board;
+      }
+      updateHud();
+      break;
+
+    case 'opponent_topped_out':
+      if (!state.duel.active) break;
+      state.duel.opponentScore = msg.opponentScore ?? state.duel.opponentScore;
+      state.duel.opponentStatus = 'ЗАВЕРШИЛ';
+      state.duel.targetScore = msg.targetScore;
+      updateHud();
+      showToast(`ЦЕЛЬ ДЛЯ ПОБЕДЫ: ${msg.targetScore}!`, 1800);
+      break;
+
+    case 'waiting_for_opponent':
+      if (!state.duel.active) break;
+      state.duel.waitingForOpponent = true;
+      updateDuelBoardOverlay();
+      break;
+
+    case 'opponent_reconnecting':
+      if (!state.duel.active) break;
+      state.duel.opponentStatus = `СЕТЬ (${msg.graceSeconds || 15}С)`;
+      updateHud();
+      break;
+
+    case 'opponent_reconnected':
+      if (!state.duel.active) break;
+      state.duel.opponentStatus = 'ИГРАЕТ';
+      updateHud();
+      break;
+
+    case 'rematch_requested':
+      state.duel.rematchOffered = true;
+      if (state.posterMode === 'duel_end' && state.duel.kind === 'room' && !state.duel.rematchSent) {
+        $('btn-poster-primary-text').textContent = 'Принять реванш';
+      }
+      break;
+
+    case 'opponent_left':
+      state.duel.opponentLeftAfterEnd = true;
+      if (state.posterMode === 'duel_end' && state.duel.kind === 'room') {
+        $('btn-poster-primary').disabled = true;
+        $('btn-poster-primary-text').textContent = 'Соперник вышел из комнаты';
+      }
+      break;
+
+    case 'match_end':
+      onDuelMatchEnd(msg);
+      break;
+
+    case 'error':
+      if (state.lobbyMode === 'room_join') {
+        $('lobby-input-error').textContent = msg.message || 'Ошибка подключения';
+      } else if (state.lobbyMode === 'room_host' || state.lobbyMode === 'search') {
+        $('lobby-hint').textContent = msg.message || 'Ошибка сервера';
+      }
+      break;
+
+    default:
+      break;
+  }
+});
+
+// --- Core Game Loop ---
 function stopGameLoop() {
   gestures.reset();
   state.running = false;
@@ -551,7 +1648,12 @@ function gameLoop(now) {
   const dt = Math.min(100, now - state.lastTick);
   state.lastTick = now;
 
-  if (!state.paused && !engine.gameOver) {
+  if (state.duel.active) {
+    updateDuelBoardOverlay();
+  }
+
+  const frozenByCountdown = isDuelInCountdown();
+  if (!state.paused && !engine.gameOver && !frozenByCountdown) {
     const baseInterval = engine.getDropInterval();
     const interval = state.softDropActive ? Math.min(60, baseInterval / 6) : baseInterval;
     const res = engine.tick(dt, interval, state.softDropActive);
@@ -561,6 +1663,9 @@ function gameLoop(now) {
     }
     if (res.moved || res.locked) {
       updateHud();
+      if (state.duel.active && res.softRows > 0) {
+        sendDuelState(false);
+      }
     }
   }
 
@@ -568,19 +1673,15 @@ function gameLoop(now) {
   state.rafId = requestAnimationFrame(gameLoop);
 }
 
-function onGameOver() {
+function onSoloGameOver() {
   clearSavedSession();
   sfx.gameOver();
   vibrate(40);
   stopGameLoop();
 
-  const recorded = recordGameScore({
-    score: engine.score,
-    level: engine.level,
-    lines: engine.lines
-  });
-
-  state.lastNewRecordId = recorded.entryId;
+  const durationMs = Math.max(1000, Date.now() - state.gameStartedAt);
+  const recorded = recordAndSyncScore(durationMs);
+  state.cachedRecordsBoard = null;
 
   let badge = '';
   if (recorded.isNewBest) {
@@ -602,6 +1703,7 @@ function onGameOver() {
 }
 
 function pauseGame() {
+  if (state.duel.active) return; // Real-time 1v1 duels do not pause locally
   if (!state.running || engine.gameOver || state.paused) return;
   gestures.reset();
   saveCurrentSession();
@@ -626,7 +1728,7 @@ function resumeGame() {
 }
 
 function performAction(action) {
-  if (!state.running || state.paused || engine.gameOver) return false;
+  if (!state.running || state.paused || engine.gameOver || isDuelInCountdown()) return false;
   let changed = false;
 
   if (action === 'left') {
@@ -668,6 +1770,9 @@ function performAction(action) {
   if (changed) {
     updateHud();
     renderBoard();
+    if (state.duel.active && action !== 'drop') {
+      sendDuelState(false);
+    }
   }
   return changed;
 }
@@ -722,7 +1827,7 @@ async function runUpdateCheck(manual = false) {
       if (manual) {
         statusEl.textContent = info.latestInChannel
           ? `У вас актуальная версия для выбранного канала (v${__APP_VERSION__}).`
-          : `В стабильной ветке пока нет опубликованных релизов (сейчас установлена v${__APP_VERSION__}).`;
+          : `В стабильной ветке пока нет более новых релизов (сейчас установлена v${__APP_VERSION__}).`;
       }
     }
   } catch {
@@ -802,9 +1907,14 @@ $('btn-update-close').addEventListener('click', () => $('update-banner').classLi
 $('btn-update-download').addEventListener('click', triggerUpdateInstall);
 $('btn-install-update').addEventListener('click', triggerUpdateInstall);
 
-// --- UI Navigation & Settings ---
-$('btn-home-play').addEventListener('click', resumeOrStartGame);
-$('btn-home-new').addEventListener('click', startGame);
+// --- UI Navigation & Settings Listeners ---
+$('btn-home-play').addEventListener('click', resumeOrStartSoloGame);
+$('btn-home-new').addEventListener('click', startSoloGame);
+$('btn-home-ranked').addEventListener('click', openRankedSearchLobby);
+$('btn-home-create-room').addEventListener('click', openCreateRoomLobby);
+$('btn-home-join-room').addEventListener('click', () => openJoinRoomLobby(''));
+$('btn-home-profile').addEventListener('click', openNicknameLobby);
+
 $('btn-home-leaders').addEventListener('click', () => {
   state.leadersReturnTo = 'home';
   showScreen('leaders');
@@ -819,7 +1929,15 @@ $('btn-leaders-back').addEventListener('click', () => {
     showScreen('home');
   }
 });
-$('btn-leaders-play').addEventListener('click', startGame);
+
+$('btn-leaders-play').addEventListener('click', () => {
+  if (state.leadersTab === 'ranked') {
+    showScreen('home');
+    openRankedSearchLobby();
+  } else {
+    startSoloGame();
+  }
+});
 
 function syncGestureConfig() {
   const hd = HARD_DROP_PRESETS[settings.hardDropPreset] || HARD_DROP_PRESETS[0];
@@ -831,6 +1949,8 @@ function syncGestureConfig() {
     hardDropMinVelocityDpPerSec: hd.vel
   });
 }
+
+$('btn-edit-nickname').addEventListener('click', openNicknameLobby);
 
 $('btn-cycle-sensitivity').addEventListener('click', () => {
   const idx = SENSITIVITY_OPTIONS.findIndex((o) => o.value === settings.sensitivity);
@@ -907,7 +2027,7 @@ $('btn-reset-records').addEventListener('click', () => {
     clearTimeout(state.resetConfirmTimer);
     state.resetConfirmTimer = setTimeout(() => {
       state.resetConfirmArmed = false;
-      $('reset-records-label').textContent = 'Очистить таблицу рекордов';
+      $('reset-records-label').textContent = 'Очистить личные рекорды';
     }, 3000);
     return;
   }
@@ -915,10 +2035,27 @@ $('btn-reset-records').addEventListener('click', () => {
   state.resetConfirmArmed = false;
   clearLeaderboard();
   state.lastNewRecordId = null;
-  $('reset-records-label').textContent = 'Рекорды очищены';
+  $('reset-records-label').textContent = 'Личные рекорды очищены';
   setTimeout(() => {
-    $('reset-records-label').textContent = 'Очистить таблицу рекордов';
+    $('reset-records-label').textContent = 'Очистить личные рекорды';
   }, 1600);
+});
+
+$('btn-logout').addEventListener('click', () => {
+  if (!state.logoutConfirmArmed) {
+    state.logoutConfirmArmed = true;
+    $('logout-label').textContent = 'Нажмите ещё раз для выхода';
+    clearTimeout(state.logoutConfirmTimer);
+    state.logoutConfirmTimer = setTimeout(() => {
+      state.logoutConfirmArmed = false;
+      $('logout-label').textContent = 'Выйти из Telegram';
+    }, 3000);
+    return;
+  }
+  clearTimeout(state.logoutConfirmTimer);
+  state.logoutConfirmArmed = false;
+  $('logout-label').textContent = 'Выйти из Telegram';
+  net.logout();
 });
 
 $('btn-settings-back').addEventListener('click', () => showScreen('home'));
@@ -930,14 +2067,35 @@ $('btn-pause').addEventListener('click', pauseGame);
 $('btn-poster-primary').addEventListener('click', () => {
   if (state.posterMode === 'pause') {
     resumeGame();
+  } else if (state.posterMode === 'duel_end') {
+    if (state.duel.kind === 'room') {
+      if (state.duel.rematchSent || state.duel.opponentLeftAfterEnd) return;
+      state.duel.rematchSent = true;
+      $('btn-poster-primary').disabled = true;
+      $('btn-poster-primary-text').textContent = 'Ожидаем соперника...';
+      net.sendWs({ type: 'rematch' });
+    } else {
+      net.sendWs({ type: 'leave_room' });
+      state.duel.active = false;
+      applyGameLayoutMode(false);
+      hidePoster();
+      showScreen('home');
+      openRankedSearchLobby();
+    }
   } else {
-    startGame();
+    startSoloGame();
   }
 });
 
 $('btn-poster-secondary').addEventListener('click', () => {
   if (state.posterMode === 'pause') {
-    startGame();
+    startSoloGame();
+  } else if (state.posterMode === 'duel_end') {
+    state.leadersReturnTo = 'over';
+    state.leadersTab = state.duel.kind === 'ranked' ? 'ranked' : 'records';
+    setLeaderboardTab(state.leadersTab);
+    $('poster-overlay').classList.add('hidden');
+    showScreen('leaders');
   } else {
     state.leadersReturnTo = 'over';
     $('poster-overlay').classList.add('hidden');
@@ -946,7 +2104,11 @@ $('btn-poster-secondary').addEventListener('click', () => {
 });
 
 $('btn-poster-home').addEventListener('click', () => {
-  if (!engine.gameOver) {
+  if (state.duel.active) {
+    net.sendWs({ type: 'leave_room' });
+    state.duel.active = false;
+    applyGameLayoutMode(false);
+  } else if (!engine.gameOver) {
     saveCurrentSession();
   }
   stopGameLoop();
@@ -954,33 +2116,54 @@ $('btn-poster-home').addEventListener('click', () => {
   showScreen('home');
 });
 
-// Auto-save & auto-pause when switching away from the app
+// Auto-save, auto-pause (solo), and instant Telegram auth pickup on app focus/visibility
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && state.running && !engine.gameOver) {
+  if (!document.hidden) {
+    if (state.authCode && !net.hasSession()) {
+      checkPendingTelegramPoll();
+    } else if (net.hasSession()) {
+      net.connectWs();
+    }
+    return;
+  }
+  if (!state.duel.active && state.running && !engine.gameOver) {
     saveCurrentSession();
     if (!state.paused) pauseGame();
   }
 });
+
+window.addEventListener('focus', () => {
+  if (state.authCode && !net.hasSession()) {
+    checkPendingTelegramPoll();
+  }
+});
+
 window.addEventListener('pagehide', () => {
-  if (state.running && !engine.gameOver) {
+  if (!state.duel.active && state.running && !engine.gameOver) {
     saveCurrentSession();
   }
 });
 
 // Android Hardware / System Edge-Back handler invoked by MainActivity.java
 window.__handleAndroidBack = () => {
+  if (!$('lobby-overlay').classList.contains('hidden')) {
+    closeLobbyOverlay(false);
+    return 'handled';
+  }
   if (!$('poster-overlay').classList.contains('hidden')) {
     if (state.posterMode === 'pause') {
       resumeGame();
     } else {
-      stopGameLoop();
-      hidePoster();
-      showScreen('home');
+      $('btn-poster-home').click();
     }
     return 'handled';
   }
   if (screens.game.classList.contains('active')) {
-    pauseGame();
+    if (state.duel.active) {
+      requestDuelForfeitOrConfirm();
+    } else {
+      pauseGame();
+    }
     return 'handled';
   }
   if (screens.updates.classList.contains('active')) {
@@ -1032,7 +2215,8 @@ document.querySelectorAll('.pad-btn').forEach((btn) => {
 const gameScreen = $('screen-game');
 
 const gestures = new GestureRecognizer({
-  isEnabled: () => state.running && !state.paused && !engine.gameOver,
+  isEnabled: () =>
+    state.running && !state.paused && !engine.gameOver && !isDuelInCountdown(),
   getPieceId: () => engine.pieceSeq,
   getCellSize: () => {
     const rect = boardCanvas.getBoundingClientRect();
@@ -1056,7 +2240,6 @@ const gestures = new GestureRecognizer({
 
 syncGestureConfig();
 
-// Prevent browser/WebView scroll, pinch-zoom, double-tap zoom, and long-press menu during play
 gameScreen.addEventListener(
   'touchstart',
   (e) => {
@@ -1117,16 +2300,28 @@ gameScreen.addEventListener('pointercancel', (e) => {
 
 // --- Keyboard Controls ---
 window.addEventListener('keydown', (e) => {
+  if (e.target && e.target.tagName === 'INPUT') return;
+
   if (e.code === 'KeyP' || e.code === 'Escape') {
+    if (!$('lobby-overlay').classList.contains('hidden')) {
+      e.preventDefault();
+      closeLobbyOverlay(false);
+      return;
+    }
     if (state.running && !engine.gameOver) {
       e.preventDefault();
-      if (state.paused) resumeGame();
-      else pauseGame();
+      if (state.duel.active) {
+        requestDuelForfeitOrConfirm();
+      } else if (state.paused) {
+        resumeGame();
+      } else {
+        pauseGame();
+      }
     }
     return;
   }
 
-  if (!state.running || state.paused || engine.gameOver) return;
+  if (!state.running || state.paused || engine.gameOver || isDuelInCountdown()) return;
   if (['ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp', 'Space'].includes(e.code)) {
     e.preventDefault();
   }
@@ -1139,7 +2334,7 @@ window.addEventListener('keydown', (e) => {
 });
 
 // --- Bootstrap ---
-function bootstrap() {
+async function bootstrap() {
   const verEl = $('app-version');
   if (verEl && typeof __APP_VERSION__ !== 'undefined') {
     verEl.textContent = `v${__APP_VERSION__}`;
@@ -1149,9 +2344,47 @@ function bootstrap() {
     AppUpdater.cleanupTempApks().catch(() => {});
   }
 
-  renderHomeSummary();
+  // Check invite room code (?room=1234)
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const inviteRoom = (params.get('room') || '').replace(/\D/g, '').slice(0, 4);
+    if (inviteRoom.length === 4) {
+      state.pendingInviteRoom = inviteRoom;
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  } catch {
+    // ignore
+  }
+
+  // Auto-login if opened inside Telegram Mini App WebView
+  const tgInitData = window.Telegram?.WebApp?.initData;
+  if (tgInitData && !net.hasSession()) {
+    try {
+      await net.loginWithTelegramWebApp(tgInitData);
+    } catch {
+      // fall through to standard auth screen
+    }
+  }
+
   renderSettings();
-  showScreen('home');
+
+  if (net.hasSession()) {
+    renderHomeSummary();
+    showScreen('home');
+    syncLocalBestWithServer();
+    net.refreshMe().catch(() => {});
+    net.connectWs();
+
+    if (state.pendingInviteRoom) {
+      const code = state.pendingInviteRoom;
+      state.pendingInviteRoom = null;
+      openJoinRoomLobby(code);
+      submitRoomPinJoin(code);
+    }
+  } else {
+    showScreen('auth');
+  }
+
   runUpdateCheck(false);
 }
 

@@ -455,6 +455,28 @@ export class TetrisEngine {
     return getDropIntervalMs(this.level);
   }
 
+  /**
+   * Encodes the 10x20 field (locked blocks + active falling piece) into 20 strings of 10 chars
+   * ('.' for empty, piece letter 'I'|'O'|'T'|'S'|'Z'|'J'|'L' for filled) for compact 1v1 sync.
+   */
+  serializeBoardCompact() {
+    const grid = this.board.map((row) => row.map((cell) => cell || '.'));
+    if (this.current && !this.gameOver) {
+      const { matrix, x: px, y: py, type } = this.current;
+      for (let y = 0; y < matrix.length; y++) {
+        for (let x = 0; x < matrix[y].length; x++) {
+          if (!matrix[y][x]) continue;
+          const bx = px + x;
+          const by = py + y;
+          if (by >= 0 && by < BOARD_HEIGHT && bx >= 0 && bx < BOARD_WIDTH) {
+            grid[by][bx] = type;
+          }
+        }
+      }
+    }
+    return grid.map((row) => row.join(''));
+  }
+
   serializeSession() {
     if (this.gameOver || !this.current) return null;
     return {
