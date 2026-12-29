@@ -25,6 +25,7 @@ const AppUpdater = registerPlugin('AppUpdater');
 const SETTINGS_KEY = 'tetris_classic_settings_v1';
 const AUTOSAVE_KEY = 'tetris_classic_autosave_v1';
 const BATTERY_PROMPT_KEY = 'tetris_battery_opt_prompted_v1';
+const APPLINK_BANNER_DISMISSED_KEY = 'tetris_applink_banner_dismissed_v1';
 
 const $ = (id) => document.getElementById(id);
 
@@ -154,6 +155,7 @@ const state = {
   roomExpiresAt: 0,
   roomTimer: null,
   batteryIgnoring: true,
+  appLinksEnabled: true,
   pendingInviteRoom: null,
   pendingWsAction: null,
   authCode: null,
@@ -713,6 +715,41 @@ function renderSettings() {
     } else {
       batteryBtn.classList.add('hidden');
     }
+  }
+
+  const appLinksBtn = $('btn-applinks-opt');
+  if (appLinksBtn) {
+    if (Capacitor.isNativePlatform()) {
+      appLinksBtn.classList.remove('hidden');
+      const valEl = $('val-applinks-opt');
+      valEl.textContent = state.appLinksEnabled ? 'В игре' : 'Включить →';
+      valEl.classList.toggle('accent-blue', !state.appLinksEnabled);
+    } else {
+      appLinksBtn.classList.add('hidden');
+    }
+  }
+}
+
+async function refreshAppLinkStatus() {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    const res = await AppUpdater.getAppLinkStatus();
+    state.appLinksEnabled = res?.enabled !== false;
+    const banner = $('native-applink-banner');
+    if (banner) {
+      let dismissed = false;
+      try {
+        dismissed = sessionStorage.getItem(APPLINK_BANNER_DISMISSED_KEY) === '1';
+      } catch {
+        // ignore
+      }
+      banner.classList.toggle('hidden', state.appLinksEnabled || dismissed);
+    }
+    if (screens.settings.classList.contains('active')) {
+      renderSettings();
+    }
+  } catch {
+    // ignore on older Android versions
   }
 }
 
@@ -2107,6 +2144,33 @@ $('btn-battery-opt')?.addEventListener('click', async () => {
   }
 });
 
+$('btn-applinks-opt')?.addEventListener('click', async () => {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await AppUpdater.openAppLinkSettings();
+  } catch {
+    // ignore
+  }
+});
+
+$('btn-enable-applinks')?.addEventListener('click', async () => {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await AppUpdater.openAppLinkSettings();
+  } catch {
+    // ignore
+  }
+});
+
+$('btn-close-applinks')?.addEventListener('click', () => {
+  $('native-applink-banner')?.classList.add('hidden');
+  try {
+    sessionStorage.setItem(APPLINK_BANNER_DISMISSED_KEY, '1');
+  } catch {
+    // ignore
+  }
+});
+
 $('btn-cycle-sensitivity').addEventListener('click', () => {
   const idx = SENSITIVITY_OPTIONS.findIndex((o) => o.value === settings.sensitivity);
   const next = SENSITIVITY_OPTIONS[(idx + 1) % SENSITIVITY_OPTIONS.length];
@@ -2275,6 +2339,7 @@ $('btn-poster-home').addEventListener('click', () => {
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
     refreshBatteryOptimizationStatus(false);
+    refreshAppLinkStatus();
     if (state.authCode && !net.hasSession()) {
       checkPendingTelegramPoll();
     } else if (net.hasSession()) {
@@ -2290,6 +2355,7 @@ document.addEventListener('visibilitychange', () => {
 
 window.addEventListener('focus', () => {
   refreshBatteryOptimizationStatus(false);
+  refreshAppLinkStatus();
   if (state.authCode && !net.hasSession()) {
     checkPendingTelegramPoll();
   }
@@ -2493,8 +2559,11 @@ window.addEventListener('keydown', (e) => {
 // --- Incoming Android App Links & Deep-Link Router ---
 function extractRoomCodeFromUrl(rawUrl) {
   if (!rawUrl) return null;
+  const raw = String(rawUrl);
+  const match = raw.match(/[?&]room=(\d{4})(?:\D|$)/);
+  if (match) return match[1];
   try {
-    const parsed = new URL(String(rawUrl), 'https://tetris.rahvalov.by');
+    const parsed = new URL(raw, 'https://tetris.rahvalov.by');
     const code = (parsed.searchParams.get('room') || '').replace(/\D/g, '').slice(0, 4);
     return code.length === 4 ? code : null;
   } catch {
@@ -2541,16 +2610,34 @@ function setupAndroidBrowserOpenAppBanner(roomCode = null) {
   if (!/Android/i.test(ua)) return;
 
   const banner = $('open-app-banner');
+  const titleEl = $('open-app-title');
+  const subEl = $('open-app-sub');
   const linkEl = $('btn-open-native-app');
   const closeEl = $('btn-open-app-close');
   if (!banner || !linkEl) return;
 
-  const query = roomCode ? `/?room=${encodeURIComponent(roomCode)}` : window.location.pathname + window.location.search;
-  const cleanPath = query.startsWith('/') ? query.slice(1) : query;
-  const fallback = `https://tetris.rahvalov.by/${cleanPath}`;
-  linkEl.href = `intent://tetris.rahvalov.by/${cleanPath}#Intent;scheme=https;package=com.alexrahvalov.tetris;S.browser_fallback_url=${encodeURIComponent(
+  const query = roomCode ? `?room=${encodeURIComponent(roomCode)}` : '';
+  const customSchemeUrl = `tetris://open${query}`;
+  const fallback = `https://tetris.rahvalov.by/${query}`;
+  // Use scheme=tetris in intent:// so OEMs with disabled HTTPS App Links never loop back to browser
+  const intentUrl = `intent://open${query}#Intent;scheme=tetris;package=com.alexrahvalov.tetris;S.browser_fallback_url=${encodeURIComponent(
     fallback
   )};end`;
+
+  linkEl.href = intentUrl;
+  if (roomCode) {
+    banner.classList.add('is-invite');
+    if (titleEl) titleEl.textContent = `Комната #${roomCode} — открыть в игре`;
+    if (subEl) subEl.textContent = 'Нажмите «В игру», чтобы войти через приложение';
+    // Automatically hand off to tetris:// when opened inside Telegram's Android In-App WebView
+    setTimeout(() => {
+      try {
+        window.location.href = customSchemeUrl;
+      } catch {
+        // ignore if blocked without user gesture
+      }
+    }, 80);
+  }
 
   banner.classList.remove('hidden');
   closeEl?.addEventListener('click', () => banner.classList.add('hidden'));
@@ -2581,6 +2668,7 @@ async function bootstrap() {
   if (Capacitor.isNativePlatform()) {
     AppUpdater.cleanupTempApks().catch(() => {});
     refreshBatteryOptimizationStatus(true);
+    refreshAppLinkStatus();
     try {
       const pending = await AppUpdater.consumePendingDeepLink();
       if (pending?.url) {

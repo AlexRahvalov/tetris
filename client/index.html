@@ -32,15 +32,27 @@
         </div>
       </div>
 
-      <!-- OPEN IN INSTALLED ANDROID APP BANNER (shown only on Android mobile browser) -->
+      <!-- OPEN IN INSTALLED ANDROID APP BANNER (shown on Android mobile browser / Telegram WebView) -->
       <div id="open-app-banner" class="update-banner app-link-banner hidden">
         <div class="update-copy">
-          <strong>Установлено приложение?</strong>
-          <span>Перейти в «Тетрис» на телефоне</span>
+          <strong id="open-app-title">Открыть в приложении «Тетрис»</strong>
+          <span id="open-app-sub">Перейти из браузера в установленную игру</span>
         </div>
         <div class="update-actions">
-          <a id="btn-open-native-app" class="pill-btn" href="#">Открыть</a>
+          <a id="btn-open-native-app" class="pill-btn" href="#">В игру</a>
           <button id="btn-open-app-close" class="text-icon-btn" aria-label="Скрыть">✕</button>
+        </div>
+      </div>
+
+      <!-- NATIVE APP LINK PERMISSION BANNER (shown inside Android APK only when OEM disabled domain links) -->
+      <div id="native-applink-banner" class="update-banner app-link-banner hidden">
+        <div class="update-copy">
+          <strong>Ссылки открываются в браузере</strong>
+          <span>Разрешите tetris.rahvalov.by открываться в игре</span>
+        </div>
+        <div class="update-actions">
+          <button id="btn-enable-applinks" class="pill-btn">Включить</button>
+          <button id="btn-close-applinks" class="text-icon-btn" aria-label="Скрыть">✕</button>
         </div>
       </div>
 
@@ -333,6 +345,10 @@
           <button id="btn-battery-opt" class="action-row action-sm hidden">
             <span>Работа в фоне (батарея)</span>
             <strong id="val-battery-opt" class="setting-val accent-blue">Снять лимит →</strong>
+          </button>
+          <button id="btn-applinks-opt" class="action-row action-sm hidden">
+            <span>Ссылки tetris.rahvalov.by</span>
+            <strong id="val-applinks-opt" class="setting-val accent-blue">Включить →</strong>
           </button>
           <button id="btn-cycle-sensitivity" class="action-row action-sm">
             <span>Чувствительность сдвига</span>

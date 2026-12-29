@@ -208,6 +208,10 @@ button:disabled {
   background: var(--field);
 }
 
+.app-link-banner.is-invite {
+  background: var(--piece-o);
+}
+
 .pill-btn:active {
   opacity: 0.7;
 }
@@ -1077,8 +1081,8 @@ button:disabled {
 }
 
 .settings-list .action-sm {
-  height: 38px;
-  font-size: 15.5px;
+  height: 35px;
+  font-size: 15px;
 }
 
 .setting-val {

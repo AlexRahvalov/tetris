@@ -2,6 +2,8 @@ package com.alexrahvalov.tetris;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.verify.domain.DomainVerificationManager;
+import android.content.pm.verify.domain.DomainVerificationUserState;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
@@ -21,6 +23,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.Map;
 
 @CapacitorPlugin(name = "AppUpdater")
 public class AppUpdaterPlugin extends Plugin {
@@ -125,6 +128,81 @@ public class AppUpdaterPlugin extends Plugin {
         ret.put("ok", false);
         ret.put("launchedApp", false);
         ret.put("reason", "telegram_not_found");
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void getAppLinkStatus(PluginCall call) {
+        boolean enabled = true;
+        boolean linkHandlingAllowed = true;
+        int hostState = -1;
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                DomainVerificationManager dvm =
+                        getContext().getSystemService(DomainVerificationManager.class);
+                if (dvm != null) {
+                    DomainVerificationUserState userState =
+                            dvm.getDomainVerificationUserState(getContext().getPackageName());
+                    if (userState != null) {
+                        linkHandlingAllowed = userState.isLinkHandlingAllowed();
+                        Map<String, Integer> hostMap = userState.getHostToStateMap();
+                        Integer st = hostMap != null ? hostMap.get("tetris.rahvalov.by") : null;
+                        hostState = st != null ? st : DomainVerificationUserState.DOMAIN_STATE_NONE;
+                        boolean hostApproved =
+                                hostState == DomainVerificationUserState.DOMAIN_STATE_VERIFIED
+                                        || hostState == DomainVerificationUserState.DOMAIN_STATE_SELECTED;
+                        enabled = linkHandlingAllowed && hostApproved;
+                    }
+                }
+            } catch (Exception ignored) {
+                // Custom ROM without DomainVerificationManager
+            }
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("enabled", enabled);
+        ret.put("linkHandlingAllowed", linkHandlingAllowed);
+        ret.put("hostState", hostState);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openAppLinkSettings(PluginCall call) {
+        Context context = getContext();
+        String pkg = context.getPackageName();
+        boolean opened = false;
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                Intent intent = new Intent(
+                        Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS,
+                        Uri.parse("package:" + pkg)
+                );
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(intent);
+                opened = true;
+            } catch (Exception ignored) {
+                // Fall back to Application Details settings
+            }
+        }
+
+        if (!opened) {
+            try {
+                Intent fallback = new Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + pkg)
+                );
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(fallback);
+                opened = true;
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("opened", opened);
         call.resolve(ret);
     }
 
