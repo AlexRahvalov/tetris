@@ -3,6 +3,10 @@ name: Build Android APK
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'scripts/publish-wiki.sh'
   workflow_dispatch:
 
 permissions:
