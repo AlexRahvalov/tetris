@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { INITIAL_MMR, calculateEloUpdate, getLeagueForMmr } from './elo.js';
+import { INITIAL_MMR, calculateEloUpdate } from './elo.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DB_PATH = process.env.DB_PATH || path.join(__dirname, 'tetris.db');
@@ -74,7 +74,6 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH) {
   function publicUser(row) {
     if (!row) return null;
     const displayName = (row.nickname && row.nickname.trim()) || row.tg_name;
-    const league = getLeagueForMmr(row.mmr);
     return {
       id: row.id,
       telegramId: row.telegram_id,
@@ -88,7 +87,6 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH) {
       bestLines: row.best_lines,
       bestUpdatedAt: row.best_updated_at,
       mmr: row.mmr,
-      league,
       rankedGames: row.ranked_games,
       rankedWins: row.ranked_wins,
       rankedLosses: row.ranked_losses
@@ -309,7 +307,6 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH) {
       id: row.id,
       displayName: (row.nickname && row.nickname.trim()) || row.tg_name,
       mmr: row.mmr,
-      league: getLeagueForMmr(row.mmr),
       wins: row.ranked_wins,
       losses: row.ranked_losses,
       games: row.ranked_games
@@ -332,7 +329,6 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH) {
           id: user.id,
           displayName: (user.nickname && user.nickname.trim()) || user.tg_name,
           mmr: user.mmr,
-          league: getLeagueForMmr(user.mmr),
           wins: user.ranked_wins,
           losses: user.ranked_losses,
           games: user.ranked_games

@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import WebSocket from 'ws';
 
 import { TetrisEngine } from '../shared/tetris-core.js';
-import { calculateEloUpdate, getAllowedMmrGap, getLeagueForMmr } from './elo.js';
+import { calculateEloUpdate, getAllowedMmrGap } from './elo.js';
 import { verifyTelegramLoginWidget, verifyTelegramWebAppInitData } from './auth.js';
 import { createAppServer } from './index.js';
 
@@ -152,8 +152,6 @@ test('Elo calculator, leagues, and expanding matchmaking window match roadmap ru
   // Underdog beating heavy favorite gets bigger bonus than 16
   const upset = calculateEloUpdate({ mmrA: 1000, gamesA: 12, mmrB: 1300, gamesB: 12, outcomeA: 1 });
   assert.ok(upset.deltaA >= 19);
-  assert.equal(getLeagueForMmr(1000).id, 'blue');
-  assert.equal(getLeagueForMmr(1650).id, 'red');
 });
 
 test('Digital Asset Links (/.well-known/assetlinks.json) serves valid Android App Links JSON', async () => {

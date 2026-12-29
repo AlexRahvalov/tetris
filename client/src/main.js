@@ -239,13 +239,24 @@ function fitBoardCanvas() {
   }
 
   if (state.duel.active) {
-    const oppWrap = $('opp-board-wrap');
-    if (oppWrap) {
-      const availW = Math.max(70, oppWrap.clientWidth - 6);
-      const availH = Math.max(140, oppWrap.clientHeight - 6);
+    const rail = document.querySelector('#screen-game.is-duel .game-rail');
+    const selfPanel = document.querySelector('#screen-game.is-duel .rail-self-panel');
+    const stage = document.querySelector('#screen-game.is-duel .game-stage');
+    if (rail && stage) {
+      const selfH = selfPanel ? selfPanel.offsetHeight : 115;
+      const availW = Math.max(70, rail.clientWidth - 6);
+      const availH = Math.max(130, stage.clientHeight - selfH - 10);
       const oppCell = Math.max(7, Math.floor(Math.min(availW / BOARD_WIDTH, availH / BOARD_HEIGHT)));
       oppCanvas.style.width = `${oppCell * BOARD_WIDTH}px`;
       oppCanvas.style.height = `${oppCell * BOARD_HEIGHT}px`;
+      if (selfPanel) {
+        selfPanel.style.maxWidth = `${Math.max(oppCell * BOARD_WIDTH + 6, 96)}px`;
+      }
+    }
+  } else {
+    const selfPanel = document.querySelector('.rail-self-panel');
+    if (selfPanel) {
+      selfPanel.style.maxWidth = '';
     }
   }
 }
@@ -442,10 +453,9 @@ function renderHomeSummary() {
   const user = net.user;
   if (user) {
     $('home-user-name').textContent = user.displayName || 'Игрок';
-    $('home-league-dot').style.background = user.league?.color || '#1d3fd6';
     $('home-mmr-score').textContent = String(user.mmr ?? 1000);
-    $('home-league-meta').textContent = `${user.league?.name || 'Синяя лига'} · Побед: ${
-      user.rankedWins ?? 0
+    $('home-league-meta').textContent = `Побед: ${user.rankedWins ?? 0} · Игр: ${
+      user.rankedGames ?? 0
     }`;
   }
 
@@ -597,10 +607,10 @@ function renderGlobalRecordsRows(data, loading = false) {
 }
 
 function renderGlobalRankedRows(data, loading = false) {
-  $('leaders-subtitle').textContent = loading ? 'Загрузка...' : 'Рейтинг дуэлей 1×1 (MMR)';
+  $('leaders-subtitle').textContent = loading ? 'Загрузка...' : 'Рейтинг дуэлей 1×1';
   const head = $('leaders-head');
   head.className = 'table-head cols-ranked';
-  head.innerHTML = '<span>#</span><span>Игрок</span><span>Лига</span><span>MMR</span><span>В/П</span>';
+  head.innerHTML = '<span>#</span><span>Игрок</span><span>Рейтинг</span><span>В/П</span>';
 
   const top = data?.top || [];
   const myId = net.user?.id;
@@ -615,13 +625,10 @@ function renderGlobalRankedRows(data, loading = false) {
         .filter(Boolean)
         .join(' ');
       const meTag = isMe ? '<span class="new-tag me-tag">ВЫ</span>' : '';
-      const leagueColor = escapeHtml(item.league?.color || '#1d3fd6');
-      const leagueShort = escapeHtml((item.league?.name || 'Старт').replace(' лига', ''));
       rows.push(`
         <li class="${cls}">
           <span class="leader-rank">${item.rank}</span>
           <span class="leader-name">${escapeHtml(item.displayName)}${meTag}</span>
-          <span class="leader-cell-right"><span class="league-dot" style="display:inline-block;width:8px;height:8px;margin-right:4px;background:${leagueColor}"></span>${leagueShort}</span>
           <span class="leader-score leader-score-right">${item.mmr}</span>
           <span class="leader-cell-right">${item.wins}/${item.losses}</span>
         </li>
@@ -633,7 +640,6 @@ function renderGlobalRankedRows(data, loading = false) {
           <span>${loading && i === 0 ? 'Загрузка...' : '—'}</span>
           <span class="leader-cell-right">—</span>
           <span class="leader-cell-right">—</span>
-          <span class="leader-cell-right">—</span>
         </li>
       `);
     }
@@ -643,11 +649,9 @@ function renderGlobalRankedRows(data, loading = false) {
   const footer = $('leaders-me-footer');
   footer.classList.remove('hidden');
   if (data?.me) {
-    footer.innerHTML = `<span>Ваше место: #${data.me.rank}</span><span>${data.me.mmr} MMR · ${escapeHtml(
-      data.me.league?.name || 'Синяя лига'
-    )}</span>`;
+    footer.innerHTML = `<span>Ваше место: #${data.me.rank}</span><span>Рейтинг: ${data.me.mmr} · Побед: ${data.me.wins}</span>`;
   } else {
-    footer.innerHTML = `<span>Ваш рейтинг: ${net.user?.mmr ?? 1000} MMR</span><span>Соревнования 1×1</span>`;
+    footer.innerHTML = `<span>Ваш рейтинг: ${net.user?.mmr ?? 1000}</span><span>Соревнования 1×1</span>`;
   }
 }
 
@@ -862,11 +866,9 @@ function openRankedSearchLobby() {
   state.searchStartedAt = Date.now();
   $('lobby-overlay').classList.remove('hidden');
 
-  $('lobby-badge').textContent = 'РЕЙТИНГОВЫЙ МАТЧ (MMR)';
+  $('lobby-badge').textContent = 'РЕЙТИНГОВЫЙ МАТЧ 1×1';
   $('lobby-title').textContent = 'Поиск соперника';
-  $('lobby-sub').textContent = `${net.user?.displayName || 'Вы'} · ${net.user?.mmr ?? 1000} MMR · ${
-    net.user?.league?.name || 'Синяя лига'
-  }`;
+  $('lobby-sub').textContent = `${net.user?.displayName || 'Вы'} · Рейтинг ${net.user?.mmr ?? 1000}`;
 
   $('lobby-big-display-wrap').classList.remove('hidden');
   $('lobby-pin-wrap').classList.add('hidden');
@@ -898,7 +900,7 @@ function showHostedRoomPinState({ code, expiresAt, peerName = null }) {
 
   $('lobby-badge').textContent = 'ДРУЖЕСКАЯ ДУЭЛЬ · БЕЗ ИЗМЕНЕНИЯ MMR';
   $('lobby-title').textContent = 'Код комнаты';
-  $('lobby-sub').textContent = 'Комната активна 5 минут — можно смело переходить в Telegram';
+  $('lobby-sub').textContent = 'Комната активна 5 минут — отправьте приглашение в любой мессенджер';
 
   $('lobby-big-display-wrap').classList.remove('hidden');
   $('lobby-pin-wrap').classList.add('hidden');
@@ -908,7 +910,7 @@ function showHostedRoomPinState({ code, expiresAt, peerName = null }) {
   $('lobby-big-display').textContent = code;
 
   $('btn-lobby-primary').classList.remove('hidden');
-  $('btn-lobby-primary-text').textContent = 'Пригласить в Telegram';
+  $('btn-lobby-primary-text').textContent = 'Отправить приглашение';
   $('btn-lobby-secondary').classList.remove('hidden');
   $('btn-lobby-secondary-text').textContent = 'Скопировать код';
   $('btn-lobby-cancel-text').textContent = 'Закрыть комнату';
@@ -952,7 +954,7 @@ function openCreateRoomLobby() {
 
   $('lobby-badge').textContent = 'ДРУЖЕСКАЯ ДУЭЛЬ · БЕЗ ИЗМЕНЕНИЯ MMR';
   $('lobby-title').textContent = 'Код комнаты';
-  $('lobby-sub').textContent = 'Комната активна 5 минут — можно смело переходить в Telegram';
+  $('lobby-sub').textContent = 'Комната активна 5 минут — отправьте приглашение в любой мессенджер';
 
   $('lobby-big-display-wrap').classList.remove('hidden');
   $('lobby-pin-wrap').classList.add('hidden');
@@ -963,7 +965,7 @@ function openCreateRoomLobby() {
   $('lobby-hint').textContent = 'Создаём комнату на сервере...';
 
   $('btn-lobby-primary').classList.remove('hidden');
-  $('btn-lobby-primary-text').textContent = 'Пригласить в Telegram';
+  $('btn-lobby-primary-text').textContent = 'Отправить приглашение';
   $('btn-lobby-secondary').classList.remove('hidden');
   $('btn-lobby-secondary-text').textContent = 'Скопировать код';
   $('btn-lobby-cancel-text').textContent = 'Закрыть комнату';
@@ -1045,22 +1047,44 @@ async function saveNicknameFromLobby() {
   }
 }
 
-async function shareRoomToTelegram(code) {
+async function shareRoomInvite(code) {
   if (!code) return;
   const inviteUrl = `https://tetris.rahvalov.by/?room=${encodeURIComponent(code)}`;
-  const text = `Заходи сыграть 1×1 в Тетрис! Код комнаты: ${code}`;
-  const httpsShare = `https://t.me/share/url?url=${encodeURIComponent(inviteUrl)}&text=${encodeURIComponent(text)}`;
-  const tgShare = `tg://msg_url?url=${encodeURIComponent(inviteUrl)}&text=${encodeURIComponent(text)}`;
+  const shareTitle = 'Приглашение в Тетрис 1×1';
+  const shareMessage = `Заходи сыграть 1×1 в Тетрис! Код комнаты: ${code}`;
+  const fullText = `${shareMessage}\n${inviteUrl}`;
 
   if (Capacitor.isNativePlatform()) {
     try {
-      const res = await AppUpdater.openTelegramLink({ tgUrl: tgShare, httpsUrl: httpsShare });
-      if (res?.ok && res?.launchedApp) return;
+      await AppUpdater.shareInvite({
+        title: shareTitle,
+        text: fullText
+      });
+      return;
     } catch {
-      // fall back to external share URL
+      // fall through to Web Share / clipboard fallback
     }
   }
-  openExternalUrl(httpsShare);
+
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      await navigator.share({
+        title: shareTitle,
+        text: shareMessage,
+        url: inviteUrl
+      });
+      return;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+  }
+
+  try {
+    await navigator.clipboard.writeText(fullText);
+    $('lobby-hint').textContent = `Ссылка и код ${code} скопированы — отправьте их сопернику!`;
+  } catch {
+    $('lobby-hint').textContent = `Код комнаты: ${code} · ${inviteUrl}`;
+  }
 }
 
 $('room-pin-input').addEventListener('input', (e) => {
@@ -1085,7 +1109,7 @@ $('nickname-input').addEventListener('keydown', (e) => {
 
 $('btn-lobby-primary').addEventListener('click', () => {
   if (state.lobbyMode === 'room_host' && state.hostedRoomCode) {
-    shareRoomToTelegram(state.hostedRoomCode);
+    shareRoomInvite(state.hostedRoomCode);
   } else if (state.lobbyMode === 'room_join') {
     submitRoomPinJoin();
   } else if (state.lobbyMode === 'nickname') {
@@ -1145,7 +1169,7 @@ function renderNextPiece(type) {
   if (!type) return;
   const shape = SHAPES[type];
   const color = PIECE_COLORS[type];
-  const cellSize = 13;
+  const cellSize = 18;
 
   let minX = shape[0].length;
   let maxX = -1;

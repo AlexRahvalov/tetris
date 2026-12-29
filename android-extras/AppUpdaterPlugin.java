@@ -295,6 +295,32 @@ public class AppUpdaterPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void shareInvite(PluginCall call) {
+        String title = call.getString("title", "Приглашение в Тетрис");
+        String text = call.getString("text", "");
+        if (text == null || text.trim().isEmpty()) {
+            call.reject("Missing share text");
+            return;
+        }
+        try {
+            Intent sendIntent = new Intent(Intent.ACTION_SEND);
+            sendIntent.setType("text/plain");
+            sendIntent.putExtra(Intent.EXTRA_SUBJECT, title);
+            sendIntent.putExtra(Intent.EXTRA_TEXT, text);
+
+            Intent chooser = Intent.createChooser(sendIntent, title);
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(chooser);
+
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Не удалось открыть меню отправки: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
     public void consumePendingDeepLink(PluginCall call) {
         String url = MainActivity.consumePendingDeepLink();
         JSObject ret = new JSObject();
