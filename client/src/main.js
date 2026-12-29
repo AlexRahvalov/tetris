@@ -335,8 +335,8 @@ const state = {
   running: false,
   gameStartedAt: 0,
   softDropActive: false,
-  scoreFlash: 0,
-  scoreFlashTimer: null,
+  scoreFlash: null,
+  lineClearAnim: null,
   lastNewRecordId: null,
   leadersTab: 'local', // 'local' | 'records' | 'ranked'
   leadersReturnTo: 'home', // 'home' | 'over'
@@ -1819,7 +1819,34 @@ function renderOpponentBoard() {
   }
 }
 
+function drawDissolvingCell(ctx, x, y, size, color, flashColor, localP, pad = 1.5) {
+  if (localP >= 1) return;
+  const fullInner = Math.max(2, size - pad * 2);
+  const shrinkPhase = localP <= 0.16 ? 0 : (localP - 0.16) / 0.84;
+  const scale = Math.max(0, 1 - shrinkPhase * shrinkPhase);
+  if (scale <= 0.02) return;
+
+  const s = fullInner * scale;
+  const cx = x * size + size / 2;
+  const cy = y * size + size / 2;
+  const alpha = Math.max(0, 1 - shrinkPhase * 0.88);
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = color;
+  ctx.fillRect(cx - s / 2, cy - s / 2, s, s);
+
+  // Crisp initial flash highlight on clear impact
+  if (localP < 0.32) {
+    ctx.globalAlpha = alpha * (1 - localP / 0.32) * 0.72;
+    ctx.fillStyle = flashColor;
+    ctx.fillRect(cx - s / 2, cy - s / 2, s, s);
+  }
+  ctx.restore();
+}
+
 function renderBoard() {
+  const now = performance.now();
   const palette = getActiveThemeMeta(settings.theme).canvas;
   const cell = boardCanvas.width / BOARD_WIDTH;
   boardCtx.fillStyle = palette.field;
@@ -1840,15 +1867,32 @@ function renderBoard() {
     boardCtx.stroke();
   }
 
-  // Watermark level numeral (or +points flash)
+  // Watermark level numeral (or delicate semi-transparent +points flash behind blocks)
   boardCtx.save();
   boardCtx.textAlign = 'center';
   boardCtx.textBaseline = 'top';
-  if (state.scoreFlash > 0) {
-    boardCtx.fillStyle = palette.flash;
-    boardCtx.font = `900 ${Math.round(cell * 4.4)}px "Sofia Sans Extra Condensed", sans-serif`;
-    boardCtx.fillText(`+${state.scoreFlash}`, boardCanvas.width / 2, cell * 4.5);
-  } else {
+  let drewFlash = false;
+  if (state.scoreFlash) {
+    const fp = (now - state.scoreFlash.startAt) / state.scoreFlash.durationMs;
+    if (fp >= 1) {
+      state.scoreFlash = null;
+    } else {
+      drewFlash = true;
+      const clampedFp = Math.max(0, fp);
+      const peakAlpha = settings.theme === 'light' ? 0.17 : 0.21;
+      const alpha = peakAlpha * (1 - clampedFp * clampedFp);
+      const floatUp = clampedFp * cell * 0.85;
+      boardCtx.globalAlpha = alpha;
+      boardCtx.fillStyle = palette.flash;
+      if (state.scoreFlash.isTetris) {
+        boardCtx.font = `900 ${Math.round(cell * 2.1)}px "Sofia Sans Extra Condensed", sans-serif`;
+        boardCtx.fillText('ТЕТРИС', boardCanvas.width / 2, cell * 3.1 - floatUp);
+      }
+      boardCtx.font = `900 ${Math.round(cell * 4.4)}px "Sofia Sans Extra Condensed", sans-serif`;
+      boardCtx.fillText(`+${state.scoreFlash.points}`, boardCanvas.width / 2, cell * 5.0 - floatUp);
+    }
+  }
+  if (!drewFlash) {
     boardCtx.fillStyle = palette.watermark;
     const fontSize = engine.level > 9 ? cell * 9.5 : cell * 13;
     boardCtx.font = `900 ${Math.round(fontSize)}px "Sofia Sans Extra Condensed", sans-serif`;
@@ -1856,11 +1900,56 @@ function renderBoard() {
   }
   boardCtx.restore();
 
-  // Locked blocks
+  // Check active line-clear animation progress
+  let anim = state.lineClearAnim;
+  let animP = 1;
+  let collapseRemain = 0;
+  if (anim) {
+    animP = Math.max(0, (now - anim.startAt) / anim.durationMs);
+    if (animP >= 1) {
+      state.lineClearAnim = null;
+      anim = null;
+    } else {
+      const collapseT = animP <= 0.32 ? 0 : (animP - 0.32) / 0.68;
+      const collapseEase = 1 - Math.pow(1 - collapseT, 3);
+      collapseRemain = 1 - collapseEase;
+    }
+  }
+
+  // Dissolving cleared rows (center-outward block shrink & flash)
+  if (anim && Array.isArray(anim.rows)) {
+    const flashHighlight = settings.theme === 'light' ? '#ffffff' : palette.flash;
+    const halfSpan = (BOARD_WIDTH - 1) / 2;
+    for (const cleared of anim.rows) {
+      // Subtle horizontal clear band fading across the row
+      if (animP < 0.55) {
+        boardCtx.save();
+        boardCtx.globalAlpha = (1 - animP / 0.55) * 0.22;
+        boardCtx.fillStyle = palette.flash;
+        boardCtx.fillRect(0, cleared.y * cell + 1, boardCanvas.width, cell - 2);
+        boardCtx.restore();
+      }
+      for (let x = 0; x < BOARD_WIDTH; x++) {
+        const code = cleared.cells[x];
+        if (!code) continue;
+        const distFromCenter = Math.abs(x - halfSpan) / halfSpan;
+        const localP = Math.max(0, Math.min(1, (animP - distFromCenter * 0.22) / 0.78));
+        const baseColor = palette.pieces[code] || PIECE_COLORS[code];
+        drawDissolvingCell(boardCtx, x, cleared.y, cell, baseColor, flashHighlight, localP);
+      }
+    }
+  }
+
+  // Locked blocks (smoothly settling downward when rows below dissolve)
   for (let y = 0; y < BOARD_HEIGHT; y++) {
+    const dropRows =
+      anim && anim.rowDropOffsets && collapseRemain > 0 ? anim.rowDropOffsets[y] || 0 : 0;
+    const drawY = dropRows > 0 ? y - dropRows * collapseRemain : y;
     for (let x = 0; x < BOARD_WIDTH; x++) {
       const code = engine.board[y][x];
-      if (code) drawFlatCell(boardCtx, x, y, cell, palette.pieces[code] || PIECE_COLORS[code], false);
+      if (code) {
+        drawFlatCell(boardCtx, x, drawY, cell, palette.pieces[code] || PIECE_COLORS[code], false);
+      }
     }
   }
 
@@ -2043,17 +2132,26 @@ function recordAndSyncScore(durationMs) {
 function handleLockOutcome(res) {
   gestures.invalidateForNewPiece();
   if (!res) return;
+  const now = performance.now();
   if (res.linesCleared > 0) {
+    state.lineClearAnim = {
+      rows: res.clearedRows || [],
+      rowDropOffsets: res.rowDropOffsets || null,
+      startAt: now,
+      durationMs: 250
+    };
     if (res.pointsGained > 0) {
-      state.scoreFlash = res.pointsGained;
-      clearTimeout(state.scoreFlashTimer);
-      state.scoreFlashTimer = setTimeout(() => {
-        state.scoreFlash = 0;
-      }, 750);
+      state.scoreFlash = {
+        points: res.pointsGained,
+        isTetris: res.linesCleared >= 4,
+        startAt: now,
+        durationMs: 850
+      };
     }
     sfx.clear(res.linesCleared);
     vibrate(res.linesCleared >= 4 ? 32 : 16);
-    if (res.linesCleared === 4) showToast('ТЕТРИС!');
+  } else {
+    state.lineClearAnim = null;
   }
 
   if (state.duel.active) {
@@ -2076,7 +2174,8 @@ function launchGameLoop() {
   state.paused = false;
   state.running = true;
   state.softDropActive = false;
-  state.scoreFlash = 0;
+  state.scoreFlash = null;
+  state.lineClearAnim = null;
   state.lastTick = performance.now();
 
   hidePoster();

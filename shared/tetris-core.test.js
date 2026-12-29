@@ -77,9 +77,40 @@ test('advances level every 10 cleared lines starting from 0', () => {
 
   const res = engine.hardDrop();
   assert.equal(res.linesCleared, 1);
+  assert.equal(res.clearedRows.length, 1);
+  assert.equal(res.clearedRows[0].y, BOARD_HEIGHT - 1);
+  assert.equal(res.clearedRows[0].cells.length, 10);
   assert.equal(engine.score, 40);
   assert.equal(engine.lines, 10);
   assert.equal(engine.level, 1);
+
+  // Split line clear (rows 17 and 19 full, row 18 partial) returns exact drop offsets for animation
+  const split = new TetrisEngine({ seed: 11 });
+  split.board[16][0] = 'T';
+  split.board[17] = ['I', 'I', 'I', 'I', 'O', 'O', 'L', 'L', 'J', null];
+  split.board[18][2] = 'S';
+  split.board[19] = ['Z', 'Z', 'S', 'S', 'T', 'T', 'O', 'O', 'J', null];
+  split.current = {
+    type: 'I',
+    matrix: [
+      [0, 0, 1, 0],
+      [0, 0, 1, 0],
+      [0, 0, 1, 0],
+      [0, 0, 1, 0]
+    ],
+    x: 7,
+    y: 0,
+    rot: 1
+  };
+  const splitRes = split.hardDrop();
+  assert.equal(splitRes.linesCleared, 2);
+  assert.deepEqual(
+    splitRes.clearedRows.map((r) => r.y),
+    [17, 19]
+  );
+  // Surviving row 18 moved down 1 cell to 19; surviving row 16 moved down 2 cells to 18
+  assert.equal(splitRes.rowDropOffsets[19], 1);
+  assert.equal(splitRes.rowDropOffsets[18], 2);
 });
 
 test('pieces spawn with random rotations and exactly match the Next preview orientation', () => {

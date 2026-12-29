@@ -445,7 +445,13 @@ export class TetrisEngine {
 
   lockCurrent() {
     if (!this.current || this.gameOver) {
-      return { linesCleared: 0, pointsGained: 0, gameOver: this.gameOver };
+      return {
+        linesCleared: 0,
+        pointsGained: 0,
+        clearedRows: [],
+        rowDropOffsets: null,
+        gameOver: this.gameOver
+      };
     }
 
     const { matrix, x: px, y: py, type } = this.current;
@@ -470,16 +476,43 @@ export class TetrisEngine {
     if (toppedOut) {
       this.gameOver = true;
       this.lastEvent = { type: 'gameover' };
-      return { linesCleared: 0, pointsGained: 0, gameOver: true };
+      return {
+        linesCleared: 0,
+        pointsGained: 0,
+        clearedRows: [],
+        rowDropOffsets: null,
+        gameOver: true
+      };
     }
 
-    // Clear filled lines
-    const remaining = this.board.filter((row) => row.some((cell) => cell === null));
-    const linesCleared = BOARD_HEIGHT - remaining.length;
+    // Identify filled rows (preserving cell colors for disappearing animation) and per-row drop offsets
+    const clearedRows = [];
+    const survivingOldYs = [];
+    const remaining = [];
+    for (let y = 0; y < BOARD_HEIGHT; y++) {
+      const row = this.board[y];
+      if (row.every((cell) => cell !== null)) {
+        clearedRows.push({ y, cells: [...row] });
+      } else {
+        survivingOldYs.push(y);
+        remaining.push(row);
+      }
+    }
+
+    const linesCleared = clearedRows.length;
     while (remaining.length < BOARD_HEIGHT) {
       remaining.unshift(Array(BOARD_WIDTH).fill(null));
     }
     this.board = remaining;
+
+    let rowDropOffsets = null;
+    if (linesCleared > 0) {
+      rowDropOffsets = Array(BOARD_HEIGHT).fill(0);
+      for (let newY = linesCleared; newY < BOARD_HEIGHT; newY++) {
+        const oldY = survivingOldYs[newY - linesCleared];
+        rowDropOffsets[newY] = newY - oldY;
+      }
+    }
 
     let pointsGained = 0;
     if (linesCleared > 0) {
@@ -487,7 +520,7 @@ export class TetrisEngine {
       this.score += pointsGained;
       this.lines += linesCleared;
       this.level = Math.floor(this.lines / 10);
-      this.lastEvent = { type: 'clear', linesCleared, pointsGained };
+      this.lastEvent = { type: 'clear', linesCleared, pointsGained, clearedRows };
     } else {
       this.lastEvent = { type: 'lock' };
     }
@@ -496,6 +529,8 @@ export class TetrisEngine {
     return {
       linesCleared,
       pointsGained,
+      clearedRows,
+      rowDropOffsets,
       gameOver: this.gameOver
     };
   }
