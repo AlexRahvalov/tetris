@@ -96,35 +96,35 @@ test('never spawns two identical pieces consecutively across 7-bag boundaries', 
   }
 });
 
-test('lock delay (280ms, max 4 resets / 750ms cap) allows a quick tuck without prolonged floor stalling', () => {
+test('lock delay (450ms, max 8 resets / 1600ms cap) gives comfortable time to rotate & shift without infinite floor stalling', () => {
   const engine = new TetrisEngine({ seed: 55 });
   while (!engine.isGrounded()) {
     engine.move(0, 1);
   }
   assert.equal(engine.isGrounded(), true);
 
-  let res = engine.tick(180, 800, false);
+  let res = engine.tick(300, 800, false);
   assert.equal(res.locked, false);
 
   const moved = engine.move(-1, 0) || engine.move(1, 0);
   assert.equal(moved, true);
   assert.equal(engine.lockTimer, 0);
 
-  res = engine.tick(200, 800, false);
+  res = engine.tick(300, 800, false);
   assert.equal(res.locked, false);
 
-  res = engine.tick(LOCK_DELAY_MS - 150, 800, false);
+  res = engine.tick(LOCK_DELAY_MS - 250, 800, false);
   assert.equal(res.locked, true);
 
-  // Verify total grounded cap (750ms) prevents infinite wiggling on the floor
+  // Verify total grounded cap (1600ms) prevents infinite wiggling on the floor
   const engine2 = new TetrisEngine({ seed: 55 });
   while (!engine2.isGrounded()) {
     engine2.move(0, 1);
   }
   let lockedByCap = false;
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 12; i++) {
     engine2.move(i % 2 === 0 ? -1 : 1, 0);
-    const step = engine2.tick(120, 800, false);
+    const step = engine2.tick(180, 800, false);
     if (step.locked) {
       lockedByCap = true;
       break;

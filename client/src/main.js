@@ -151,33 +151,33 @@ const SENSITIVITY_OPTIONS = [
     note: 'Фигура сдвигается вслед за пальцем'
   },
   {
-    value: 1.2,
+    value: 1.35,
     label: 'Быстро',
-    tech: '1.2×',
+    tech: '1.35×',
     note: 'Короткое движение уводит фигуру дальше'
   }
 ];
 
 const HARD_DROP_PRESETS = [
   {
-    dist: 30,
+    dist: 32,
     vel: 420,
     label: 'Лёгкий',
-    tech: '30 dp · 420/с',
+    tech: '32 dp · 420/с',
     note: 'Срабатывает от короткого свайпа вниз'
   },
   {
-    dist: 36,
+    dist: 38,
     vel: 500,
     label: 'Средний',
-    tech: '36 dp · 500/с',
+    tech: '38 dp · 500/с',
     note: 'Нужен уверенный свайп вниз'
   },
   {
-    dist: 42,
-    vel: 580,
+    dist: 46,
+    vel: 620,
     label: 'Строгий',
-    tech: '42 dp · 580/с',
+    tech: '46 dp · 620/с',
     note: 'Только резкий свайп: меньше случайных сбросов'
   }
 ];
@@ -190,28 +190,32 @@ function loadSettings() {
     showButtons: true,
     showGhost: true,
     sensitivity: 1.0,
-    hardDropPreset: 0,
-    updateChannel: UPDATE_CHANNELS.STABLE
+    hardDropPreset: 1,
+    updateChannel: UPDATE_CHANNELS.STABLE,
+    controlsTunedV3: true
   };
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw);
     const theme = THEME_OPTIONS.some((t) => t.id === parsed.theme) ? parsed.theme : 'light';
-    const sens = SENSITIVITY_OPTIONS.some((o) => o.value === parsed.sensitivity)
-      ? parsed.sensitivity
-      : 1.0;
-    const hdIdx =
+    const rawSens = parsed.sensitivity === 1.2 ? 1.35 : parsed.sensitivity;
+    const sens = SENSITIVITY_OPTIONS.some((o) => o.value === rawSens) ? rawSens : 1.0;
+    let hdIdx =
       Number.isInteger(parsed.hardDropPreset) &&
       parsed.hardDropPreset >= 0 &&
       parsed.hardDropPreset < HARD_DROP_PRESETS.length
         ? parsed.hardDropPreset
-        : 0;
+        : 1;
+    // Migrate accidental default index 0 ('Лёгкий') from v0.2.2-dev.2 to balanced 'Средний' (1)
+    if (!parsed.controlsTunedV3 && hdIdx === 0) {
+      hdIdx = 1;
+    }
     const updateChannel =
       parsed.updateChannel === UPDATE_CHANNELS.PRERELEASE
         ? UPDATE_CHANNELS.PRERELEASE
         : UPDATE_CHANNELS.STABLE;
-    return {
+    const next = {
       theme,
       sound: parsed.sound !== false,
       vibration: parsed.vibration !== false,
@@ -219,8 +223,13 @@ function loadSettings() {
       showGhost: parsed.showGhost !== false,
       sensitivity: sens,
       hardDropPreset: hdIdx,
-      updateChannel
+      updateChannel,
+      controlsTunedV3: true
     };
+    if (!parsed.controlsTunedV3) {
+      saveSettings(next);
+    }
+    return next;
   } catch {
     return defaults;
   }
@@ -2178,8 +2187,8 @@ function gameLoop(now) {
       if (Math.abs(diff) <= 0.01) {
         state.visualPieceX = engine.current.x;
       } else {
-        // Smooth ~42ms exponential horizontal glide so 1-cell micro-moves never look jerky
-        const alpha = 1 - Math.exp(-dt / 18);
+        // Crisp ~22ms horizontal glide: smooth within 1 cell with zero lag during fast sweeps
+        const alpha = 1 - Math.exp(-dt / 11);
         state.visualPieceX += diff * alpha;
       }
     }
@@ -2464,10 +2473,11 @@ $('btn-leaders-play').addEventListener('click', () => {
 });
 
 function syncGestureConfig() {
-  const hd = HARD_DROP_PRESETS[settings.hardDropPreset] || HARD_DROP_PRESETS[0];
+  const hd = HARD_DROP_PRESETS[settings.hardDropPreset] || HARD_DROP_PRESETS[1];
   gestures.updateConfig({
     sensitivity: settings.sensitivity,
     tapMaxDistanceDp: DEFAULT_GESTURE_CONFIG.tapMaxDistanceDp,
+    tapMaxPathDp: DEFAULT_GESTURE_CONFIG.tapMaxPathDp,
     tapMaxDurationMs: DEFAULT_GESTURE_CONFIG.tapMaxDurationMs,
     hardDropMinDistanceDp: hd.dist,
     hardDropMinVelocityDpPerSec: hd.vel
@@ -2853,11 +2863,12 @@ document.querySelectorAll('.pad-btn').forEach((btn) => {
   btn.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     e.stopPropagation();
+    btn.setPointerCapture?.(e.pointerId);
     performAction(action);
     if (action === 'left' || action === 'right' || action === 'down') {
       stopRepeat();
-      const initialDelay = action === 'down' ? 140 : 210;
-      const repeatInterval = action === 'down' ? 48 : 68;
+      const initialDelay = action === 'down' ? 130 : 160;
+      const repeatInterval = action === 'down' ? 44 : 48;
       delayTimer = setTimeout(() => {
         repeatTimer = setInterval(() => performAction(action), repeatInterval);
       }, initialDelay);
@@ -2866,7 +2877,7 @@ document.querySelectorAll('.pad-btn').forEach((btn) => {
 
   btn.addEventListener('pointerup', stopRepeat);
   btn.addEventListener('pointercancel', stopRepeat);
-  btn.addEventListener('pointerleave', stopRepeat);
+  btn.addEventListener('lostpointercapture', stopRepeat);
 });
 
 // --- Touch Gestures on Whole Play Area (GestureRecognizer) ---

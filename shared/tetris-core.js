@@ -77,9 +77,9 @@ const I_KICKS = {
 
 // Classic Nintendo scoring: 40 / 100 / 300 / 1200 * (level + 1)
 export const LINE_CLEAR_POINTS = [0, 40, 100, 300, 1200];
-export const LOCK_DELAY_MS = 280;
-export const MAX_LOCK_RESETS = 4;
-export const MAX_GROUNDED_MS = 750;
+export const LOCK_DELAY_MS = 450;
+export const MAX_LOCK_RESETS = 8;
+export const MAX_GROUNDED_MS = 1600;
 
 export function createRng(seed) {
   let state = (seed >>> 0) || 1;
@@ -385,9 +385,8 @@ export class TetrisEngine {
     }
 
     if (this.isGrounded()) {
-      const lockStep = isSoftDrop ? dtMs * 1.5 : dtMs;
-      this.lockTimer += lockStep;
-      this.groundedMs += lockStep;
+      this.lockTimer += dtMs;
+      this.groundedMs += dtMs;
       if (this.lockTimer >= LOCK_DELAY_MS || this.groundedMs >= MAX_GROUNDED_MS) {
         const lockResult = this.lockCurrent();
         return { moved, locked: true, softRows, ...lockResult };

@@ -1,15 +1,18 @@
 export const DEFAULT_GESTURE_CONFIG = {
-  tapMaxDistanceDp: 10,
-  tapMaxDurationMs: 200,
-  minHorizontalStepDp: 35,
-  firstHorizontalStepRatio: 0.72,
+  tapMaxDistanceDp: 13,
+  tapMaxPathDp: 18,
+  tapMaxDurationMs: 235,
+  minHorizontalStepDp: 25,
+  maxBaseHorizontalStepDp: 29,
+  firstHorizontalStepRatio: 0.78,
   horizontalSettleMs: 75,
-  hardDropMinDistanceDp: 32,
-  hardDropMinVelocityDpPerSec: 420,
+  hardDropMinDistanceDp: 38,
+  hardDropMinVelocityDpPerSec: 500,
   hardDropMaxDurationMs: 260,
-  directionSwitchDp: 26,
-  softDropHoldMs: 145,
-  sensitivity: 1.0 // 1.0 => comfortable ~35dp physical finger step
+  directionSwitchDp: 24,
+  softDropMinDistanceDp: 20,
+  softDropHoldMs: 155,
+  sensitivity: 1.0 // 1.0 => natural ~25-28dp 1:1 finger-to-cell step
 };
 
 /**
@@ -119,7 +122,15 @@ export class GestureRecognizer {
       const nowTime = t.lastTime + delayMs;
       const elapsed = nowTime - t.startTime;
       const maxDur = this.config.hardDropMaxDurationMs ?? 260;
+      const minSoftDy = this.config.softDropMinDistanceDp ?? 20;
+      const totalDy = t.lastY - t.startY;
       const recentVel = this._computeDownwardVelocity(t, t.lastY, t.lastTime);
+
+      // Only enter Soft Drop if the finger actually moved meaningfully downward;
+      // a tiny downward rest while aiming must never send the piece plummeting at 6x speed.
+      if (totalDy < minSoftDy) {
+        return;
+      }
 
       // If finger stopped/slowed down OR exceeded maximum flick duration while still held -> Soft Drop
       if (
@@ -153,6 +164,7 @@ export class GestureRecognizer {
       turnOriginX: x,
       turnOriginY: y,
       maxDistance: 0,
+      pathDistance: 0,
       axis: null, // 'x' | 'y' | null
       verticalMode: null, // 'pending' | 'soft' | null
       horizontalSteps: 0,
@@ -177,6 +189,7 @@ export class GestureRecognizer {
     if (distFromStart > t.maxDistance) {
       t.maxDistance = distFromStart;
     }
+    t.pathDistance += Math.hypot(x - t.lastX, y - t.lastY);
 
     t.samples.push({ x, y, time });
     // Maintain a crisp 75ms sliding window so release flick speed isn't diluted by initial touch rest
@@ -185,14 +198,16 @@ export class GestureRecognizer {
     }
 
     const { width: rawCellW, height: rawCellH } = this.hooks.getCellSize();
-    const sens = Math.max(0.5, Math.min(2.0, Number(this.config.sensitivity) || 1.0));
-    const minStepDp = this.config.minHorizontalStepDp ?? 35;
-    const baseHorizDp = Math.max(minStepDp, rawCellW * 1.25);
-    const stepX = Math.max(18, baseHorizDp / sens);
-    const firstStepX = Math.max(16, stepX * (this.config.firstHorizontalStepRatio ?? 0.72));
+    const sens = Math.max(0.5, Math.min(2.2, Number(this.config.sensitivity) || 1.0));
+    const minStepDp = this.config.minHorizontalStepDp ?? 25;
+    const maxBaseDp = this.config.maxBaseHorizontalStepDp ?? 29;
+    const baseHorizDp = Math.min(maxBaseDp, Math.max(minStepDp, rawCellW));
+    const stepX = Math.max(15, baseHorizDp / sens);
+    const firstStepX = Math.max(15, stepX * (this.config.firstHorizontalStepRatio ?? 0.78));
     const stepY = Math.max(12, rawCellH);
+    const minSoftDy = this.config.softDropMinDistanceDp ?? 20;
 
-    // 1. Initial axis classification once finger leaves tap slop (10 dp)
+    // 1. Initial axis classification once finger leaves tap slop (13 dp)
     if (t.axis === null) {
       if (distFromStart <= this.config.tapMaxDistanceDp) {
         t.lastX = x;
@@ -217,13 +232,13 @@ export class GestureRecognizer {
 
         if (totalDy > 0) {
           const elapsed = time - t.startTime;
-          if (t.hadHorizontalMove || elapsed >= this.config.softDropHoldMs) {
+          if ((t.hadHorizontalMove || elapsed >= this.config.softDropHoldMs) && totalDy >= minSoftDy) {
             this._enterSoftDropMode(y);
           } else {
             // Do NOT prematurely lock into soft drop on the first few accelerating pixels;
-            // allow the thumb flick to reach full speed and lift off cleanly.
+            // allow either a downward flick OR a curved horizontal sweep to develop cleanly.
             t.verticalMode = 'pending';
-            this._schedulePendingSoftCheck(t, this.config.softDropHoldMs - elapsed);
+            this._schedulePendingSoftCheck(t, Math.max(25, this.config.softDropHoldMs - elapsed));
           }
         }
       }
@@ -242,14 +257,29 @@ export class GestureRecognizer {
         t.turnOriginY = y;
       }
     } else if (t.axis === 'y') {
-      // Check for explicit ~90° turn sideways out of Soft Drop
       const turnDx = x - t.turnOriginX;
       const turnDy = y - t.turnOriginY;
+      // Rescue curved one-handed thumb sweeps that dipped slightly downward in the first ~13dp
+      // before sweeping sideways: immediately reclassify as horizontal!
       if (
-        t.verticalMode === 'soft' &&
-        Math.abs(turnDx) >= this.config.directionSwitchDp &&
-        Math.abs(turnDx) >= Math.abs(turnDy) * 2.4
+        t.verticalMode === 'pending' &&
+        Math.abs(totalDx) >= 16 &&
+        Math.abs(totalDx) >= Math.abs(totalDy) * 1.05
       ) {
+        this._clearSoftTimer();
+        t.axis = 'x';
+        t.verticalMode = null;
+        t.hadHorizontalMove = true;
+        t.anchorX = t.startX;
+        t.turnOriginX = x;
+        t.turnOriginY = y;
+      } else if (
+        (t.verticalMode === 'soft' || t.verticalMode === 'pending') &&
+        Math.abs(turnDx) >= this.config.directionSwitchDp &&
+        Math.abs(turnDx) >= Math.abs(turnDy) * 2.2
+      ) {
+        // Explicit ~90° turn sideways out of vertical / Soft Drop
+        this._clearSoftTimer();
         this._setSoftDrop(false);
         t.axis = 'x';
         t.verticalMode = null;
@@ -317,10 +347,11 @@ export class GestureRecognizer {
         const maxDur = this.config.hardDropMaxDurationMs ?? 260;
         const recentVel = this._computeDownwardVelocity(t, y, time);
         if (
-          elapsed >= maxDur ||
-          (elapsed >= this.config.softDropHoldMs &&
-            recentVel < this.config.hardDropMinVelocityDpPerSec * 0.85) ||
-          y < t.lastY - 6
+          totalDy >= minSoftDy &&
+          (elapsed >= maxDur ||
+            (elapsed >= this.config.softDropHoldMs &&
+              recentVel < this.config.hardDropMinVelocityDpPerSec * 0.85) ||
+            y < t.lastY - 6)
         ) {
           this._enterSoftDropMode(y);
         }
@@ -354,17 +385,21 @@ export class GestureRecognizer {
 
     const totalDx = x - t.startX;
     const totalDy = y - t.startY;
+    const stepPath = Math.hypot(x - t.lastX, y - t.lastY);
+    const totalPath = t.pathDistance + stepPath;
     const dist = Math.max(t.maxDistance, Math.hypot(totalDx, totalDy));
     const duration = Math.max(1, time - t.startTime);
+    const maxPath = this.config.tapMaxPathDp ?? this.config.tapMaxDistanceDp + 5;
 
     this.touch = null;
     if (wasInvalidated) return;
 
-    // Tap -> Rotate clockwise (strictly short & stationary, no prior action)
+    // Tap -> Rotate clockwise (forgiving to slight one-way thumb roll up to 13dp, rejects back-and-forth jitter)
     if (
       !t.didAction &&
       t.axis === null &&
       dist <= this.config.tapMaxDistanceDp &&
+      totalPath <= maxPath &&
       duration <= this.config.tapMaxDurationMs
     ) {
       this.hooks.onRotate();
@@ -395,6 +430,17 @@ export class GestureRecognizer {
   }
 
   _computeDownwardVelocity(t, currentY, currentTime) {
+    let bestVel = 0;
+    for (let i = 0; i < t.samples.length; i++) {
+      const s = t.samples[i];
+      const dt = currentTime - s.time;
+      const dy = currentY - s.y;
+      if (dt >= 20) {
+        const v = (dy / dt) * 1000;
+        if (v > bestVel) bestVel = v;
+      }
+    }
+    if (bestVel > 0) return bestVel;
     const first = t.samples[0] || { y: t.startY, time: t.startTime };
     const dt = currentTime - first.time;
     const dy = currentY - first.y;

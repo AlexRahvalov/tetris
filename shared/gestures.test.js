@@ -49,22 +49,29 @@ function createHarness(overrides = {}) {
   };
 }
 
-test('short stationary tap (<= 10dp, <= 200ms) rotates clockwise once', () => {
+test('short or hurried one-handed tap (<= 13dp, <= 235ms) rotates clockwise once', () => {
   const { recognizer, log } = createHarness();
   recognizer.pointerDown({ pointerId: 1, x: 100, y: 200, time: 0 });
   recognizer.pointerMove({ pointerId: 1, x: 104, y: 203, time: 50 });
   recognizer.pointerUp({ pointerId: 1, x: 104, y: 203, time: 120 });
   assert.deepEqual(log, ['rotate']);
+
+  // Hurried thumb tap with ~12dp natural one-way roll still rotates instead of falling into a dead zone
+  log.length = 0;
+  recognizer.pointerDown({ pointerId: 2, x: 100, y: 200, time: 200 });
+  recognizer.pointerMove({ pointerId: 2, x: 111, y: 204, time: 280 });
+  recognizer.pointerUp({ pointerId: 2, x: 111, y: 204, time: 390 });
+  assert.deepEqual(log, ['rotate']);
 });
 
-test('long press (> 200ms) or jitter (> 10dp) does NOT trigger false tap rotation', () => {
+test('long press (> 235ms) or back-and-forth jitter (> 13dp) does NOT trigger false tap rotation', () => {
   const { recognizer, log } = createHarness();
   // Held too long (260ms)
   recognizer.pointerDown({ pointerId: 1, x: 100, y: 200, time: 0 });
   recognizer.pointerUp({ pointerId: 1, x: 101, y: 201, time: 260 });
   assert.deepEqual(log, []);
 
-  // Moved > 10dp and returned back to start
+  // Moved > 13dp and returned back to start (total path 28dp)
   recognizer.pointerDown({ pointerId: 2, x: 100, y: 200, time: 300 });
   recognizer.pointerMove({ pointerId: 2, x: 114, y: 200, time: 340 });
   recognizer.pointerMove({ pointerId: 2, x: 100, y: 200, time: 380 });
@@ -72,29 +79,46 @@ test('long press (> 200ms) or jitter (> 10dp) does NOT trigger false tap rotatio
   assert.equal(log.includes('rotate'), false);
 });
 
-test('horizontal drag provides wide 1-cell micro-nudge plateau, smooth multi-cell sweep, and wall clamping', () => {
-  // Even on a narrow 20dp duel cell width, a 28..55dp nudge must move STRICTLY 1 cell (no jump!)
+test('curved thumb sweep that dips slightly downward first reclassifies cleanly to horizontal move without soft drop', () => {
+  const { engine, recognizer, log, isSoftActive } = createHarness();
+  const startCol = engine.current.x;
+  recognizer.pointerDown({ pointerId: 1, x: 200, y: 300, time: 0 });
+  // Initial 14dp dip downward-and-left (dx=-6, dy=+13 -> initially enters pending 'y')
+  recognizer.pointerMove({ pointerId: 1, x: 194, y: 313, time: 25 });
+  // Thumb continues sweeping left across board (dx=-62, dy=+16)
+  recognizer.pointerMove({ pointerId: 1, x: 138, y: 316, time: 75 });
+  recognizer.pointerUp({ pointerId: 1, x: 138, y: 316, time: 180 });
+
+  assert.equal(isSoftActive(), false);
+  assert.equal(log.includes('soft_step'), false);
+  assert.equal(log.includes('hard_drop'), false);
+  assert.equal(engine.current.x, startCol - 2);
+  assert.deepEqual(log, ['left', 'left']);
+});
+
+test('horizontal drag provides wide 1-cell micro-nudge plateau, fast multi-cell sweep, and wall clamping', () => {
+  // On a narrow 20dp duel cell width, a 22..42dp nudge moves STRICTLY 1 cell (25dp plateau)
   const duelHarness = createHarness({
     getCellSize: () => ({ width: 20, height: 20 })
   });
   const duelStartCol = duelHarness.engine.current.x;
   duelHarness.recognizer.pointerDown({ pointerId: 1, x: 100, y: 200, time: 0 });
-  duelHarness.recognizer.pointerMove({ pointerId: 1, x: 128, y: 202, time: 25 });
-  duelHarness.recognizer.pointerMove({ pointerId: 1, x: 152, y: 204, time: 55 });
-  duelHarness.recognizer.pointerUp({ pointerId: 1, x: 152, y: 204, time: 75 });
+  duelHarness.recognizer.pointerMove({ pointerId: 1, x: 124, y: 202, time: 25 });
+  duelHarness.recognizer.pointerMove({ pointerId: 1, x: 141, y: 204, time: 55 });
+  duelHarness.recognizer.pointerUp({ pointerId: 1, x: 141, y: 204, time: 75 });
   assert.equal(duelHarness.engine.current.x, duelStartCol + 1);
   assert.deepEqual(duelHarness.log, ['right']);
 
-  // Pausing finger after 1.8 steps and rolling +6dp on thumb lift-off must NOT fire phantom 2nd cell
+  // Pausing finger after 1.7 steps and rolling +6dp on thumb lift-off must NOT fire phantom 2nd cell
   duelHarness.log.length = 0;
   const colBeforePause = duelHarness.engine.current.x;
   duelHarness.recognizer.pointerDown({ pointerId: 2, x: 100, y: 200, time: 100 });
-  duelHarness.recognizer.pointerMove({ pointerId: 2, x: 156, y: 201, time: 140 }); // 1 step + 30dp partial
+  duelHarness.recognizer.pointerMove({ pointerId: 2, x: 139, y: 201, time: 140 }); // 1 step + ~20dp partial
   // Finger rests in place for 85ms (>= 75ms settle)
-  duelHarness.recognizer.pointerMove({ pointerId: 2, x: 158, y: 201, time: 225 });
+  duelHarness.recognizer.pointerMove({ pointerId: 2, x: 141, y: 201, time: 225 });
   // Thumb peels off glass with +8dp roll
-  duelHarness.recognizer.pointerMove({ pointerId: 2, x: 166, y: 202, time: 240 });
-  duelHarness.recognizer.pointerUp({ pointerId: 2, x: 166, y: 202, time: 245 });
+  duelHarness.recognizer.pointerMove({ pointerId: 2, x: 149, y: 202, time: 240 });
+  duelHarness.recognizer.pointerUp({ pointerId: 2, x: 149, y: 202, time: 245 });
   assert.equal(duelHarness.engine.current.x, colBeforePause + 1);
   assert.deepEqual(duelHarness.log, ['right']);
 
