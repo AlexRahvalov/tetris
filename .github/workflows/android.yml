@@ -47,8 +47,8 @@ jobs:
           SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
 
-      - name: Run engine, gesture, and leaderboard tests
-        run: node --test shared/tetris-core.test.js shared/gestures.test.js
+      - name: Run engine, gesture, updater, and leaderboard tests
+        run: node --test shared/tetris-core.test.js shared/gestures.test.js shared/updater.test.js
 
       - name: Install client dependencies
         working-directory: client
@@ -91,8 +91,19 @@ jobs:
           GRADLE_FILE="android/app/build.gradle"
           if [ -f "$GRADLE_FILE" ]; then
             sed -i "s/versionName \"[^\"]*\"/versionName \"${APP_VERSION}\"/" "$GRADLE_FILE"
-            VERSION_CODE=$(echo "$APP_VERSION" | grep -oE 'dev\.([0-9]+)' | cut -d. -f2 || echo "10")
-            sed -i "s/versionCode [0-9]\+/versionCode ${VERSION_CODE:-10}/" "$GRADLE_FILE"
+            VERSION_CODE=$(node -e '
+              const v = process.env.APP_VERSION || "0.1.0";
+              const [main, pre] = v.replace(/^v/i, "").split("-");
+              const [maj = 0, min = 0, pat = 0] = (main || "").split(".").map((n) => parseInt(n, 10) || 0);
+              let offset = 99;
+              if (pre) {
+                const nums = pre.match(/\d+/g);
+                const n = nums ? parseInt(nums[nums.length - 1], 10) : 1;
+                offset = Math.max(1, Math.min(98, n));
+              }
+              console.log(maj * 1000000 + min * 10000 + pat * 100 + offset);
+            ')
+            sed -i "s/versionCode [0-9]\+/versionCode ${VERSION_CODE}/" "$GRADLE_FILE"
           fi
 
       - name: Configure permanent signing keystore from GitHub Secrets

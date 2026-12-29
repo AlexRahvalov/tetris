@@ -17,7 +17,7 @@ import {
   recordGameScore
 } from '@shared/leaderboard.js';
 import { sfx } from './audio.js';
-import { checkForAppUpdate } from './updater.js';
+import { UPDATE_CHANNELS, checkForAppUpdate } from './updater.js';
 import { DEFAULT_GESTURE_CONFIG, GestureRecognizer } from '@shared/gestures.js';
 
 const AppUpdater = registerPlugin('AppUpdater');
@@ -44,7 +44,8 @@ function loadSettings() {
     showButtons: true,
     showGhost: true,
     sensitivity: 1.0,
-    hardDropPreset: 0
+    hardDropPreset: 0,
+    updateChannel: UPDATE_CHANNELS.STABLE
   };
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
@@ -59,13 +60,18 @@ function loadSettings() {
       parsed.hardDropPreset < HARD_DROP_PRESETS.length
         ? parsed.hardDropPreset
         : 0;
+    const updateChannel =
+      parsed.updateChannel === UPDATE_CHANNELS.PRERELEASE
+        ? UPDATE_CHANNELS.PRERELEASE
+        : UPDATE_CHANNELS.STABLE;
     return {
       sound: parsed.sound !== false,
       vibration: parsed.vibration !== false,
       showButtons: parsed.showButtons !== false,
       showGhost: parsed.showGhost !== false,
       sensitivity: sens,
-      hardDropPreset: hdIdx
+      hardDropPreset: hdIdx,
+      updateChannel
     };
   } catch {
     return defaults;
@@ -108,7 +114,8 @@ const screens = {
   home: document.getElementById('screen-home'),
   game: document.getElementById('screen-game'),
   leaders: document.getElementById('screen-leaders'),
-  settings: document.getElementById('screen-settings')
+  settings: document.getElementById('screen-settings'),
+  updates: document.getElementById('screen-updates')
 };
 
 const boardCanvas = document.getElementById('canvas-board');
@@ -152,6 +159,8 @@ function showScreen(name) {
     renderLeaderboard();
   } else if (name === 'settings') {
     renderSettings();
+  } else if (name === 'updates') {
+    renderUpdatesScreen();
   }
 }
 
@@ -241,6 +250,33 @@ function renderSettings() {
   $('val-vibration').textContent = settings.vibration ? 'Вкл' : 'Выкл';
   $('val-buttons').textContent = settings.showButtons ? 'Вкл' : 'Выкл';
   $('val-ghost').textContent = settings.showGhost ? 'Вкл' : 'Выкл';
+  $('val-channel-summary').textContent =
+    settings.updateChannel === UPDATE_CHANNELS.PRERELEASE ? 'Предрелизы →' : 'Стабильная →';
+}
+
+function renderUpdatesScreen() {
+  const ver = typeof __APP_VERSION__ !== 'undefined' ? `v${__APP_VERSION__}` : '';
+  $('updates-current-version').textContent = ver ? `Текущая: ${ver}` : '';
+
+  document.querySelectorAll('.channel-card').forEach((card) => {
+    const active = card.dataset.channel === settings.updateChannel;
+    card.classList.toggle('active', active);
+    card.setAttribute('aria-checked', String(active));
+  });
+
+  const installBtn = $('btn-install-update');
+  const statusEl = $('updates-status');
+  if (state.updateInfo && state.updateInfo.channel === settings.updateChannel) {
+    installBtn.classList.remove('hidden');
+    $('btn-install-update-text').textContent = `Установить v${state.updateInfo.version}`;
+    statusEl.classList.add('has-update');
+    statusEl.textContent = `Доступна новая версия v${state.updateInfo.version} (${
+      state.updateInfo.isPrerelease ? 'предрелизный патч' : 'стабильный релиз'
+    }).`;
+  } else {
+    installBtn.classList.add('hidden');
+    statusEl.classList.remove('has-update');
+  }
 }
 
 function updateHud() {
@@ -590,35 +626,57 @@ async function openExternalUrl(url) {
 
 async function runUpdateCheck(manual = false) {
   if (typeof __APP_VERSION__ === 'undefined') return;
+  const statusEl = $('updates-status');
+  const checkText = $('btn-check-update-text');
+  const installBtn = $('btn-install-update');
+  const channel = settings.updateChannel;
+  const channelLabel =
+    channel === UPDATE_CHANNELS.PRERELEASE ? 'предрелизных патчей' : 'стабильной ветки';
+
   try {
-    if (manual) $('val-update').textContent = 'Проверка...';
-    const info = await checkForAppUpdate(__APP_VERSION__);
+    if (manual) {
+      checkText.textContent = 'Проверяем...';
+      statusEl.classList.remove('has-update');
+      statusEl.textContent = `Проверяем канал ${channelLabel} на GitHub...`;
+    }
+    const info = await checkForAppUpdate(__APP_VERSION__, channel);
     if (info.hasUpdate) {
       state.updateInfo = info;
+      const typeLabel = info.isPrerelease ? 'предрелиз' : 'стабильная';
       $('update-title').textContent = `Доступна версия v${info.version}`;
-      $('update-sub').textContent = `У вас v${__APP_VERSION__} · скачать APK`;
+      $('update-sub').textContent = `Канал: ${typeLabel} · у вас v${__APP_VERSION__}`;
       $('update-banner').classList.remove('hidden');
-      if (manual) $('val-update').textContent = `v${info.version} →`;
-      return;
-    }
-    if (manual) {
-      $('val-update').textContent = 'Актуально';
-      setTimeout(() => {
-        $('val-update').textContent = 'GitHub →';
-      }, 2200);
+
+      installBtn.classList.remove('hidden');
+      $('btn-install-update-text').textContent = `Установить v${info.version}`;
+      statusEl.classList.add('has-update');
+      statusEl.textContent = `Найдена новая версия v${info.version} (${
+        info.isPrerelease ? 'предрелизный патч' : 'стабильный релиз'
+      }).`;
+    } else {
+      state.updateInfo = null;
+      $('update-banner').classList.add('hidden');
+      installBtn.classList.add('hidden');
+      statusEl.classList.remove('has-update');
+      if (manual) {
+        statusEl.textContent = info.latestInChannel
+          ? `У вас актуальная версия для выбранного канала (v${__APP_VERSION__}).`
+          : `В стабильной ветке пока нет опубликованных релизов (сейчас установлена v${__APP_VERSION__}).`;
+      }
     }
   } catch {
     if (manual) {
-      $('val-update').textContent = 'Ошибка';
-      setTimeout(() => {
-        $('val-update').textContent = 'GitHub →';
-      }, 2200);
+      statusEl.classList.remove('has-update');
+      statusEl.textContent = 'Не удалось проверить обновления. Проверьте подключение к интернету.';
+    }
+  } finally {
+    if (manual) {
+      checkText.textContent = 'Проверить обновления';
     }
   }
 }
 
-$('btn-update-close').addEventListener('click', () => $('update-banner').classList.add('hidden'));
-$('btn-update-download').addEventListener('click', async () => {
+async function triggerUpdateInstall() {
   const info = state.updateInfo;
   if (!info?.apkUrl) {
     if (info?.releaseUrl) openExternalUrl(info.releaseUrl);
@@ -629,38 +687,59 @@ $('btn-update-download').addEventListener('click', async () => {
     return;
   }
 
-  const btn = $('btn-update-download');
-  const sub = $('update-sub');
-  btn.disabled = true;
-  btn.textContent = '0%';
-  sub.textContent = 'Скачиваем APK...';
+  const bannerBtn = $('btn-update-download');
+  const bannerSub = $('update-sub');
+  const sectionBtn = $('btn-install-update');
+  const sectionBtnText = $('btn-install-update-text');
+  const statusEl = $('updates-status');
+
+  bannerBtn.disabled = true;
+  sectionBtn.disabled = true;
+  bannerBtn.textContent = '0%';
+  sectionBtnText.textContent = 'Загрузка 0%...';
+  bannerSub.textContent = 'Скачиваем APK...';
+  statusEl.textContent = 'Скачиваем APK во временную папку приложения...';
 
   let listener = null;
   try {
     listener = await AppUpdater.addListener('downloadProgress', (prog) => {
       const pct = prog?.percent ?? 0;
-      btn.textContent = `${pct}%`;
-      sub.textContent = `Загружено ${pct}%`;
+      bannerBtn.textContent = `${pct}%`;
+      bannerSub.textContent = `Загружено ${pct}%`;
+      sectionBtnText.textContent = `Загрузка ${pct}%...`;
+      statusEl.textContent = `Загружено ${pct}%...`;
     });
     const res = await AppUpdater.downloadAndInstall({
       url: info.apkUrl,
-      fileName: info.apkName || `tetris-online-v${info.version}.apk`
+      fileName: info.apkName || `tetris-classic-v${info.version}.apk`
     });
     if (res?.status === 'needs_permission') {
-      sub.textContent = 'Разрешите установку и нажмите снова';
-      btn.textContent = 'Обновить';
+      bannerSub.textContent = 'Разрешите установку и нажмите снова';
+      bannerBtn.textContent = 'Обновить';
+      sectionBtnText.textContent = `Установить v${info.version}`;
+      statusEl.textContent = 'Разрешите установку из этого источника и нажмите «Установить» снова.';
     } else {
-      sub.textContent = 'Открыт установщик';
-      btn.textContent = 'Готово';
+      bannerSub.textContent = 'Открыт установщик';
+      bannerBtn.textContent = 'Готово';
+      sectionBtnText.textContent = 'Открыт установщик';
+      statusEl.textContent = 'Запущен системный установщик Android.';
     }
   } catch (err) {
-    sub.textContent = err?.message || 'Ошибка загрузки';
-    btn.textContent = 'Повторить';
+    const msg = err?.message || 'Ошибка загрузки';
+    bannerSub.textContent = msg;
+    bannerBtn.textContent = 'Повторить';
+    sectionBtnText.textContent = `Повторить (v${info.version})`;
+    statusEl.textContent = msg;
   } finally {
-    btn.disabled = false;
+    bannerBtn.disabled = false;
+    sectionBtn.disabled = false;
     if (listener?.remove) listener.remove();
   }
-});
+}
+
+$('btn-update-close').addEventListener('click', () => $('update-banner').classList.add('hidden'));
+$('btn-update-download').addEventListener('click', triggerUpdateInstall);
+$('btn-install-update').addEventListener('click', triggerUpdateInstall);
 
 // --- UI Navigation & Settings ---
 $('btn-home-play').addEventListener('click', startGame);
@@ -733,16 +812,40 @@ $('btn-toggle-ghost').addEventListener('click', () => {
   renderSettings();
 });
 
+$('btn-open-updates').addEventListener('click', () => showScreen('updates'));
+$('btn-updates-back').addEventListener('click', () => showScreen('settings'));
+
+document.querySelectorAll('.channel-card').forEach((card) => {
+  card.addEventListener('click', () => {
+    const ch =
+      card.dataset.channel === UPDATE_CHANNELS.PRERELEASE
+        ? UPDATE_CHANNELS.PRERELEASE
+        : UPDATE_CHANNELS.STABLE;
+    if (settings.updateChannel === ch) return;
+    settings.updateChannel = ch;
+    saveSettings(settings);
+    state.updateInfo = null;
+    $('update-banner').classList.add('hidden');
+    $('updates-status').classList.remove('has-update');
+    $('updates-status').textContent =
+      ch === UPDATE_CHANNELS.PRERELEASE
+        ? 'Выбран канал предрелизных патчей. Нажмите «Проверить обновления».'
+        : 'Выбрана стабильная ветка. Нажмите «Проверить обновления».';
+    renderSettings();
+    renderUpdatesScreen();
+  });
+});
+
 $('btn-check-update').addEventListener('click', () => runUpdateCheck(true));
 
 $('btn-reset-records').addEventListener('click', () => {
   if (!state.resetConfirmArmed) {
     state.resetConfirmArmed = true;
-    $('reset-records-label').textContent = 'Ещё раз?';
+    $('reset-records-label').textContent = 'Нажмите ещё раз для очистки';
     clearTimeout(state.resetConfirmTimer);
     state.resetConfirmTimer = setTimeout(() => {
       state.resetConfirmArmed = false;
-      $('reset-records-label').textContent = 'Сброс рекордов';
+      $('reset-records-label').textContent = 'Очистить таблицу рекордов';
     }, 3000);
     return;
   }
@@ -750,9 +853,9 @@ $('btn-reset-records').addEventListener('click', () => {
   state.resetConfirmArmed = false;
   clearLeaderboard();
   state.lastNewRecordId = null;
-  $('reset-records-label').textContent = 'Очищено';
+  $('reset-records-label').textContent = 'Рекорды очищены';
   setTimeout(() => {
-    $('reset-records-label').textContent = 'Сброс рекордов';
+    $('reset-records-label').textContent = 'Очистить таблицу рекордов';
   }, 1600);
 });
 

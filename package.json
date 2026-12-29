@@ -1,12 +1,12 @@
 {
   "name": "tetris-classic",
-  "version": "0.1.0-dev.13",
+  "version": "0.1.0-dev.14",
   "private": true,
   "type": "module",
   "description": "Классический одиночный Тетрис (10×20) для Android и Web в стиле «Светлый минимализм»",
   "scripts": {
     "build:client": "npm --prefix client run build",
     "dev:client": "npm --prefix client run dev",
-    "test:core": "node --test shared/tetris-core.test.js shared/gestures.test.js"
+    "test:core": "node --test shared/tetris-core.test.js shared/gestures.test.js shared/updater.test.js"
   }
 }

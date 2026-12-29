@@ -205,21 +205,78 @@
             <span>Тень падения фигуры</span>
             <strong id="val-ghost" class="setting-val">Вкл</strong>
           </button>
-          <div class="settings-split">
-            <button id="btn-check-update" class="split-setting-btn">
-              <span>Обновления</span>
-              <strong id="val-update" class="setting-val">GitHub →</strong>
-            </button>
-            <button id="btn-reset-records" class="split-setting-btn split-setting-right danger-text">
-              <span id="reset-records-label">Сброс рекордов</span>
-              <span aria-hidden="true">✕</span>
-            </button>
-          </div>
+          <button id="btn-open-updates" class="action-row action-sm">
+            <span>Обновления</span>
+            <strong id="val-channel-summary" class="setting-val">Стабильная →</strong>
+          </button>
+          <button id="btn-reset-records" class="action-row action-sm danger-text">
+            <span id="reset-records-label">Очистить таблицу рекордов</span>
+            <span aria-hidden="true">✕</span>
+          </button>
         </div>
 
         <div class="sub-actions">
           <button id="btn-settings-back" class="action-row action-md">
             <span>На главный экран</span>
+            <span class="arrow" aria-hidden="true">→</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- UPDATES SECTION SCREEN -->
+      <section id="screen-updates" class="screen" aria-label="Обновления">
+        <header class="sub-header">
+          <h2 class="sub-title">Обновления</h2>
+          <span id="updates-current-version" class="muted-label">v0.1.0-dev.14</span>
+        </header>
+
+        <div class="updates-content">
+          <span class="section-caption">Канал обновлений</span>
+
+          <div class="channel-group" role="radiogroup" aria-label="Канал обновлений">
+            <button
+              class="channel-card active"
+              role="radio"
+              aria-checked="true"
+              data-channel="stable"
+            >
+              <div class="channel-head">
+                <strong class="channel-title">Стабильная ветка</strong>
+                <span class="channel-dot" aria-hidden="true"></span>
+              </div>
+              <span class="channel-desc">Только готовые релизы без тестовых сборок</span>
+            </button>
+
+            <button
+              class="channel-card"
+              role="radio"
+              aria-checked="false"
+              data-channel="prerelease"
+            >
+              <div class="channel-head">
+                <strong class="channel-title">Предрелизные патчи</strong>
+                <span class="channel-dot" aria-hidden="true"></span>
+              </div>
+              <span class="channel-desc">Ранние сборки dev.N, тестовые патчи и релизы</span>
+            </button>
+          </div>
+
+          <div id="updates-status" class="updates-status">
+            Нажмите «Проверить обновления», чтобы узнать о новых версиях в выбранном канале.
+          </div>
+        </div>
+
+        <div class="sub-actions">
+          <button id="btn-install-update" class="action-row action-md accent-blue hidden">
+            <span id="btn-install-update-text">Установить обновление</span>
+            <span class="arrow" aria-hidden="true">→</span>
+          </button>
+          <button id="btn-check-update" class="action-row action-md">
+            <span id="btn-check-update-text">Проверить обновления</span>
+            <span class="arrow" aria-hidden="true">→</span>
+          </button>
+          <button id="btn-updates-back" class="action-row action-sm">
+            <span>Назад в настройки</span>
             <span class="arrow" aria-hidden="true">→</span>
           </button>
         </div>

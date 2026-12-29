@@ -633,7 +633,7 @@ button:disabled {
   color: var(--ink);
 }
 
-/* Settings */
+/* Settings & Updates */
 .settings-list {
   flex: 1;
   min-height: 0;
@@ -649,31 +649,89 @@ button:disabled {
   font-weight: 800;
 }
 
-.settings-split {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  border-top: 2px solid var(--ink);
+.accent-blue {
+  color: var(--piece-j);
 }
 
-.split-setting-btn {
-  height: 46px;
+.updates-content {
+  flex: 1;
+  min-height: 0;
+  padding: 8px 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+}
+
+.channel-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.channel-card {
+  width: 100%;
+  padding: 12px 14px;
+  background: var(--field);
+  border: 2px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.channel-card.active {
+  border-color: var(--ink);
+  background: #ffffff;
+}
+
+.channel-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 16px;
+  gap: 8px;
+}
+
+.channel-title {
+  font-family: var(--font-poster);
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.channel-dot {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--line);
+  background: transparent;
+  flex-shrink: 0;
+}
+
+.channel-card.active .channel-dot {
+  border-color: var(--ink);
+  background: var(--piece-j);
+}
+
+.channel-desc {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--muted);
+  line-height: 1.25;
+}
+
+.updates-status {
+  padding: 10px 12px;
+  background: var(--shade);
+  border-left: 4px solid var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.updates-status.has-update {
+  background: var(--piece-o);
+  border-left-color: var(--ink);
   font-weight: 700;
-  padding-right: 10px;
-  white-space: nowrap;
-}
-
-.split-setting-btn:active {
-  opacity: 0.55;
-}
-
-.split-setting-right {
-  border-left: 2px solid var(--ink);
-  padding-left: 10px;
-  padding-right: 0;
 }
 
 /* POSTER OVERLAY */
