@@ -505,7 +505,7 @@ function showScreen(name) {
     el.classList.toggle('active', key === name);
   }
   if (name === 'auth') {
-    mountTelegramWebWidgetIfNeeded();
+    // Service selection screen stays clean until player taps Telegram or Vibe
   } else if (name === 'game') {
     applyGameControlsVisibility();
     requestAnimationFrame(fitBoardCanvas);
@@ -574,7 +574,7 @@ function stopAuthPolling() {
 
 function onAuthenticatedSuccess() {
   stopAuthPolling();
-  $('btn-auth-browser').classList.add('hidden');
+  closeBottomSheet(false);
   $('btn-auth-copy-code')?.classList.add('hidden');
   syncLocalBestWithServer();
   net.connectWs();
@@ -604,8 +604,8 @@ async function checkPendingTelegramPoll() {
     } else if (res?.status === 'expired' || res?.status === 'not_found') {
       stopAuthPolling();
       $('auth-status').textContent = isVibe
-        ? 'Время ожидания кода Vibe истекло. Нажмите «Войти через Vibe» ещё раз.'
-        : 'Время ожидания кода истекло. Нажмите «Войти через Telegram» ещё раз.';
+        ? 'Время ожидания кода Vibe истекло. Выберите сервис ещё раз.'
+        : 'Время ожидания кода Telegram истекло. Выберите сервис ещё раз.';
     }
   } catch {
     // keep polling quietly while user switches back from bot
@@ -615,11 +615,12 @@ async function checkPendingTelegramPoll() {
 }
 
 function mountTelegramWebWidgetIfNeeded() {
-  if (Capacitor.isNativePlatform() || state.tgWidgetMounted) return;
+  if (Capacitor.isNativePlatform()) return;
   const wrap = $('tg-widget-wrap');
   if (!wrap) return;
-  state.tgWidgetMounted = true;
   wrap.classList.remove('hidden');
+  if (state.tgWidgetMounted) return;
+  state.tgWidgetMounted = true;
 
   window.__onTelegramWidgetAuth = async (tgUser) => {
     try {
@@ -643,28 +644,28 @@ function mountTelegramWebWidgetIfNeeded() {
   wrap.appendChild(script);
 }
 
-async function handleTelegramAuthClick() {
-  const btn = $('btn-auth-telegram');
-  const btnText = $('btn-auth-telegram-text');
-  const statusEl = $('auth-status');
-  const browserFallbackBtn = $('btn-auth-browser');
+async function handleTelegramServiceChoose() {
+  stopAuthPolling();
+  openBottomSheet('auth_telegram');
 
-  btn.disabled = true;
-  btnText.textContent = 'Подключаемся...';
-  browserFallbackBtn.classList.add('hidden');
+  const statusEl = $('auth-status');
+  const openBtn = $('btn-sheet-auth-open');
+  const openBtnText = $('btn-sheet-auth-open-text');
   $('btn-auth-copy-code')?.classList.add('hidden');
-  statusEl.textContent = 'Создаём защищённый код входа на сервере...';
+  mountTelegramWebWidgetIfNeeded();
+
+  openBtn.disabled = true;
+  openBtnText.textContent = 'Подключаемся...';
+  statusEl.textContent = 'Создаём защищённый код входа через Telegram...';
 
   try {
     const start = await net.startTelegramBotAuth();
-    stopAuthPolling();
     state.authProvider = 'telegram';
     state.authCode = start.code;
     state.authDeepLink = start.deepLink;
-    if ($('btn-auth-browser-text')) {
-      $('btn-auth-browser-text').textContent = 'Открыть бота Telegram в браузере';
-    }
     state.authPollTimer = setInterval(checkPendingTelegramPoll, 1500);
+    openBtnText.textContent = `Открыть @${start.botUsername}`;
+    openBtn.disabled = false;
 
     if (Capacitor.isNativePlatform()) {
       const launchRes = await AppUpdater.openTelegramLink({
@@ -675,45 +676,42 @@ async function handleTelegramAuthClick() {
         statusEl.textContent = `Нажмите «Запустить» (Start) в боте @${start.botUsername} и вернитесь в игру — вход выполнится автоматически.`;
       } else {
         statusEl.textContent =
-          'Приложение Telegram не найдено на устройстве. Установите Telegram или откройте бота в браузере кнопкой ниже.';
-        browserFallbackBtn.classList.remove('hidden');
+          'Приложение Telegram не найдено на устройстве. Нажмите кнопку ниже, чтобы подтвердить вход в браузере.';
       }
     } else {
-      window.open(start.deepLink, '_blank', 'noopener,noreferrer');
-      statusEl.textContent = `Нажмите «Start» в открывшемся чате @${start.botUsername} — эта вкладка войдёт автоматически.`;
+      statusEl.textContent = `Нажмите кнопку ниже (или кнопку виджета Telegram) и подтвердите «Start» в боте @${start.botUsername}.`;
     }
   } catch (err) {
     statusEl.textContent =
       err?.message || 'Не удалось связаться с сервером. Проверьте подключение к интернету.';
-  } finally {
-    btn.disabled = false;
-    btnText.textContent = 'Войти через Telegram';
+    openBtnText.textContent = 'Повторить';
+    openBtn.disabled = false;
   }
 }
 
-$('btn-auth-telegram').addEventListener('click', handleTelegramAuthClick);
+async function handleVibeServiceChoose() {
+  stopAuthPolling();
+  openBottomSheet('auth_vibe');
 
-async function handleVibeAuthClick() {
-  const btn = $('btn-auth-vibe');
-  const btnText = $('btn-auth-vibe-text');
   const statusEl = $('auth-status');
-  const copyBtn = $('btn-auth-copy-code');
-  const copyBtnText = $('btn-auth-copy-code-text');
-  const browserBtn = $('btn-auth-browser');
+  const copyBox = $('btn-auth-copy-code');
+  const codeValEl = $('auth-code-value');
+  const codeBadgeEl = $('auth-code-badge');
+  const openBtn = $('btn-sheet-auth-open');
+  const openBtnText = $('btn-sheet-auth-open-text');
 
-  btn.disabled = true;
-  btnText.textContent = 'Подключаемся...';
-  browserBtn.classList.add('hidden');
-  copyBtn?.classList.add('hidden');
-  statusEl.textContent = 'Создаём код входа через Vibe...';
+  $('tg-widget-wrap')?.classList.add('hidden');
+  copyBox?.classList.add('hidden');
+  openBtn.disabled = true;
+  openBtnText.textContent = 'Подключаемся...';
+  statusEl.textContent = 'Создаём код авторизации Vibe...';
 
   try {
     const start = await net.startVibeBotAuth();
-    stopAuthPolling();
     state.authProvider = 'vibe';
     state.authCode = start.code;
     state.authCommand = start.command;
-    state.authDeepLink = start.profileUrl;
+    state.authDeepLink = start.directLoginUrl || start.profileUrl;
     if (start.appUrl) {
       const slug = start.appUrl.split('/apps/')[1];
       if (slug) state.vibeAppShortName = slug;
@@ -728,39 +726,49 @@ async function handleVibeAuthClick() {
       copied = false;
     }
 
-    if (copyBtn && copyBtnText) {
-      copyBtnText.textContent = copied
-        ? `Код ${start.command} скопирован (скопировать ещё раз)`
-        : `Скопировать код: ${start.command}`;
-      copyBtn.classList.remove('hidden');
+    if (copyBox && codeValEl && codeBadgeEl) {
+      codeValEl.textContent = start.command;
+      codeBadgeEl.textContent = copied ? 'СКОПИРОВАНО' : 'КОПИРОВАТЬ';
+      copyBox.classList.remove('hidden');
     }
-    if ($('btn-auth-browser-text')) {
-      $('btn-auth-browser-text').textContent = `Открыть @${start.botUsername} в Vibe`;
-    }
-    browserBtn.classList.remove('hidden');
 
-    statusEl.textContent = `Отправьте код ${start.command} боту @${start.botUsername} в Vibe и вернитесь сюда — вход выполнится автоматически.`;
-    openExternalUrl(start.profileUrl);
+    openBtnText.textContent = start.vibeAppListed
+      ? 'Подтвердить вход в Vibe'
+      : `Открыть @${start.botUsername} в Vibe`;
+    openBtn.disabled = false;
+
+    statusEl.textContent = start.vibeAppListed
+      ? 'Нажмите кнопку ниже для мгновенного входа через Vibe (или отправьте скопированный код боту @' +
+        start.botUsername +
+        ').'
+      : `Код уже скопирован! Нажмите кнопку ниже, отправьте код ${start.command} боту @${start.botUsername} в Vibe и вернитесь в игру.`;
   } catch (err) {
     statusEl.textContent =
       err?.message || 'Не удалось связаться с сервером для входа через Vibe.';
-  } finally {
-    btn.disabled = false;
-    btnText.textContent = 'Войти через Vibe';
+    openBtnText.textContent = 'Повторить';
+    openBtn.disabled = false;
   }
 }
 
-$('btn-auth-vibe')?.addEventListener('click', handleVibeAuthClick);
+$('btn-choose-telegram')?.addEventListener('click', handleTelegramServiceChoose);
+$('btn-choose-vibe')?.addEventListener('click', handleVibeServiceChoose);
+
 $('btn-auth-copy-code')?.addEventListener('click', async () => {
   if (!state.authCommand) return;
   try {
     await copyTextSafe(state.authCommand);
-    $('btn-auth-copy-code-text').textContent = `Код ${state.authCommand} скопирован!`;
+    if ($('auth-code-badge')) $('auth-code-badge').textContent = 'СКОПИРОВАНО!';
   } catch {
     // ignore
   }
 });
-$('btn-auth-browser').addEventListener('click', () => {
+
+$('btn-sheet-auth-open')?.addEventListener('click', () => {
+  if (!state.authCode) {
+    if (state.sheetMode === 'auth_vibe') handleVibeServiceChoose();
+    else handleTelegramServiceChoose();
+    return;
+  }
   if (state.authDeepLink) {
     openExternalUrl(state.authDeepLink);
   }
@@ -1241,10 +1249,13 @@ function openBottomSheet(mode) {
   const nickPanel = $('sheet-nickname');
   const updatesPanel = $('sheet-updates');
   const confirmPanel = $('sheet-confirm');
+  const authPanel = $('sheet-auth');
+  const isAuthMode = mode === 'auth_telegram' || mode === 'auth_vibe';
 
   nickPanel.classList.toggle('hidden', mode !== 'nickname');
   updatesPanel.classList.toggle('hidden', mode !== 'updates');
   confirmPanel.classList.toggle('hidden', mode !== 'clear' && mode !== 'logout');
+  authPanel?.classList.toggle('hidden', !isAuthMode);
 
   root.classList.remove('hidden');
   root.setAttribute('aria-hidden', 'false');
@@ -1253,7 +1264,11 @@ function openBottomSheet(mode) {
     $('settings-page-wrap')?.setAttribute('inert', '');
   }
 
-  if (mode === 'nickname') {
+  if (isAuthMode) {
+    $('sheet-auth-title').textContent =
+      mode === 'auth_vibe' ? 'Вход через Vibe' : 'Вход через Telegram';
+    setTimeout(() => $('btn-sheet-auth-open')?.focus(), 30);
+  } else if (mode === 'nickname') {
     const input = $('sheet-nick-input');
     const note = $('sheet-nick-note');
     input.value = net.user?.nickname || net.user?.displayName || '';
@@ -1288,9 +1303,15 @@ function openBottomSheet(mode) {
 
 function closeBottomSheet(restoreFocus = true) {
   if (!state.sheetMode) return;
+  const wasAuthSheet =
+    state.sheetMode === 'auth_telegram' || state.sheetMode === 'auth_vibe';
   const prevFocus = state.sheetReturnFocus;
   state.sheetMode = null;
   state.sheetReturnFocus = null;
+
+  if (wasAuthSheet && !net.hasSession()) {
+    stopAuthPolling();
+  }
 
   const root = $('sheet-root');
   root.classList.add('hidden');
@@ -1298,6 +1319,7 @@ function closeBottomSheet(restoreFocus = true) {
   $('sheet-nickname').classList.add('hidden');
   $('sheet-updates').classList.add('hidden');
   $('sheet-confirm').classList.add('hidden');
+  $('sheet-auth')?.classList.add('hidden');
   $('settings-page-wrap')?.removeAttribute('inert');
 
   if (restoreFocus && prevFocus && typeof prevFocus.focus === 'function') {
@@ -3503,7 +3525,16 @@ async function bootstrap() {
 
   const vbInitData = vb?.initData;
   const vbUserId = vb?.initDataUnsafe?.user?.id;
-  if (
+  const vbStartParam = String(vb?.initDataUnsafe?.start_param || '').trim();
+  const vbLoginMatch = vbStartParam.match(/^login_([a-f0-9]{6,32})$/i);
+
+  if (vbInitData && vbLoginMatch) {
+    try {
+      await net.approveVibeLoginFromWebApp(vbInitData, vbLoginMatch[1]);
+    } catch {
+      // fall through
+    }
+  } else if (
     vbInitData &&
     (!net.hasSession() ||
       net.user?.provider !== 'vibe' ||
@@ -3521,7 +3552,7 @@ async function bootstrap() {
     .then((h) => {
       if (h?.vibeAppShortName) state.vibeAppShortName = h.vibeAppShortName;
       if (h && h.vibeConfigured === false) {
-        $('btn-auth-vibe')?.classList.add('hidden');
+        $('btn-choose-vibe')?.classList.add('hidden');
       }
     })
     .catch(() => {});

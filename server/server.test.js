@@ -289,6 +289,24 @@ test('Vibe Mini App (/api/auth/vibe/webapp), Vibe Bot Auth & Cross-Platform Lead
     assert.equal(pollRes.user.provider, 'vibe');
     assert.equal(pollRes.user.displayName, 'Максим');
 
+    // 3. Zero-paste Mini App login approval (/api/auth/vibe/approve-webapp)
+    const startRes2 = await fetch(`${srv.baseUrl}/api/auth/vibe/start`, { method: 'POST' }).then((r) =>
+      r.json()
+    );
+    const approveRes = await fetch(`${srv.baseUrl}/api/auth/vibe/approve-webapp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ initData: vibeInitData, code: startRes2.code })
+    }).then((r) => r.json());
+    assert.equal(approveRes.ok, true);
+    assert.equal(approveRes.approved, true);
+
+    const pollRes2 = await fetch(
+      `${srv.baseUrl}/api/auth/vibe/poll?code=${encodeURIComponent(startRes2.code)}`
+    ).then((r) => r.json());
+    assert.equal(pollRes2.status, 'approved');
+    assert.equal(pollRes2.user.username, 'alina_vibe');
+
     const replyPreview = buildVibeBotMessageResponse({
       text: '/start',
       from: { id: 'vibe-user-2', first_name: 'Максим' },

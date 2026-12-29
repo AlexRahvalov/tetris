@@ -29,6 +29,7 @@ export function createAppServer(options = {}) {
     process.env.VIBE_APP_SHORT_NAME ??
     'tetris'
   ).trim();
+  let vibeAppListed = Boolean(options.vibeAppListed);
   const vibeWebhookSecret = vibeBotToken
     ? crypto.createHmac('sha256', 'vibe-webhook').update(vibeBotToken).digest('hex').slice(0, 24)
     : '';
@@ -191,16 +192,37 @@ export function createAppServer(options = {}) {
     }
     const { code, expiresAt } = store.createVibeAuthCode();
     const command = `auth_${code}`;
+    const slug = encodeURIComponent(vibeAppShortName || 'tetris');
     const profileUrl = `https://invibe.world/profile/${encodeURIComponent(vibeBotUsername)}`;
-    const appUrl = `https://invibe.world/apps/${encodeURIComponent(vibeAppShortName || 'tetris')}`;
+    const appUrl = `https://invibe.world/apps/${slug}`;
+    const directLoginUrl = vibeAppListed
+      ? `${appUrl}?startapp=login_${encodeURIComponent(code)}`
+      : profileUrl;
     res.json({
       code,
       command,
       botUsername: vibeBotUsername,
       profileUrl,
       appUrl,
+      vibeAppListed,
+      directLoginUrl,
       expiresAt
     });
+  });
+
+  app.post('/api/auth/vibe/approve-webapp', (req, res) => {
+    if (!vibeBotToken) {
+      return res.status(503).json({ error: 'Vibe-бот не настроен на сервере' });
+    }
+    const vibeUser = verifyTelegramWebAppInitData(req.body?.initData, vibeBotToken);
+    if (!vibeUser) {
+      return res.status(401).json({ error: 'Неверная подпись Vibe Mini App' });
+    }
+    const code = String(req.body?.code || '').trim();
+    const approved = code ? store.approveVibeAuthCode(code, vibeUser) : false;
+    const user = store.upsertVibeUser(vibeUser);
+    const token = store.createSession(user.id);
+    res.json({ ok: true, approved, user: store.publicUser(user), token });
   });
 
   app.get('/api/auth/vibe/poll', (req, res) => {
@@ -364,9 +386,10 @@ export function createAppServer(options = {}) {
     });
   });
 
-  function setVibeAppShortName(nextSlug) {
+  function setVibeAppShortName(nextSlug, listed = true) {
     if (nextSlug && typeof nextSlug === 'string') {
       vibeAppShortName = nextSlug.trim();
+      vibeAppListed = Boolean(listed);
     }
   }
 
@@ -496,7 +519,7 @@ async function configureVibeBot({
           String(a?.url || '').includes('tetris.rahvalov.by')
       );
       if (match?.shortName) {
-        setVibeAppShortName(match.shortName);
+        setVibeAppShortName(match.shortName, true);
         console.log(`Discovered Vibe Mini App shortName: /apps/${match.shortName}`);
       }
     }

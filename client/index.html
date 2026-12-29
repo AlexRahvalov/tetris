@@ -79,8 +79,8 @@
         </div>
       </section>
 
-      <!-- AUTH SCREEN (Telegram & Vibe Login on First Launch) -->
-      <section id="screen-auth" class="screen" aria-label="Вход в аккаунт">
+      <!-- AUTH SCREEN (Service Selection Page for Unregistered / Logged-Out Players) -->
+      <section id="screen-auth" class="screen" aria-label="Выбор сервиса входа">
         <div class="home-top">
           <div class="swiss-mark" aria-hidden="true">
             <span style="background: #0a9fc4"></span>
@@ -89,47 +89,105 @@
             <span style="background: #1d3fd6"></span>
           </div>
           <h1 class="poster-title">ТЕТРИС</h1>
-          <p class="lead-sub">Классика 10×20 · Общий рейтинг · Дуэли 1×1</p>
+          <div class="theme-bar" role="radiogroup" aria-label="Тема оформления">
+            <button
+              class="theme-chip active"
+              type="button"
+              role="radio"
+              aria-checked="true"
+              data-theme-choice="light"
+            >
+              Светлая
+            </button>
+            <button
+              class="theme-chip"
+              type="button"
+              role="radio"
+              aria-checked="false"
+              data-theme-choice="dark"
+            >
+              Тёмная
+            </button>
+            <button
+              class="theme-chip"
+              type="button"
+              role="radio"
+              aria-checked="false"
+              data-theme-choice="amoled"
+            >
+              AMOLED
+            </button>
+          </div>
         </div>
 
         <div class="auth-body">
-          <span class="section-caption">Авторизация игрока</span>
-          <h2 class="auth-heading">Вход в игру</h2>
+          <h2 class="settings-group-title">
+            <span aria-hidden="true" class="group-square sq-blue"></span>
+            <span>Выберите сервис для входа</span>
+          </h2>
           <p class="auth-copy">
-            Войдите через <strong>Telegram</strong> или <strong>Vibe</strong>, чтобы отправлять
-            лучшие очки в единый лидерборд, играть с соперниками по коду и участвовать в
-            рейтинговых соревнованиях 1×1.
+            Войдите через удобный аккаунт — таблица рекордов и поиск соперников 1×1 едины для всех
+            игроков.
           </p>
 
-          <div id="tg-widget-wrap" class="tg-widget-wrap hidden"></div>
+          <div class="auth-services-list" role="group" aria-label="Доступные сервисы авторизации">
+            <!-- Service 1: Telegram -->
+            <button id="btn-choose-telegram" type="button" class="auth-service-card">
+              <span class="auth-service-icon is-telegram" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor">
+                  <path
+                    d="M20.66 3.72 2.93 10.56c-1.2.48-1.19 1.15-.22 1.45l4.55 1.42 10.53-6.64c.5-.3.96-.14.58.19l-8.53 7.7-.31 4.69c.46 0 .66-.21.92-.46l2.2-2.14 4.58 3.38c.84.47 1.45.23 1.66-.78l3-14.15c.31-1.23-.47-1.79-1.23-1.5Z"
+                  />
+                </svg>
+              </span>
+              <span class="auth-service-copy">
+                <span class="auth-service-name">Войти через Telegram</span>
+                <span class="auth-service-desc">Приложение Telegram или бот @my_supper_tetriss_bot</span>
+              </span>
+              <svg
+                aria-hidden="true"
+                width="20"
+                height="16"
+                viewBox="0 0 20 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.4"
+                class="icon-shrink auth-service-arrow"
+              >
+                <path d="M0 8h18M11.5 1.5 18 8l-6.5 6.5" />
+              </svg>
+            </button>
 
-          <div id="auth-status" class="updates-status">
-            Выберите удобный способ входа — <strong>Telegram</strong> или <strong>Vibe</strong>
-            (бот <strong>@my_supper_tetriss_bot</strong>).
+            <!-- Service 2: Vibe (invibe.world) -->
+            <button id="btn-choose-vibe" type="button" class="auth-service-card">
+              <span class="auth-service-icon is-vibe" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="square" stroke-linejoin="miter">
+                  <path d="M4 6l8 13L20 6" />
+                </svg>
+              </span>
+              <span class="auth-service-copy">
+                <span class="auth-service-name">Войти через Vibe</span>
+                <span class="auth-service-desc">Аккаунт соцсети invibe.world</span>
+              </span>
+              <svg
+                aria-hidden="true"
+                width="20"
+                height="16"
+                viewBox="0 0 20 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.4"
+                class="icon-shrink auth-service-arrow"
+              >
+                <path d="M0 8h18M11.5 1.5 18 8l-6.5 6.5" />
+              </svg>
+            </button>
           </div>
-
-          <button id="btn-auth-copy-code" type="button" class="action-row action-sm accent-blue hidden">
-            <span id="btn-auth-copy-code-text">Скопировать код для бота Vibe</span>
-            <span class="arrow" aria-hidden="true">→</span>
-          </button>
-
-          <button id="btn-auth-browser" type="button" class="action-row action-sm accent-blue hidden">
-            <span id="btn-auth-browser-text">Открыть бота в браузере</span>
-            <span class="arrow" aria-hidden="true">→</span>
-          </button>
         </div>
 
-        <div class="sub-actions">
-          <button id="btn-auth-vibe" type="button" class="action-row action-md">
-            <span id="btn-auth-vibe-text">Войти через Vibe</span>
-            <span class="arrow" aria-hidden="true">→</span>
-          </button>
+        <div class="auth-footer-note">
+          <span>Классика 10×20 · Общий лидерборд · Онлайн-дуэли 1×1</span>
         </div>
-
-        <button id="btn-auth-telegram" class="slab-btn slab-blue">
-          <span id="btn-auth-telegram-text">Войти через Telegram</span>
-          <span class="slab-arrow" aria-hidden="true">→</span>
-        </button>
       </section>
 
       <!-- HOME SCREEN -->
@@ -737,7 +795,7 @@
                       <span class="row-title">Версия</span>
                     </span>
                     <span class="value-row-right">
-                      <span id="app-version">v0.2.3-dev.2</span>
+                      <span id="app-version">v0.2.3-dev.3</span>
                     </span>
                   </div>
                 </div>
@@ -917,6 +975,42 @@
           </div>
           <button id="btn-sheet-confirm-action" type="button" class="sheet-slab-btn sheet-slab-red">
             Подтвердить
+          </button>
+        </div>
+        <!-- 4. Auth Service Flow Sheet (Telegram / Vibe Login Step) -->
+        <div
+          id="sheet-auth"
+          class="sheet-panel hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="sheet-auth-title"
+        >
+          <h2 id="sheet-auth-title" class="sheet-title">Вход в аккаунт</h2>
+          <div class="sheet-body auth-sheet-body">
+            <div id="auth-status" class="updates-status">
+              Подключаемся к серверу авторизации...
+            </div>
+
+            <!-- Copyable Vibe code box (shown for Vibe bot login) -->
+            <button id="btn-auth-copy-code" type="button" class="auth-code-box hidden">
+              <span class="auth-code-meta">Код для бота @my_supper_tetriss_bot (нажмите, чтобы скопировать)</span>
+              <span class="auth-code-row">
+                <strong id="auth-code-value" class="auth-code-val">auth_00000000</strong>
+                <span id="auth-code-badge" class="auth-code-badge">СКОПИРОВАНО</span>
+              </span>
+            </button>
+
+            <!-- Telegram Web Login Widget container (desktop/mobile web browser) -->
+            <div id="tg-widget-wrap" class="tg-widget-wrap hidden"></div>
+          </div>
+
+          <div class="sheet-cancel-wrap">
+            <button type="button" class="sheet-cancel-btn" data-close-sheet>
+              ← Выбрать другой сервис
+            </button>
+          </div>
+          <button id="btn-sheet-auth-open" type="button" class="sheet-slab-btn sheet-slab-blue">
+            <span id="btn-sheet-auth-open-text">Открыть</span>
           </button>
         </div>
       </div>

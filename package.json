@@ -1,6 +1,6 @@
 {
   "name": "tetris-classic",
-  "version": "0.2.3-dev.2",
+  "version": "0.2.3-dev.3",
   "private": true,
   "type": "module",
   "description": "Классический Тетрис (10×20) с онлайн-дуэлями 1×1, рейтингом MMR и входом через Telegram в стиле «Светлый минимализм»",

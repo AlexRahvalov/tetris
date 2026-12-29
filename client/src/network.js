@@ -272,6 +272,18 @@ export class NetworkClient {
     });
   }
 
+  async approveVibeLoginFromWebApp(initData, code) {
+    const data = await this.requestJson('/api/auth/vibe/approve-webapp', {
+      method: 'POST',
+      body: { initData, code },
+      auth: false
+    });
+    if (data?.token && data?.user) {
+      this.setSession(data.token, data.user);
+    }
+    return data;
+  }
+
   queueBestRecordSync({ score, level = 0, lines = 0, durationMs = null }) {
     const cleanScore = Math.max(0, Math.floor(Number(score) || 0));
     if (cleanScore <= 0) return;
