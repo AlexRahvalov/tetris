@@ -70,10 +70,10 @@ function clearSavedSession() {
 }
 
 const SENSITIVITY_OPTIONS = [
+  { value: 0.65, label: '0.65× (точно)' },
   { value: 0.8, label: '0.8× (плавно)' },
-  { value: 1.0, label: '1.0× (1 кл.)' },
-  { value: 1.2, label: '1.2× (быстро)' },
-  { value: 1.4, label: '1.4× (макс.)' }
+  { value: 1.0, label: '1.0× (норма)' },
+  { value: 1.2, label: '1.2× (быстро)' }
 ];
 
 const HARD_DROP_PRESETS = [
@@ -170,6 +170,8 @@ const state = {
   updateInfo: null,
   rafId: 0,
   lastTick: 0,
+  visualPieceSeq: -1,
+  visualPieceX: 0,
   toastTimer: null,
   hintTimer: null,
   duel: {
@@ -693,7 +695,9 @@ async function renderLeaderboard() {
 
 function renderSettings() {
   const sensOpt =
-    SENSITIVITY_OPTIONS.find((o) => o.value === settings.sensitivity) || SENSITIVITY_OPTIONS[1];
+    SENSITIVITY_OPTIONS.find((o) => o.value === settings.sensitivity) ||
+    SENSITIVITY_OPTIONS.find((o) => o.value === 1.0) ||
+    SENSITIVITY_OPTIONS[2];
   const hdOpt = HARD_DROP_PRESETS[settings.hardDropPreset] || HARD_DROP_PRESETS[0];
   $('val-nickname').textContent = `${net.user?.displayName || 'Игрок'} ✎`;
   $('val-sensitivity').textContent = sensOpt.label;
@@ -1273,11 +1277,18 @@ function renderBoard() {
       }
     }
 
+    if (state.visualPieceSeq !== engine.pieceSeq) {
+      state.visualPieceSeq = engine.pieceSeq;
+      state.visualPieceX = px;
+    }
+    const drawX =
+      Math.abs(state.visualPieceX - px) > 0.005 ? state.visualPieceX : px;
+
     for (let y = 0; y < matrix.length; y++) {
       for (let x = 0; x < matrix[y].length; x++) {
         if (!matrix[y][x]) continue;
         if (py + y >= 0) {
-          drawFlatCell(boardCtx, px + x, py + y, cell, color, false);
+          drawFlatCell(boardCtx, drawX + x, py + y, cell, color, false);
         }
       }
     }
@@ -1841,6 +1852,22 @@ function gameLoop(now) {
     }
   }
 
+  if (engine.current && !engine.gameOver) {
+    if (state.visualPieceSeq !== engine.pieceSeq) {
+      state.visualPieceSeq = engine.pieceSeq;
+      state.visualPieceX = engine.current.x;
+    } else {
+      const diff = engine.current.x - state.visualPieceX;
+      if (Math.abs(diff) <= 0.01) {
+        state.visualPieceX = engine.current.x;
+      } else {
+        // Smooth ~42ms exponential horizontal glide so 1-cell micro-moves never look jerky
+        const alpha = 1 - Math.exp(-dt / 18);
+        state.visualPieceX += diff * alpha;
+      }
+    }
+  }
+
   renderBoard();
   state.rafId = requestAnimationFrame(gameLoop);
 }
@@ -1931,6 +1958,9 @@ function performAction(action) {
       highlightGesture('rotate');
     }
   } else if (action === 'drop') {
+    if (engine.current) {
+      state.visualPieceX = engine.current.x;
+    }
     const res = engine.hardDrop();
     sfx.drop();
     vibrate(14);
@@ -2413,9 +2443,11 @@ document.querySelectorAll('.pad-btn').forEach((btn) => {
     performAction(action);
     if (action === 'left' || action === 'right' || action === 'down') {
       stopRepeat();
+      const initialDelay = action === 'down' ? 140 : 210;
+      const repeatInterval = action === 'down' ? 48 : 68;
       delayTimer = setTimeout(() => {
-        repeatTimer = setInterval(() => performAction(action), action === 'down' ? 45 : 55);
-      }, 135);
+        repeatTimer = setInterval(() => performAction(action), repeatInterval);
+      }, initialDelay);
     }
   });
 

@@ -1,12 +1,15 @@
 export const DEFAULT_GESTURE_CONFIG = {
   tapMaxDistanceDp: 10,
   tapMaxDurationMs: 200,
+  minHorizontalStepDp: 35,
+  firstHorizontalStepRatio: 0.72,
+  horizontalSettleMs: 75,
   hardDropMinDistanceDp: 32,
   hardDropMinVelocityDpPerSec: 420,
   hardDropMaxDurationMs: 260,
   directionSwitchDp: 26,
   softDropHoldMs: 145,
-  sensitivity: 1.0 // 1.0 => 1 finger cellWidth == 1 piece column shift
+  sensitivity: 1.0 // 1.0 => comfortable ~35dp physical finger step
 };
 
 /**
@@ -152,6 +155,8 @@ export class GestureRecognizer {
       maxDistance: 0,
       axis: null, // 'x' | 'y' | null
       verticalMode: null, // 'pending' | 'soft' | null
+      horizontalSteps: 0,
+      lastHorizDir: 0,
       hadHorizontalMove: false,
       didAction: false,
       softDropActive: false,
@@ -181,7 +186,10 @@ export class GestureRecognizer {
 
     const { width: rawCellW, height: rawCellH } = this.hooks.getCellSize();
     const sens = Math.max(0.5, Math.min(2.0, Number(this.config.sensitivity) || 1.0));
-    const stepX = Math.max(12, rawCellW / sens);
+    const minStepDp = this.config.minHorizontalStepDp ?? 35;
+    const baseHorizDp = Math.max(minStepDp, rawCellW * 1.25);
+    const stepX = Math.max(18, baseHorizDp / sens);
+    const firstStepX = Math.max(16, stepX * (this.config.firstHorizontalStepRatio ?? 0.72));
     const stepY = Math.max(12, rawCellH);
 
     // 1. Initial axis classification once finger leaves tap slop (10 dp)
@@ -257,14 +265,46 @@ export class GestureRecognizer {
 
     // 2. Execute movement along the locked axis
     if (t.axis === 'x') {
-      while (Math.abs(x - t.anchorX) >= stepX) {
+      // If finger paused cleanly in place (>= 75ms with tiny movement), settle anchorX
+      // so lifting the thumb off glass never fires a phantom extra cell shift.
+      const frameDt = time - t.lastTime;
+      const frameDx = Math.abs(x - t.lastX);
+      const settleMs = this.config.horizontalSettleMs ?? 75;
+      if (t.horizontalSteps > 0 && frameDt >= settleMs && frameDx <= 5) {
+        t.anchorX = x;
+      }
+
+      // If user reverses horizontal direction after moving, re-anchor near the turn peak
+      // so a 1-cell correction back doesn't feel sluggish or rubber-banded.
+      const moveDelta = x - t.lastX;
+      if (t.lastHorizDir !== 0 && Math.abs(moveDelta) > 1.5) {
+        const curDir = moveDelta > 0 ? 1 : -1;
+        if (curDir !== t.lastHorizDir) {
+          if (t.lastHorizDir > 0 && x < t.anchorX) {
+            // already behind anchor
+          } else if (t.lastHorizDir > 0 && t.lastX > t.anchorX) {
+            t.anchorX = t.lastX;
+            t.lastHorizDir = curDir;
+          } else if (t.lastHorizDir < 0 && t.lastX < t.anchorX) {
+            t.anchorX = t.lastX;
+            t.lastHorizDir = curDir;
+          }
+        }
+      }
+
+      while (true) {
+        const requiredStep = t.horizontalSteps === 0 ? firstStepX : stepX;
+        if (Math.abs(x - t.anchorX) < requiredStep) break;
         if (!this._checkPieceStillSame()) return;
+
         const dir = x > t.anchorX ? 1 : -1;
         t.hadHorizontalMove = true;
         t.didAction = true;
+        t.lastHorizDir = dir;
         const moved = this.hooks.onMoveHorizontal(dir);
         if (moved) {
-          t.anchorX += dir * stepX;
+          t.anchorX += dir * requiredStep;
+          t.horizontalSteps++;
         } else {
           // Blocked by wall or stack: clamp anchor so reversing direction responds immediately
           t.anchorX = x - dir * (stepX * 0.25);

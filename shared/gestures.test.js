@@ -72,14 +72,39 @@ test('long press (> 200ms) or jitter (> 10dp) does NOT trigger false tap rotatio
   assert.equal(log.includes('rotate'), false);
 });
 
-test('horizontal drag moves 1 column per 1 cellWidth and blocks walls cleanly', () => {
+test('horizontal drag provides wide 1-cell micro-nudge plateau, smooth multi-cell sweep, and wall clamping', () => {
+  // Even on a narrow 20dp duel cell width, a 28..55dp nudge must move STRICTLY 1 cell (no jump!)
+  const duelHarness = createHarness({
+    getCellSize: () => ({ width: 20, height: 20 })
+  });
+  const duelStartCol = duelHarness.engine.current.x;
+  duelHarness.recognizer.pointerDown({ pointerId: 1, x: 100, y: 200, time: 0 });
+  duelHarness.recognizer.pointerMove({ pointerId: 1, x: 128, y: 202, time: 25 });
+  duelHarness.recognizer.pointerMove({ pointerId: 1, x: 152, y: 204, time: 55 });
+  duelHarness.recognizer.pointerUp({ pointerId: 1, x: 152, y: 204, time: 75 });
+  assert.equal(duelHarness.engine.current.x, duelStartCol + 1);
+  assert.deepEqual(duelHarness.log, ['right']);
+
+  // Pausing finger after 1.8 steps and rolling +6dp on thumb lift-off must NOT fire phantom 2nd cell
+  duelHarness.log.length = 0;
+  const colBeforePause = duelHarness.engine.current.x;
+  duelHarness.recognizer.pointerDown({ pointerId: 2, x: 100, y: 200, time: 100 });
+  duelHarness.recognizer.pointerMove({ pointerId: 2, x: 156, y: 201, time: 140 }); // 1 step + 30dp partial
+  // Finger rests in place for 85ms (>= 75ms settle)
+  duelHarness.recognizer.pointerMove({ pointerId: 2, x: 158, y: 201, time: 225 });
+  // Thumb peels off glass with +8dp roll
+  duelHarness.recognizer.pointerMove({ pointerId: 2, x: 166, y: 202, time: 240 });
+  duelHarness.recognizer.pointerUp({ pointerId: 2, x: 166, y: 202, time: 245 });
+  assert.equal(duelHarness.engine.current.x, colBeforePause + 1);
+  assert.deepEqual(duelHarness.log, ['right']);
+
+  // Multi-cell sweep (70dp+) moves 2 cells cleanly
   const { engine, recognizer, log } = createHarness();
   const startCol = engine.current.x;
   recognizer.pointerDown({ pointerId: 1, x: 150, y: 200, time: 0 });
-  // Move 2 cells right (60px with cellWidth=30)
-  recognizer.pointerMove({ pointerId: 1, x: 180, y: 205, time: 30 });
-  recognizer.pointerMove({ pointerId: 1, x: 210, y: 208, time: 60 });
-  recognizer.pointerUp({ pointerId: 1, x: 210, y: 208, time: 90 });
+  recognizer.pointerMove({ pointerId: 1, x: 182, y: 205, time: 30 });
+  recognizer.pointerMove({ pointerId: 1, x: 222, y: 208, time: 60 });
+  recognizer.pointerUp({ pointerId: 1, x: 222, y: 208, time: 90 });
 
   assert.equal(engine.current.x, startCol + 2);
   assert.deepEqual(log, ['right', 'right']);
@@ -91,8 +116,8 @@ test('horizontal drag moves 1 column per 1 cellWidth and blocks walls cleanly', 
   assert.ok(engine.current.x >= 0);
   // Immediately moving 1 cell right away from wall responds without dead travel
   const atWallX = engine.current.x;
-  recognizer.pointerMove({ pointerId: 2, x: -260, y: 200, time: 160 });
-  recognizer.pointerUp({ pointerId: 2, x: -260, y: 200, time: 180 });
+  recognizer.pointerMove({ pointerId: 2, x: -255, y: 200, time: 160 });
+  recognizer.pointerUp({ pointerId: 2, x: -255, y: 200, time: 180 });
   assert.equal(engine.current.x, atWallX + 1);
 });
 
