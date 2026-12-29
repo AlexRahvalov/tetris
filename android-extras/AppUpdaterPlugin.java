@@ -6,6 +6,7 @@ import android.content.pm.verify.domain.DomainVerificationManager;
 import android.content.pm.verify.domain.DomainVerificationUserState;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
 
@@ -172,8 +173,35 @@ public class AppUpdaterPlugin extends Plugin {
         Context context = getContext();
         String pkg = context.getPackageName();
         boolean opened = false;
+        String manufacturer = Build.MANUFACTURER != null ? Build.MANUFACTURER.toLowerCase() : "";
+        boolean isXiaomi = manufacturer.contains("xiaomi")
+                || manufacturer.contains("redmi")
+                || manufacturer.contains("poco");
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        // On Xiaomi MIUI/HyperOS, try AOSP's hidden AppLaunchSettings fragment first (exposes "+ Add link")
+        if (isXiaomi && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                Intent aospIntent = new Intent();
+                aospIntent.setClassName("com.android.settings", "com.android.settings.SubSettings");
+                aospIntent.putExtra(
+                        ":settings:show_fragment",
+                        "com.android.settings.applications.intentpicker.AppLaunchSettings"
+                );
+                Bundle args = new Bundle();
+                args.putString("package", pkg);
+                args.putString("android.intent.extra.PACKAGE_NAME", pkg);
+                aospIntent.putExtra(":settings:show_fragment_args", args);
+                aospIntent.putExtra("package", pkg);
+                aospIntent.setData(Uri.parse("package:" + pkg));
+                aospIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(aospIntent);
+                opened = true;
+            } catch (Exception ignored) {
+                // Fall back to standard ACTION_APP_OPEN_BY_DEFAULT_SETTINGS
+            }
+        }
+
+        if (!opened && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
                 Intent intent = new Intent(
                         Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS,

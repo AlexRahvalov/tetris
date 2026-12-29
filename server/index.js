@@ -65,15 +65,17 @@ export function createAppServer(options = {}) {
   }
 
   // --- Android App Links Verification (/.well-known/assetlinks.json) ---
-  app.get('/.well-known/assetlinks.json', (_req, res) => {
+  app.get('/.well-known/assetlinks.json', (req, res) => {
+    if (process.env.NODE_ENV === 'production') {
+      console.log(
+        `[assetlinks.json] ${req.ip} ua="${req.headers['user-agent'] || ''}"`
+      );
+    }
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=3600');
     res.json([
       {
-        relation: [
-          'delegate_permission/common.handle_all_urls',
-          'delegate_permission/common.get_login_creds'
-        ],
+        relation: ['delegate_permission/common.handle_all_urls'],
         target: {
           namespace: 'android_app',
           package_name: androidPackageName,

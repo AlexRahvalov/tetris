@@ -212,6 +212,10 @@ button:disabled {
   background: var(--piece-o);
 }
 
+.link-action-row {
+  text-decoration: none;
+}
+
 .pill-btn:active {
   opacity: 0.7;
 }

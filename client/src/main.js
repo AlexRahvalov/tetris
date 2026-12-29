@@ -735,16 +735,6 @@ async function refreshAppLinkStatus() {
   try {
     const res = await AppUpdater.getAppLinkStatus();
     state.appLinksEnabled = res?.enabled !== false;
-    const banner = $('native-applink-banner');
-    if (banner) {
-      let dismissed = false;
-      try {
-        dismissed = sessionStorage.getItem(APPLINK_BANNER_DISMISSED_KEY) === '1';
-      } catch {
-        // ignore
-      }
-      banner.classList.toggle('hidden', state.appLinksEnabled || dismissed);
-    }
     if (screens.settings.classList.contains('active')) {
       renderSettings();
     }
@@ -2619,7 +2609,7 @@ function setupAndroidBrowserOpenAppBanner(roomCode = null) {
   const query = roomCode ? `?room=${encodeURIComponent(roomCode)}` : '';
   const customSchemeUrl = `tetris://open${query}`;
   const fallback = `https://tetris.rahvalov.by/${query}`;
-  // Use scheme=tetris in intent:// so OEMs with disabled HTTPS App Links never loop back to browser
+  // Use scheme=tetris + host=open in intent:// so OEMs with 0 verified HTTPS links always open the app
   const intentUrl = `intent://open${query}#Intent;scheme=tetris;package=com.alexrahvalov.tetris;S.browser_fallback_url=${encodeURIComponent(
     fallback
   )};end`;
@@ -2629,12 +2619,25 @@ function setupAndroidBrowserOpenAppBanner(roomCode = null) {
     banner.classList.add('is-invite');
     if (titleEl) titleEl.textContent = `Комната #${roomCode} — открыть в игре`;
     if (subEl) subEl.textContent = 'Нажмите «В игру», чтобы войти через приложение';
-    // Automatically hand off to tetris:// when opened inside Telegram's Android In-App WebView
+
+    // Show full-screen 1-tap handoff poster so browser/MIUI users jump into the installed app effortlessly
+    const handoffOverlay = $('invite-handoff-overlay');
+    const handoffCode = $('handoff-room-code');
+    const handoffOpenBtn = $('btn-handoff-open-app');
+    const handoffStayBtn = $('btn-handoff-stay-web');
+    if (handoffOverlay && handoffOpenBtn) {
+      if (handoffCode) handoffCode.textContent = roomCode;
+      handoffOpenBtn.href = intentUrl;
+      handoffOverlay.classList.remove('hidden');
+      handoffStayBtn?.addEventListener('click', () => handoffOverlay.classList.add('hidden'));
+    }
+
+    // Also attempt automatic handoff to tetris://open when inside Telegram's Android In-App WebView
     setTimeout(() => {
       try {
         window.location.href = customSchemeUrl;
       } catch {
-        // ignore if blocked without user gesture
+        // ignore if browser requires user tap
       }
     }, 80);
   }

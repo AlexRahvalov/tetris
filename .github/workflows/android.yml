@@ -101,14 +101,15 @@ jobs:
                 "                <action android:name=\"android.intent.action.VIEW\" />",
                 "                <category android:name=\"android.intent.action.DEFAULT\" />",
                 "                <category android:name=\"android.intent.category.BROWSABLE\" />",
-                "                <data android:scheme=\"https\" android:host=\"tetris.rahvalov.by\" />",
-                "                <data android:scheme=\"http\" android:host=\"tetris.rahvalov.by\" />",
+                "                <data android:scheme=\"https\" />",
+                "                <data android:scheme=\"http\" />",
+                "                <data android:host=\"tetris.rahvalov.by\" />",
                 "            </intent-filter>",
                 "            <intent-filter>",
                 "                <action android:name=\"android.intent.action.VIEW\" />",
                 "                <category android:name=\"android.intent.category.DEFAULT\" />",
                 "                <category android:name=\"android.intent.category.BROWSABLE\" />",
-                "                <data android:scheme=\"tetris\" />",
+                "                <data android:scheme=\"tetris\" android:host=\"open\" />",
                 "            </intent-filter>"
               ].join("\n");
               xml = xml.replace("</activity>", appLinksFilter + "\n        </activity>");

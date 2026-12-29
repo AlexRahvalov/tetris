@@ -44,17 +44,40 @@
         </div>
       </div>
 
-      <!-- NATIVE APP LINK PERMISSION BANNER (shown inside Android APK only when OEM disabled domain links) -->
-      <div id="native-applink-banner" class="update-banner app-link-banner hidden">
-        <div class="update-copy">
-          <strong>Ссылки открываются в браузере</strong>
-          <span>Разрешите tetris.rahvalov.by открываться в игре</span>
+      <!-- FULL-SCREEN INVITE HANDOFF POSTER (shown on Android browser when opening ?room=XXXX) -->
+      <section
+        id="invite-handoff-overlay"
+        class="poster poster-paper hidden"
+        role="dialog"
+        aria-modal="true"
+      >
+        <div class="poster-inner">
+          <div class="poster-top">
+            <span class="poster-badge">ПРИГЛАШЕНИЕ В ДУЭЛЬ 1×1</span>
+            <h2 class="poster-head">Вход по коду</h2>
+            <p class="poster-sub">
+              Нажмите кнопку ниже, чтобы сразу открыть эту комнату в установленном приложении
+              «Тетрис».
+            </p>
+          </div>
+
+          <div class="lobby-center">
+            <span class="section-caption">Код комнаты</span>
+            <div id="handoff-room-code" class="big-number lobby-big-num">0000</div>
+          </div>
+
+          <div class="poster-actions">
+            <a id="btn-handoff-open-app" class="action-row action-md accent-blue link-action-row" href="#">
+              <span>Открыть в приложении</span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </a>
+            <button id="btn-handoff-stay-web" class="action-row action-sm">
+              <span>Продолжить в браузере</span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </button>
+          </div>
         </div>
-        <div class="update-actions">
-          <button id="btn-enable-applinks" class="pill-btn">Включить</button>
-          <button id="btn-close-applinks" class="text-icon-btn" aria-label="Скрыть">✕</button>
-        </div>
-      </div>
+      </section>
 
       <!-- AUTH SCREEN (Mandatory Telegram Login on First Launch) -->
       <section id="screen-auth" class="screen" aria-label="Вход через Telegram">
