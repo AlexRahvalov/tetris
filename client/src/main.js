@@ -69,6 +69,68 @@ function clearSavedSession() {
   }
 }
 
+const THEME_OPTIONS = [
+  {
+    id: 'light',
+    label: 'Светлая',
+    systemBg: '#F2EEE4',
+    isLight: true,
+    canvas: {
+      field: '#fffdf8',
+      grid: '#f1ece1',
+      watermark: '#ece6d9',
+      flash: '#17150f',
+      pieces: PIECE_COLORS
+    }
+  },
+  {
+    id: 'dark',
+    label: 'Тёмная',
+    systemBg: '#17171A',
+    isLight: false,
+    canvas: {
+      field: '#212126',
+      grid: '#2b2b32',
+      watermark: '#2d2d35',
+      flash: '#f2eee4',
+      pieces: {
+        I: '#14b8de',
+        O: '#f5b800',
+        T: '#9b5de5',
+        S: '#22a958',
+        Z: '#eb3b2d',
+        J: '#3a66ff',
+        L: '#f7861e'
+      }
+    }
+  },
+  {
+    id: 'amoled',
+    label: 'AMOLED',
+    systemBg: '#000000',
+    isLight: false,
+    canvas: {
+      field: '#000000',
+      grid: '#141418',
+      watermark: '#16161c',
+      flash: '#f5f2ea',
+      pieces: {
+        I: '#14c2ea',
+        O: '#f5b800',
+        T: '#a366f0',
+        S: '#24b35d',
+        Z: '#f03e30',
+        J: '#426eff',
+        L: '#fa8b23'
+      }
+    }
+  }
+];
+
+function getActiveThemeMeta(themeId) {
+  return THEME_OPTIONS.find((t) => t.id === themeId) || THEME_OPTIONS[0];
+}
+
 const SENSITIVITY_OPTIONS = [
   { value: 0.65, label: '0.65× (точно)' },
   { value: 0.8, label: '0.8× (плавно)' },
@@ -85,6 +147,7 @@ const HARD_DROP_PRESETS = [
 
 function loadSettings() {
   const defaults = {
+    theme: 'light',
     sound: true,
     vibration: true,
     showButtons: true,
@@ -97,6 +160,7 @@ function loadSettings() {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw);
+    const theme = THEME_OPTIONS.some((t) => t.id === parsed.theme) ? parsed.theme : 'light';
     const sens = SENSITIVITY_OPTIONS.some((o) => o.value === parsed.sensitivity)
       ? parsed.sensitivity
       : 1.0;
@@ -111,6 +175,7 @@ function loadSettings() {
         ? UPDATE_CHANNELS.PRERELEASE
         : UPDATE_CHANNELS.STABLE;
     return {
+      theme,
       sound: parsed.sound !== false,
       vibration: parsed.vibration !== false,
       showButtons: parsed.showButtons !== false,
@@ -134,6 +199,35 @@ function saveSettings(nextSettings) {
 
 const settings = loadSettings();
 sfx.muted = !settings.sound;
+
+function applyTheme(themeId) {
+  const meta = getActiveThemeMeta(themeId);
+  settings.theme = meta.id;
+  document.documentElement.setAttribute('data-theme', meta.id);
+
+  const metaThemeColor = document.querySelector('meta[name="theme-color"]');
+  if (metaThemeColor) {
+    metaThemeColor.setAttribute('content', meta.systemBg);
+  }
+
+  document.querySelectorAll('.theme-chip').forEach((chip) => {
+    const active = chip.dataset.themeChoice === meta.id;
+    chip.classList.toggle('active', active);
+    chip.setAttribute('aria-checked', String(active));
+  });
+
+  const valThemeEl = $('val-theme');
+  if (valThemeEl) {
+    valThemeEl.textContent = meta.label;
+  }
+
+  if (Capacitor.isNativePlatform()) {
+    AppUpdater.setSystemTheme({
+      bgColor: meta.systemBg,
+      isLight: meta.isLight
+    }).catch(() => {});
+  }
+}
 
 const state = {
   paused: false,
@@ -698,11 +792,13 @@ async function renderLeaderboard() {
 }
 
 function renderSettings() {
+  const themeMeta = getActiveThemeMeta(settings.theme);
   const sensOpt =
     SENSITIVITY_OPTIONS.find((o) => o.value === settings.sensitivity) ||
     SENSITIVITY_OPTIONS.find((o) => o.value === 1.0) ||
     SENSITIVITY_OPTIONS[2];
   const hdOpt = HARD_DROP_PRESETS[settings.hardDropPreset] || HARD_DROP_PRESETS[0];
+  if ($('val-theme')) $('val-theme').textContent = themeMeta.label;
   $('val-nickname').textContent = `${net.user?.displayName || 'Игрок'} ✎`;
   $('val-sensitivity').textContent = sensOpt.label;
   $('val-harddrop').textContent = hdOpt.label;
@@ -1167,8 +1263,9 @@ function drawFlatCell(ctx, x, y, size, color, ghost = false, pad = 1.5) {
 function renderNextPiece(type) {
   nextCtx.clearRect(0, 0, nextCanvas.width, nextCanvas.height);
   if (!type) return;
+  const palette = getActiveThemeMeta(settings.theme).canvas;
   const shape = SHAPES[type];
-  const color = PIECE_COLORS[type];
+  const color = palette.pieces[type] || PIECE_COLORS[type];
   const cellSize = 18;
 
   let minX = shape[0].length;
@@ -1206,11 +1303,12 @@ function renderNextPiece(type) {
 
 function renderOpponentBoard() {
   if (!state.duel.active) return;
+  const palette = getActiveThemeMeta(settings.theme).canvas;
   const cell = oppCanvas.width / BOARD_WIDTH;
-  oppCtx.fillStyle = '#fffdf8';
+  oppCtx.fillStyle = palette.field;
   oppCtx.fillRect(0, 0, oppCanvas.width, oppCanvas.height);
 
-  oppCtx.strokeStyle = '#f1ece1';
+  oppCtx.strokeStyle = palette.grid;
   oppCtx.lineWidth = 1;
   for (let x = 1; x < BOARD_WIDTH; x++) {
     oppCtx.beginPath();
@@ -1231,7 +1329,7 @@ function renderOpponentBoard() {
       const rowStr = String(rows[y] || '');
       for (let x = 0; x < Math.min(BOARD_WIDTH, rowStr.length); x++) {
         const ch = rowStr[x];
-        const color = PIECE_COLORS[ch];
+        const color = palette.pieces[ch] || PIECE_COLORS[ch];
         if (color) {
           drawFlatCell(oppCtx, x, y, cell, color, false, 0.8);
         }
@@ -1241,11 +1339,12 @@ function renderOpponentBoard() {
 }
 
 function renderBoard() {
+  const palette = getActiveThemeMeta(settings.theme).canvas;
   const cell = boardCanvas.width / BOARD_WIDTH;
-  boardCtx.fillStyle = '#fffdf8';
+  boardCtx.fillStyle = palette.field;
   boardCtx.fillRect(0, 0, boardCanvas.width, boardCanvas.height);
 
-  boardCtx.strokeStyle = '#f1ece1';
+  boardCtx.strokeStyle = palette.grid;
   boardCtx.lineWidth = 1;
   for (let x = 1; x < BOARD_WIDTH; x++) {
     boardCtx.beginPath();
@@ -1265,11 +1364,11 @@ function renderBoard() {
   boardCtx.textAlign = 'center';
   boardCtx.textBaseline = 'top';
   if (state.scoreFlash > 0) {
-    boardCtx.fillStyle = '#17150f';
+    boardCtx.fillStyle = palette.flash;
     boardCtx.font = `900 ${Math.round(cell * 4.4)}px "Sofia Sans Extra Condensed", sans-serif`;
     boardCtx.fillText(`+${state.scoreFlash}`, boardCanvas.width / 2, cell * 4.5);
   } else {
-    boardCtx.fillStyle = '#ece6d9';
+    boardCtx.fillStyle = palette.watermark;
     const fontSize = engine.level > 9 ? cell * 9.5 : cell * 13;
     boardCtx.font = `900 ${Math.round(fontSize)}px "Sofia Sans Extra Condensed", sans-serif`;
     boardCtx.fillText(String(engine.level), boardCanvas.width / 2, cell * 2);
@@ -1280,14 +1379,14 @@ function renderBoard() {
   for (let y = 0; y < BOARD_HEIGHT; y++) {
     for (let x = 0; x < BOARD_WIDTH; x++) {
       const code = engine.board[y][x];
-      if (code) drawFlatCell(boardCtx, x, y, cell, PIECE_COLORS[code], false);
+      if (code) drawFlatCell(boardCtx, x, y, cell, palette.pieces[code] || PIECE_COLORS[code], false);
     }
   }
 
   // Ghost + active piece
   if (engine.current && !engine.gameOver) {
     const { matrix, x: px, y: py, type } = engine.current;
-    const color = PIECE_COLORS[type];
+    const color = palette.pieces[type] || PIECE_COLORS[type];
 
     if (settings.showGhost) {
       const ghostY = engine.getGhostY();
@@ -2178,6 +2277,26 @@ function syncGestureConfig() {
 
 $('btn-edit-nickname').addEventListener('click', openNicknameLobby);
 
+function setThemePreference(nextThemeId) {
+  applyTheme(nextThemeId);
+  saveSettings(settings);
+  if (screens.game.classList.contains('active')) {
+    renderBoard();
+  }
+}
+
+document.querySelectorAll('.theme-chip').forEach((chip) => {
+  chip.addEventListener('click', () => {
+    setThemePreference(chip.dataset.themeChoice);
+  });
+});
+
+$('btn-cycle-theme')?.addEventListener('click', () => {
+  const idx = THEME_OPTIONS.findIndex((t) => t.id === settings.theme);
+  const next = THEME_OPTIONS[(idx + 1) % THEME_OPTIONS.length];
+  setThemePreference(next.id);
+});
+
 $('btn-battery-opt')?.addEventListener('click', async () => {
   if (!Capacitor.isNativePlatform()) return;
   try {
@@ -2704,6 +2823,7 @@ function setupAndroidBrowserOpenAppBanner(roomCode = null) {
 
 // --- Bootstrap ---
 async function bootstrap() {
+  applyTheme(settings.theme);
   const verEl = $('app-version');
   if (verEl && typeof __APP_VERSION__ !== 'undefined') {
     verEl.textContent = `v${__APP_VERSION__}`;

@@ -133,6 +133,35 @@
             </button>
           </div>
           <h1 class="poster-title">ТЕТРИС</h1>
+          <div class="theme-bar" role="radiogroup" aria-label="Тема оформления">
+            <button
+              class="theme-chip active"
+              type="button"
+              role="radio"
+              aria-checked="true"
+              data-theme-choice="light"
+            >
+              Светлая
+            </button>
+            <button
+              class="theme-chip"
+              type="button"
+              role="radio"
+              aria-checked="false"
+              data-theme-choice="dark"
+            >
+              Тёмная
+            </button>
+            <button
+              class="theme-chip"
+              type="button"
+              role="radio"
+              aria-checked="false"
+              data-theme-choice="amoled"
+            >
+              AMOLED
+            </button>
+          </div>
         </div>
 
         <div class="home-stats-grid">
@@ -360,6 +389,10 @@
         </header>
 
         <div class="settings-list">
+          <button id="btn-cycle-theme" class="action-row action-sm">
+            <span>Тема оформления</span>
+            <strong id="val-theme" class="setting-val">Светлая</strong>
+          </button>
           <button id="btn-edit-nickname" class="action-row action-sm">
             <span>Игровой никнейм</span>
             <strong id="val-nickname" class="setting-val accent-blue">Игрок ✎</strong>

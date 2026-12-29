@@ -28,6 +28,36 @@ public class MainActivity extends BridgeActivity {
         return url;
     }
 
+    public void applySystemBarsTheme(final String hexColor, final boolean lightBars) {
+        runOnUiThread(() -> {
+            try {
+                int color = Color.parseColor(hexColor);
+                getWindow().setStatusBarColor(color);
+                getWindow().setNavigationBarColor(color);
+
+                View decorView = getWindow().getDecorView();
+                decorView.setBackgroundColor(color);
+
+                View content = findViewById(android.R.id.content);
+                if (content != null) {
+                    content.setBackgroundColor(color);
+                }
+                if (getBridge() != null && getBridge().getWebView() != null) {
+                    getBridge().getWebView().setBackgroundColor(color);
+                }
+
+                WindowInsetsControllerCompat controller =
+                        WindowCompat.getInsetsController(getWindow(), decorView);
+                if (controller != null) {
+                    controller.setAppearanceLightStatusBars(lightBars);
+                    controller.setAppearanceLightNavigationBars(lightBars);
+                }
+            } catch (Exception ignored) {
+                // ignore malformed color
+            }
+        });
+    }
+
     private void captureDeepLinkIntent(Intent intent, boolean dispatchToWebView) {
         if (intent == null) return;
         Uri data = intent.getData();

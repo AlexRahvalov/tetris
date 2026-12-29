@@ -295,6 +295,18 @@ public class AppUpdaterPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void setSystemTheme(PluginCall call) {
+        String bgColor = call.getString("bgColor", "#F2EEE4");
+        boolean isLight = call.getBoolean("isLight", true);
+        if (getActivity() instanceof MainActivity) {
+            ((MainActivity) getActivity()).applySystemBarsTheme(bgColor, isLight);
+        }
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void shareInvite(PluginCall call) {
         String title = call.getString("title", "Приглашение в Тетрис");
         String text = call.getString("text", "");
