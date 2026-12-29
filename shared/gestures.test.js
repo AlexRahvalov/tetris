@@ -133,11 +133,19 @@ test('horizontal drag provides wide 1-cell micro-nudge plateau, fast multi-cell 
   assert.equal(engine.current.x, startCol + 2);
   assert.deepEqual(log, ['right', 'right']);
 
-  // Huge fast sweep far past left wall cannot skip collision checks
+  // Huge fast sweep far past left wall cannot skip collision checks (flush with board col 0)
   log.length = 0;
   recognizer.pointerDown({ pointerId: 2, x: 250, y: 200, time: 100 });
   recognizer.pointerMove({ pointerId: 2, x: -300, y: 200, time: 130 });
-  assert.ok(engine.current.x >= 0);
+  let minFilledBoardX = 99;
+  for (let my = 0; my < engine.current.matrix.length; my++) {
+    for (let mx = 0; mx < engine.current.matrix[my].length; mx++) {
+      if (engine.current.matrix[my][mx]) {
+        minFilledBoardX = Math.min(minFilledBoardX, engine.current.x + mx);
+      }
+    }
+  }
+  assert.equal(minFilledBoardX, 0);
   // Immediately moving 1 cell right away from wall responds without dead travel
   const atWallX = engine.current.x;
   recognizer.pointerMove({ pointerId: 2, x: -255, y: 200, time: 160 });

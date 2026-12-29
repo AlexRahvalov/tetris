@@ -110,6 +110,38 @@ export function rotateMatrix(matrix, dir = 1) {
   return out;
 }
 
+export function getRotatedShape(type, rot = 0) {
+  const base = SHAPES[type];
+  if (!base) return [];
+  let matrix = base.map((row) => [...row]);
+  if (type === 'O') return matrix;
+  const steps = ((Math.floor(Number(rot) || 0) % 4) + 4) % 4;
+  for (let i = 0; i < steps; i++) {
+    matrix = rotateMatrix(matrix, 1);
+  }
+  return matrix;
+}
+
+function getMinFilledY(matrix) {
+  for (let y = 0; y < matrix.length; y++) {
+    for (let x = 0; x < matrix[y].length; x++) {
+      if (matrix[y][x]) return y;
+    }
+  }
+  return 0;
+}
+
+function normalizeQueueEntry(item) {
+  if (typeof item === 'string' && PIECE_TYPES.includes(item)) {
+    return { type: item, rot: 0 };
+  }
+  if (item && typeof item === 'object' && PIECE_TYPES.includes(item.type)) {
+    const rot = item.type === 'O' ? 0 : ((Math.floor(Number(item.rot) || 0) % 4) + 4) % 4;
+    return { type: item.type, rot };
+  }
+  return null;
+}
+
 /**
  * Starts at 800ms on level 0 and speeds up by 15% per level, capped at 50ms.
  */
@@ -162,18 +194,25 @@ export class TetrisEngine {
   }
 
   _refillBag() {
-    const bag = [...PIECE_TYPES];
-    for (let i = bag.length - 1; i > 0; i--) {
+    const types = [...PIECE_TYPES];
+    for (let i = types.length - 1; i > 0; i--) {
       const j = Math.floor(this.rng() * (i + 1));
-      [bag[i], bag[j]] = [bag[j], bag[i]];
+      [types[i], types[j]] = [types[j], types[i]];
     }
     // Prevent two identical pieces in a row at 7-bag seams
-    if (this.lastBagPiece !== null && bag[0] === this.lastBagPiece) {
-      const swapIdx = 1 + Math.floor(this.rng() * (bag.length - 1));
-      [bag[0], bag[swapIdx]] = [bag[swapIdx], bag[0]];
+    if (this.lastBagPiece !== null && types[0] === this.lastBagPiece) {
+      const swapIdx = 1 + Math.floor(this.rng() * (types.length - 1));
+      [types[0], types[swapIdx]] = [types[swapIdx], types[0]];
     }
-    this.lastBagPiece = bag[bag.length - 1];
-    this.bag.push(...bag);
+    this.lastBagPiece = types[types.length - 1];
+    const entries = types.map((type) => {
+      const rawRot = Math.floor(this.rng() * 4);
+      return {
+        type,
+        rot: type === 'O' ? 0 : rawRot
+      };
+    });
+    this.bag.push(...entries);
   }
 
   _ensureQueue(minSize = 7) {
@@ -206,12 +245,15 @@ export class TetrisEngine {
     }
   }
 
-  _spawnPiece(type) {
-    const matrix = SHAPES[type].map((row) => [...row]);
+  _spawnPiece(entry) {
+    const normalized = normalizeQueueEntry(entry);
+    if (!normalized) return false;
+    const { type, rot } = normalized;
+    const matrix = getRotatedShape(type, rot);
     const x = Math.floor((BOARD_WIDTH - matrix[0].length) / 2);
-    // Spawn inside the top of the 10x20 field so blocked top cells end the game cleanly
-    const y = 0;
-    const piece = { type, matrix, x, y, rot: 0 };
+    // Align top-most occupied row of the rotated piece with row 0 of the 10x20 field
+    const y = -getMinFilledY(matrix);
+    const piece = { type, matrix, x, y, rot };
 
     if (this._collides(piece.matrix, piece.x, piece.y)) {
       this.current = piece;
@@ -230,16 +272,17 @@ export class TetrisEngine {
     this._ensureQueue();
     let idx = 0;
     if (avoidType) {
-      const altIdx = this.queue.findIndex((t) => t !== avoidType);
+      const altIdx = this.queue.findIndex((item) => item.type !== avoidType);
       if (altIdx > 0) idx = altIdx;
     }
-    const [nextType] = this.queue.splice(idx, 1);
+    const [nextEntry] = this.queue.splice(idx, 1);
     this._ensureQueue();
-    return this._spawnPiece(nextType);
+    return this._spawnPiece(nextEntry);
   }
 
   getNextPiece() {
-    return this.queue[0] || null;
+    const next = this.queue[0];
+    return next ? { type: next.type, rot: next.rot } : null;
   }
 
   _collides(matrix, px, py) {
@@ -298,12 +341,14 @@ export class TetrisEngine {
     const fromRot = this.current.rot;
     const toRot = (fromRot + (dir === 1 ? 1 : 3)) % 4;
     const rotated = rotateMatrix(this.current.matrix, dir);
+    const rotMinY = getMinFilledY(rotated);
     const kickTable = this.current.type === 'I' ? I_KICKS : JLSTZ_KICKS;
     const kicks = kickTable[`${fromRot}>${toRot}`] || [[0, 0]];
 
     for (const [kx, ky] of kicks) {
       const nx = this.current.x + kx;
-      const ny = this.current.y + ky;
+      // Keep rotated blocks inside the visible top border (row >= 0) when rotating right at spawn
+      const ny = Math.max(this.current.y + ky, -rotMinY);
       if (!this._collides(rotated, nx, ny)) {
         const movedDown = ny > this.current.y;
         this.current.matrix = rotated;
@@ -487,8 +532,8 @@ export class TetrisEngine {
       version: 1,
       seed: this.seed,
       board: this.board.map((row) => [...row]),
-      queue: [...this.queue],
-      bag: [...this.bag],
+      queue: this.queue.map((item) => ({ type: item.type, rot: item.rot })),
+      bag: this.bag.map((item) => ({ type: item.type, rot: item.rot })),
       lastBagPiece: this.lastBagPiece,
       lastLockedType: this.lastLockedType,
       current: {
@@ -522,10 +567,10 @@ export class TetrisEngine {
     this.rng = createRng(this.seed ^ ((Number(snapshot.lines) || 0) * 2654435761));
     this.board = cleanBoard;
     this.queue = Array.isArray(snapshot.queue)
-      ? snapshot.queue.filter((t) => PIECE_TYPES.includes(t))
+      ? snapshot.queue.map(normalizeQueueEntry).filter(Boolean)
       : [];
     this.bag = Array.isArray(snapshot.bag)
-      ? snapshot.bag.filter((t) => PIECE_TYPES.includes(t))
+      ? snapshot.bag.map(normalizeQueueEntry).filter(Boolean)
       : [];
     this.lastBagPiece = PIECE_TYPES.includes(snapshot.lastBagPiece) ? snapshot.lastBagPiece : null;
     this.lastLockedType = PIECE_TYPES.includes(snapshot.lastLockedType)

@@ -6,7 +6,8 @@ import {
   TetrisEngine,
   calculateLineScore,
   createEmptyBoard,
-  getDropIntervalMs
+  getDropIntervalMs,
+  getRotatedShape
 } from './tetris-core.js';
 import {
   clearLeaderboard,
@@ -79,6 +80,41 @@ test('advances level every 10 cleared lines starting from 0', () => {
   assert.equal(engine.score, 40);
   assert.equal(engine.lines, 10);
   assert.equal(engine.level, 1);
+});
+
+test('pieces spawn with random rotations and exactly match the Next preview orientation', () => {
+  const engine = new TetrisEngine({ seed: 20261229 });
+  const seenRotations = new Set();
+
+  for (let i = 0; i < 80; i++) {
+    if (engine.current.type !== 'O') {
+      seenRotations.add(engine.current.rot);
+    }
+    // Verify top-most occupied row of newly spawned piece is flush with board row 0
+    let minBoardY = BOARD_HEIGHT;
+    for (let my = 0; my < engine.current.matrix.length; my++) {
+      for (let mx = 0; mx < engine.current.matrix[my].length; mx++) {
+        if (engine.current.matrix[my][mx]) {
+          minBoardY = Math.min(minBoardY, engine.current.y + my);
+        }
+      }
+    }
+    assert.equal(minBoardY, 0);
+
+    const preview = engine.getNextPiece();
+    assert.ok(preview && typeof preview.type === 'string' && Number.isInteger(preview.rot));
+
+    engine.board = createEmptyBoard();
+    engine.hardDrop();
+
+    // Newly spawned active piece must match both the type AND rotation shown in Next preview
+    assert.equal(engine.current.type, preview.type);
+    assert.equal(engine.current.rot, preview.rot);
+    assert.deepEqual(engine.current.matrix, getRotatedShape(preview.type, preview.rot));
+  }
+
+  // Across 80 pieces, all 4 rotation orientations (0, 1, 2, 3) must appear
+  assert.deepEqual([...seenRotations].sort(), [0, 1, 2, 3]);
 });
 
 test('never spawns two identical pieces consecutively across 7-bag boundaries', () => {
@@ -197,5 +233,5 @@ test('serializeSession and restoreSession preserve full active game state', () =
   assert.equal(b.current.x, a.current.x);
   assert.equal(b.current.y, a.current.y);
   assert.equal(b.current.rot, a.current.rot);
-  assert.equal(b.getNextPiece(), a.getNextPiece());
+  assert.deepEqual(b.getNextPiece(), a.getNextPiece());
 });

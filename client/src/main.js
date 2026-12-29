@@ -5,8 +5,8 @@ import {
   BOARD_WIDTH,
   BOARD_HEIGHT,
   PIECE_COLORS,
-  SHAPES,
-  TetrisEngine
+  TetrisEngine,
+  getRotatedShape
 } from '@shared/tetris-core.js';
 import {
   MAX_LEADERBOARD_ENTRIES,
@@ -1463,13 +1463,17 @@ function drawFlatCell(ctx, x, y, size, color, ghost = false, pad = 1.5) {
   }
 }
 
-function renderNextPiece(type) {
+function renderNextPiece(nextEntry) {
   nextCtx.clearRect(0, 0, nextCanvas.width, nextCanvas.height);
+  if (!nextEntry) return;
+  const type = typeof nextEntry === 'object' ? nextEntry.type : nextEntry;
+  const rot = typeof nextEntry === 'object' ? nextEntry.rot : 0;
   if (!type) return;
+
   const palette = getActiveThemeMeta(settings.theme).canvas;
-  const shape = SHAPES[type];
+  const shape = getRotatedShape(type, rot);
+  if (!shape.length) return;
   const color = palette.pieces[type] || PIECE_COLORS[type];
-  const cellSize = 18;
 
   let minX = shape[0].length;
   let maxX = -1;
@@ -1485,10 +1489,16 @@ function renderNextPiece(type) {
       }
     }
   }
-  const w = (maxX - minX + 1) * cellSize;
-  const h = (maxY - minY + 1) * cellSize;
-  const startX = Math.max(0, (nextCanvas.width - w) / 2) - minX * cellSize;
-  const startY = Math.max(0, (nextCanvas.height - h) / 2) - minY * cellSize;
+  const cols = maxX - minX + 1;
+  const rows = maxY - minY + 1;
+  const cellSize = Math.min(
+    18,
+    Math.floor(Math.min((nextCanvas.width - 4) / cols, (nextCanvas.height - 4) / rows))
+  );
+  const w = cols * cellSize;
+  const h = rows * cellSize;
+  const startX = Math.round(Math.max(0, (nextCanvas.width - w) / 2) - minX * cellSize);
+  const startY = Math.round(Math.max(0, (nextCanvas.height - h) / 2) - minY * cellSize);
 
   nextCtx.fillStyle = color;
   for (let y = 0; y < shape.length; y++) {
