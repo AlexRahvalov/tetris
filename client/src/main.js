@@ -73,19 +73,23 @@ const THEME_OPTIONS = [
   {
     id: 'light',
     label: 'Светлая',
-    systemBg: '#F2EEE4',
+    tech: 'Дневная',
+    note: 'Тёплый бумажный фон и контрастные фигуры',
+    systemBg: '#F2EDE2',
     isLight: true,
     canvas: {
-      field: '#fffdf8',
-      grid: '#f1ece1',
-      watermark: '#ece6d9',
-      flash: '#17150f',
+      field: '#fffef9',
+      grid: '#ebe5d8',
+      watermark: '#e8e2d4',
+      flash: '#171610',
       pieces: PIECE_COLORS
     }
   },
   {
     id: 'dark',
     label: 'Тёмная',
+    tech: 'Ночная',
+    note: 'Мягкий графитовый фон для игры вечером',
     systemBg: '#17171A',
     isLight: false,
     canvas: {
@@ -107,6 +111,8 @@ const THEME_OPTIONS = [
   {
     id: 'amoled',
     label: 'AMOLED',
+    tech: 'Чистый #000',
+    note: 'Абсолютно чёрный экран для экономии заряда OLED',
     systemBg: '#000000',
     isLight: false,
     canvas: {
@@ -132,17 +138,48 @@ function getActiveThemeMeta(themeId) {
 }
 
 const SENSITIVITY_OPTIONS = [
-  { value: 0.65, label: '0.65× (точно)' },
-  { value: 0.8, label: '0.8× (плавно)' },
-  { value: 1.0, label: '1.0× (норма)' },
-  { value: 1.2, label: '1.2× (быстро)' }
+  {
+    value: 0.8,
+    label: 'Плавно',
+    tech: '0.8×',
+    note: 'Сдвиг точнее, но вести палец дольше'
+  },
+  {
+    value: 1.0,
+    label: 'Норма',
+    tech: '1.0×',
+    note: 'Фигура сдвигается вслед за пальцем'
+  },
+  {
+    value: 1.2,
+    label: 'Быстро',
+    tech: '1.2×',
+    note: 'Короткое движение уводит фигуру дальше'
+  }
 ];
 
 const HARD_DROP_PRESETS = [
-  { dist: 32, vel: 420, label: '32 dp · 420/с (норма)' },
-  { dist: 26, vel: 320, label: '26 dp · 320/с (лёгкий)' },
-  { dist: 42, vel: 580, label: '42 dp · 580/с (строгий)' },
-  { dist: 54, vel: 750, label: '54 dp · 750/с (резкий)' }
+  {
+    dist: 30,
+    vel: 420,
+    label: 'Лёгкий',
+    tech: '30 dp · 420/с',
+    note: 'Срабатывает от короткого свайпа вниз'
+  },
+  {
+    dist: 36,
+    vel: 500,
+    label: 'Средний',
+    tech: '36 dp · 500/с',
+    note: 'Нужен уверенный свайп вниз'
+  },
+  {
+    dist: 42,
+    vel: 580,
+    label: 'Строгий',
+    tech: '42 dp · 580/с',
+    note: 'Только резкий свайп: меньше случайных сбросов'
+  }
 ];
 
 function loadSettings() {
@@ -210,16 +247,17 @@ function applyTheme(themeId) {
     metaThemeColor.setAttribute('content', meta.systemBg);
   }
 
-  document.querySelectorAll('.theme-chip').forEach((chip) => {
-    const active = chip.dataset.themeChoice === meta.id;
-    chip.classList.toggle('active', active);
-    chip.setAttribute('aria-checked', String(active));
+  document.querySelectorAll('[data-theme-choice]').forEach((btn) => {
+    const active = btn.dataset.themeChoice === meta.id;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', String(active));
+    if (btn.classList.contains('seg-btn')) {
+      btn.setAttribute('tabindex', active ? '0' : '-1');
+    }
   });
 
-  const valThemeEl = $('val-theme');
-  if (valThemeEl) {
-    valThemeEl.textContent = meta.label;
-  }
+  if ($('tech-theme')) $('tech-theme').textContent = meta.tech;
+  if ($('note-theme')) $('note-theme').textContent = meta.note;
 
   if (Capacitor.isNativePlatform()) {
     AppUpdater.setSystemTheme({
@@ -257,10 +295,8 @@ const state = {
   authPollTimer: null,
   authPollingBusy: false,
   tgWidgetMounted: false,
-  resetConfirmArmed: false,
-  resetConfirmTimer: null,
-  logoutConfirmArmed: false,
-  logoutConfirmTimer: null,
+  sheetMode: null, // 'nickname' | 'updates' | 'clear' | 'logout'
+  sheetReturnFocus: null,
   updateInfo: null,
   rafId: 0,
   lastTick: 0,
@@ -300,8 +336,7 @@ const screens = {
   home: $('screen-home'),
   game: $('screen-game'),
   leaders: $('screen-leaders'),
-  settings: $('screen-settings'),
-  updates: $('screen-updates')
+  settings: $('screen-settings')
 };
 
 const boardCanvas = $('canvas-board');
@@ -356,6 +391,9 @@ function fitBoardCanvas() {
 }
 
 function showScreen(name) {
+  if (state.sheetMode) {
+    closeBottomSheet(false);
+  }
   for (const [key, el] of Object.entries(screens)) {
     el.classList.toggle('active', key === name);
   }
@@ -370,8 +408,6 @@ function showScreen(name) {
     renderLeaderboard();
   } else if (name === 'settings') {
     renderSettings();
-  } else if (name === 'updates') {
-    renderUpdatesScreen();
   }
 }
 
@@ -581,6 +617,7 @@ function renderHomeSummary() {
 net.onAuthChange((user) => {
   if (!user) {
     stopGameLoop();
+    closeBottomSheet(false);
     closeLobbyOverlay(true);
     hidePoster();
     showScreen('auth');
@@ -791,31 +828,78 @@ async function renderLeaderboard() {
   }
 }
 
+function setSwitchRowState(id, checked) {
+  const btn = $(id);
+  if (btn) {
+    btn.setAttribute('aria-checked', String(Boolean(checked)));
+  }
+}
+
 function renderSettings() {
   const themeMeta = getActiveThemeMeta(settings.theme);
-  const sensOpt =
-    SENSITIVITY_OPTIONS.find((o) => o.value === settings.sensitivity) ||
-    SENSITIVITY_OPTIONS.find((o) => o.value === 1.0) ||
-    SENSITIVITY_OPTIONS[2];
-  const hdOpt = HARD_DROP_PRESETS[settings.hardDropPreset] || HARD_DROP_PRESETS[0];
-  if ($('val-theme')) $('val-theme').textContent = themeMeta.label;
-  $('val-nickname').textContent = `${net.user?.displayName || 'Игрок'} ✎`;
-  $('val-sensitivity').textContent = sensOpt.label;
-  $('val-harddrop').textContent = hdOpt.label;
-  $('val-sound').textContent = settings.sound ? 'Вкл' : 'Выкл';
-  $('val-vibration').textContent = settings.vibration ? 'Вкл' : 'Выкл';
-  $('val-buttons').textContent = settings.showButtons ? 'Вкл' : 'Выкл';
-  $('val-ghost').textContent = settings.showGhost ? 'Вкл' : 'Выкл';
-  $('val-channel-summary').textContent =
-    settings.updateChannel === UPDATE_CHANNELS.PRERELEASE ? 'Предрелизы →' : 'Стабильная →';
+  let sensIdx = SENSITIVITY_OPTIONS.findIndex((o) => o.value === settings.sensitivity);
+  if (sensIdx < 0) sensIdx = 1;
+  const sensOpt = SENSITIVITY_OPTIONS[sensIdx];
 
+  const hdIdx =
+    settings.hardDropPreset >= 0 && settings.hardDropPreset < HARD_DROP_PRESETS.length
+      ? settings.hardDropPreset
+      : 0;
+  const hdOpt = HARD_DROP_PRESETS[hdIdx];
+
+  // Profile card
+  $('val-nickname').textContent = net.user?.displayName || 'Игрок';
+  if ($('val-auth-status')) {
+    $('val-auth-status').textContent = net.user?.tgUsername
+      ? `Вход через Telegram · @${net.user.tgUsername}`
+      : 'Вход выполнен через Telegram';
+  }
+
+  // Group: Оформление (Theme Segmented)
+  if ($('tech-theme')) $('tech-theme').textContent = themeMeta.tech;
+  if ($('note-theme')) $('note-theme').textContent = themeMeta.note;
+  document.querySelectorAll('#seg-theme .seg-btn').forEach((btn) => {
+    const active = btn.dataset.themeChoice === themeMeta.id;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', String(active));
+    btn.setAttribute('tabindex', active ? '0' : '-1');
+  });
+
+  // Group: Управление (Sensitivity & Hard Drop Segmented + Buttons Switch)
+  $('tech-sensitivity').textContent = sensOpt.tech;
+  $('note-sensitivity').textContent = sensOpt.note;
+  document.querySelectorAll('#seg-sensitivity .seg-btn').forEach((btn) => {
+    const active = Number(btn.dataset.sensIdx) === sensIdx;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', String(active));
+    btn.setAttribute('tabindex', active ? '0' : '-1');
+  });
+
+  $('tech-harddrop').textContent = hdOpt.tech;
+  $('note-harddrop').textContent = hdOpt.note;
+  document.querySelectorAll('#seg-harddrop .seg-btn').forEach((btn) => {
+    const active = Number(btn.dataset.dropIdx) === hdIdx;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', String(active));
+    btn.setAttribute('tabindex', active ? '0' : '-1');
+  });
+
+  setSwitchRowState('btn-toggle-buttons', settings.showButtons);
+
+  // Group: Игра (Switches)
+  setSwitchRowState('btn-toggle-vibration', settings.vibration);
+  setSwitchRowState('btn-toggle-sound', settings.sound);
+  setSwitchRowState('btn-toggle-ghost', settings.showGhost);
+
+  // Group: Система
   const batteryBtn = $('btn-battery-opt');
   if (batteryBtn) {
     if (Capacitor.isNativePlatform()) {
       batteryBtn.classList.remove('hidden');
-      const valEl = $('val-battery-opt');
-      valEl.textContent = state.batteryIgnoring ? 'Разрешена' : 'Снять лимит →';
-      valEl.classList.toggle('accent-blue', !state.batteryIgnoring);
+      batteryBtn.disabled = state.batteryIgnoring;
+      $('val-battery-opt').textContent = state.batteryIgnoring ? 'Разрешена' : 'Разрешить';
+      $('wrap-battery-val')?.classList.toggle('is-action', !state.batteryIgnoring);
+      $('icon-battery-arrow')?.classList.toggle('hidden', state.batteryIgnoring);
     } else {
       batteryBtn.classList.add('hidden');
     }
@@ -825,12 +909,47 @@ function renderSettings() {
   if (appLinksBtn) {
     if (Capacitor.isNativePlatform()) {
       appLinksBtn.classList.remove('hidden');
-      const valEl = $('val-applinks-opt');
-      valEl.textContent = state.appLinksEnabled ? 'В игре' : 'Включить →';
-      valEl.classList.toggle('accent-blue', !state.appLinksEnabled);
+      $('val-applinks-opt').textContent = state.appLinksEnabled ? 'В игре' : 'Включить';
+      if ($('note-applinks-opt')) {
+        $('note-applinks-opt').textContent = state.appLinksEnabled
+          ? 'Ссылки открываются сразу в игре'
+          : 'Открывать ссылки сразу в игре';
+      }
+      $('wrap-applinks-val')?.classList.toggle('is-action', !state.appLinksEnabled);
+      $('icon-applinks-arrow')?.classList.toggle('hidden', state.appLinksEnabled);
     } else {
       appLinksBtn.classList.add('hidden');
     }
+  }
+
+  $('val-channel-summary').textContent =
+    settings.updateChannel === UPDATE_CHANNELS.PRERELEASE ? 'Предрелизы' : 'Стабильные';
+  const updatesRowNote = $('note-updates-row');
+  if (updatesRowNote) {
+    const hasMatch =
+      state.updateInfo && state.updateInfo.channel === settings.updateChannel;
+    if (hasMatch) {
+      updatesRowNote.textContent = `Доступна версия v${state.updateInfo.version}`;
+      updatesRowNote.classList.remove('hidden');
+    } else {
+      updatesRowNote.classList.add('hidden');
+    }
+  }
+
+  const verEl = $('app-version');
+  if (verEl && typeof __APP_VERSION__ !== 'undefined') {
+    verEl.textContent = `v${__APP_VERSION__}`;
+  }
+
+  // Group: Сброс и выход
+  const hasRecords = loadLeaderboard().length > 0;
+  const resetBtn = $('btn-reset-records');
+  if (resetBtn) {
+    resetBtn.disabled = !hasRecords;
+    $('reset-records-note').textContent = hasRecords
+      ? 'Топ-10 на этом устройстве'
+      : 'Список рекордов пуст';
+    $('icon-reset-cross')?.classList.toggle('hidden', !hasRecords);
   }
 }
 
@@ -874,20 +993,22 @@ async function refreshBatteryOptimizationStatus(autoPromptOnFirstLaunch = false)
   }
 }
 
-function renderUpdatesScreen() {
-  const ver = typeof __APP_VERSION__ !== 'undefined' ? `v${__APP_VERSION__}` : '';
-  $('updates-current-version').textContent = ver ? `Текущая: ${ver}` : '';
-
-  document.querySelectorAll('.channel-card').forEach((card) => {
+function renderUpdatesSheet() {
+  document.querySelectorAll('.sheet-channel-option').forEach((card) => {
     const active = card.dataset.channel === settings.updateChannel;
     card.classList.toggle('active', active);
-    card.setAttribute('aria-checked', String(active));
+    card.setAttribute('aria-pressed', String(active));
   });
 
   const installBtn = $('btn-install-update');
+  const checkBtn = $('btn-check-update');
   const statusEl = $('updates-status');
-  if (state.updateInfo && state.updateInfo.channel === settings.updateChannel) {
+  const hasMatchingUpdate =
+    Boolean(state.updateInfo) && state.updateInfo.channel === settings.updateChannel;
+
+  if (hasMatchingUpdate) {
     installBtn.classList.remove('hidden');
+    checkBtn.classList.add('hidden');
     $('btn-install-update-text').textContent = `Установить v${state.updateInfo.version}`;
     statusEl.classList.add('has-update');
     statusEl.textContent = `Доступна новая версия v${state.updateInfo.version} (${
@@ -895,7 +1016,80 @@ function renderUpdatesScreen() {
     }).`;
   } else {
     installBtn.classList.add('hidden');
+    checkBtn.classList.remove('hidden');
     statusEl.classList.remove('has-update');
+  }
+}
+
+function openBottomSheet(mode) {
+  state.sheetReturnFocus =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  state.sheetMode = mode;
+
+  const root = $('sheet-root');
+  const nickPanel = $('sheet-nickname');
+  const updatesPanel = $('sheet-updates');
+  const confirmPanel = $('sheet-confirm');
+
+  nickPanel.classList.toggle('hidden', mode !== 'nickname');
+  updatesPanel.classList.toggle('hidden', mode !== 'updates');
+  confirmPanel.classList.toggle('hidden', mode !== 'clear' && mode !== 'logout');
+
+  root.classList.remove('hidden');
+  root.setAttribute('aria-hidden', 'false');
+
+  if (screens.settings.classList.contains('active')) {
+    $('settings-page-wrap')?.setAttribute('inert', '');
+  }
+
+  if (mode === 'nickname') {
+    const input = $('sheet-nick-input');
+    const note = $('sheet-nick-note');
+    input.value = net.user?.nickname || net.user?.displayName || '';
+    input.classList.remove('is-invalid');
+    note.classList.remove('is-error');
+    note.textContent = 'Его видят другие игроки в лидерборде';
+    setTimeout(() => {
+      input.focus();
+      input.select();
+    }, 30);
+  } else if (mode === 'updates') {
+    renderUpdatesSheet();
+    setTimeout(() => {
+      const activeOpt = document.querySelector('.sheet-channel-option.active');
+      activeOpt?.focus();
+    }, 30);
+  } else if (mode === 'clear') {
+    $('sheet-confirm-title').textContent = 'Очистить личные рекорды?';
+    $('sheet-confirm-text').textContent =
+      'Топ-10 результатов на этом устройстве будет удалён. Общий рейтинг в сети останется.';
+    $('btn-sheet-confirm-action').textContent = 'Очистить';
+    setTimeout(() => $('btn-sheet-confirm-action').focus(), 30);
+  } else if (mode === 'logout') {
+    $('sheet-confirm-title').textContent = 'Выйти из аккаунта?';
+    $('sheet-confirm-text').textContent =
+      'Онлайн-рейтинг и синхронизация остановятся до нового входа через Telegram.';
+    $('btn-sheet-confirm-action').textContent = 'Выйти';
+    setTimeout(() => $('btn-sheet-confirm-action').focus(), 30);
+  }
+}
+
+function closeBottomSheet(restoreFocus = true) {
+  if (!state.sheetMode) return;
+  const prevFocus = state.sheetReturnFocus;
+  state.sheetMode = null;
+  state.sheetReturnFocus = null;
+
+  const root = $('sheet-root');
+  root.classList.add('hidden');
+  root.setAttribute('aria-hidden', 'true');
+  $('sheet-nickname').classList.add('hidden');
+  $('sheet-updates').classList.add('hidden');
+  $('sheet-confirm').classList.add('hidden');
+  $('settings-page-wrap')?.removeAttribute('inert');
+
+  if (restoreFocus && prevFocus && typeof prevFocus.focus === 'function') {
+    prevFocus.focus();
   }
 }
 
@@ -2139,6 +2333,7 @@ async function runUpdateCheck(manual = false) {
       $('update-banner').classList.remove('hidden');
 
       installBtn.classList.remove('hidden');
+      $('btn-check-update')?.classList.add('hidden');
       $('btn-install-update-text').textContent = `Установить v${info.version}`;
       statusEl.classList.add('has-update');
       statusEl.textContent = `Найдена новая версия v${info.version} (${
@@ -2148,12 +2343,16 @@ async function runUpdateCheck(manual = false) {
       state.updateInfo = null;
       $('update-banner').classList.add('hidden');
       installBtn.classList.add('hidden');
+      $('btn-check-update')?.classList.remove('hidden');
       statusEl.classList.remove('has-update');
       if (manual) {
         statusEl.textContent = info.latestInChannel
           ? `У вас актуальная версия для выбранного канала (v${__APP_VERSION__}).`
           : `В стабильной ветке пока нет более новых релизов (сейчас установлена v${__APP_VERSION__}).`;
       }
+    }
+    if (screens.settings.classList.contains('active')) {
+      renderSettings();
     }
   } catch {
     if (manual) {
@@ -2238,7 +2437,7 @@ $('btn-home-new').addEventListener('click', startSoloGame);
 $('btn-home-ranked').addEventListener('click', openRankedSearchLobby);
 $('btn-home-create-room').addEventListener('click', openCreateRoomLobby);
 $('btn-home-join-room').addEventListener('click', () => openJoinRoomLobby(''));
-$('btn-home-profile').addEventListener('click', openNicknameLobby);
+$('btn-home-profile').addEventListener('click', () => openBottomSheet('nickname'));
 
 $('btn-home-leaders').addEventListener('click', () => {
   state.leadersReturnTo = 'home';
@@ -2275,30 +2474,91 @@ function syncGestureConfig() {
   });
 }
 
-$('btn-edit-nickname').addEventListener('click', openNicknameLobby);
+$('btn-edit-nickname').addEventListener('click', () => openBottomSheet('nickname'));
 
 function setThemePreference(nextThemeId) {
   applyTheme(nextThemeId);
   saveSettings(settings);
+  if (screens.settings.classList.contains('active')) {
+    renderSettings();
+  }
   if (screens.game.classList.contains('active')) {
     renderBoard();
   }
 }
 
-document.querySelectorAll('.theme-chip').forEach((chip) => {
-  chip.addEventListener('click', () => {
-    setThemePreference(chip.dataset.themeChoice);
+document.querySelectorAll('[data-theme-choice]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    setThemePreference(btn.dataset.themeChoice);
   });
 });
 
-$('btn-cycle-theme')?.addEventListener('click', () => {
-  const idx = THEME_OPTIONS.findIndex((t) => t.id === settings.theme);
-  const next = THEME_OPTIONS[(idx + 1) % THEME_OPTIONS.length];
-  setThemePreference(next.id);
+function attachSegmentedKeyboardNav(containerId, onSelectIndex) {
+  const container = $(containerId);
+  if (!container) return;
+  container.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+    const buttons = Array.from(container.querySelectorAll('.seg-btn'));
+    if (!buttons.length) return;
+    const cur = buttons.findIndex((b) => b.classList.contains('active'));
+    const idx = cur >= 0 ? cur : 0;
+    const nextIdx =
+      e.key === 'ArrowRight'
+        ? (idx + 1) % buttons.length
+        : (idx - 1 + buttons.length) % buttons.length;
+    e.preventDefault();
+    onSelectIndex(nextIdx);
+    buttons[nextIdx]?.focus();
+  });
+}
+
+attachSegmentedKeyboardNav('seg-theme', (idx) => {
+  const opt = THEME_OPTIONS[idx];
+  if (opt) setThemePreference(opt.id);
+});
+
+attachSegmentedKeyboardNav('seg-sensitivity', (idx) => {
+  const opt = SENSITIVITY_OPTIONS[idx];
+  if (!opt) return;
+  settings.sensitivity = opt.value;
+  saveSettings(settings);
+  syncGestureConfig();
+  renderSettings();
+});
+
+attachSegmentedKeyboardNav('seg-harddrop', (idx) => {
+  if (idx < 0 || idx >= HARD_DROP_PRESETS.length) return;
+  settings.hardDropPreset = idx;
+  saveSettings(settings);
+  syncGestureConfig();
+  renderSettings();
+});
+
+document.querySelectorAll('#seg-sensitivity .seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const idx = Number(btn.dataset.sensIdx);
+    const opt = SENSITIVITY_OPTIONS[idx];
+    if (!opt) return;
+    settings.sensitivity = opt.value;
+    saveSettings(settings);
+    syncGestureConfig();
+    renderSettings();
+  });
+});
+
+document.querySelectorAll('#seg-harddrop .seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const idx = Number(btn.dataset.dropIdx);
+    if (idx < 0 || idx >= HARD_DROP_PRESETS.length) return;
+    settings.hardDropPreset = idx;
+    saveSettings(settings);
+    syncGestureConfig();
+    renderSettings();
+  });
 });
 
 $('btn-battery-opt')?.addEventListener('click', async () => {
-  if (!Capacitor.isNativePlatform()) return;
+  if (!Capacitor.isNativePlatform() || state.batteryIgnoring) return;
   try {
     await AppUpdater.requestIgnoreBatteryOptimizations();
     setTimeout(() => refreshBatteryOptimizationStatus(false), 800);
@@ -2334,22 +2594,6 @@ $('btn-close-applinks')?.addEventListener('click', () => {
   }
 });
 
-$('btn-cycle-sensitivity').addEventListener('click', () => {
-  const idx = SENSITIVITY_OPTIONS.findIndex((o) => o.value === settings.sensitivity);
-  const next = SENSITIVITY_OPTIONS[(idx + 1) % SENSITIVITY_OPTIONS.length];
-  settings.sensitivity = next.value;
-  saveSettings(settings);
-  syncGestureConfig();
-  renderSettings();
-});
-
-$('btn-cycle-harddrop').addEventListener('click', () => {
-  settings.hardDropPreset = (settings.hardDropPreset + 1) % HARD_DROP_PRESETS.length;
-  saveSettings(settings);
-  syncGestureConfig();
-  renderSettings();
-});
-
 $('btn-toggle-sound').addEventListener('click', () => {
   settings.sound = !settings.sound;
   sfx.muted = !settings.sound;
@@ -2376,10 +2620,51 @@ $('btn-toggle-ghost').addEventListener('click', () => {
   renderSettings();
 });
 
-$('btn-open-updates').addEventListener('click', () => showScreen('updates'));
-$('btn-updates-back').addEventListener('click', () => showScreen('settings'));
+$('btn-open-updates').addEventListener('click', () => openBottomSheet('updates'));
 
-document.querySelectorAll('.channel-card').forEach((card) => {
+$('sheet-backdrop').addEventListener('click', () => closeBottomSheet(true));
+document.querySelectorAll('[data-close-sheet]').forEach((btn) => {
+  btn.addEventListener('click', () => closeBottomSheet(true));
+});
+
+$('sheet-nick-input').addEventListener('input', () => {
+  $('sheet-nick-input').classList.remove('is-invalid');
+  const note = $('sheet-nick-note');
+  note.classList.remove('is-error');
+  note.textContent = 'Его видят другие игроки в лидерборде';
+});
+
+$('form-sheet-nickname').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const input = $('sheet-nick-input');
+  const note = $('sheet-nick-note');
+  const saveBtn = $('btn-sheet-nick-save');
+  const trimmed = input.value.trim();
+
+  if (trimmed.length < 2) {
+    input.classList.add('is-invalid');
+    note.classList.add('is-error');
+    note.textContent = 'Минимум 2 символа';
+    input.focus();
+    return;
+  }
+
+  saveBtn.disabled = true;
+  try {
+    await net.updateNickname(trimmed);
+    closeBottomSheet(true);
+    renderSettings();
+    renderHomeSummary();
+  } catch (err) {
+    input.classList.add('is-invalid');
+    note.classList.add('is-error');
+    note.textContent = err?.message || 'Не удалось сохранить никнейм';
+  } finally {
+    saveBtn.disabled = false;
+  }
+});
+
+document.querySelectorAll('.sheet-channel-option').forEach((card) => {
   card.addEventListener('click', () => {
     const ch =
       card.dataset.channel === UPDATE_CHANNELS.PRERELEASE
@@ -2393,51 +2678,36 @@ document.querySelectorAll('.channel-card').forEach((card) => {
     $('updates-status').classList.remove('has-update');
     $('updates-status').textContent =
       ch === UPDATE_CHANNELS.PRERELEASE
-        ? 'Выбран канал предрелизных патчей. Нажмите «Проверить обновления».'
-        : 'Выбрана стабильная ветка. Нажмите «Проверить обновления».';
+        ? 'Выбран канал предрелизов. Нажмите «Проверить обновления».'
+        : 'Выбран канал стабильных версий. Нажмите «Проверить обновления».';
     renderSettings();
-    renderUpdatesScreen();
+    renderUpdatesSheet();
   });
 });
 
 $('btn-check-update').addEventListener('click', () => runUpdateCheck(true));
 
 $('btn-reset-records').addEventListener('click', () => {
-  if (!state.resetConfirmArmed) {
-    state.resetConfirmArmed = true;
-    $('reset-records-label').textContent = 'Нажмите ещё раз для очистки';
-    clearTimeout(state.resetConfirmTimer);
-    state.resetConfirmTimer = setTimeout(() => {
-      state.resetConfirmArmed = false;
-      $('reset-records-label').textContent = 'Очистить личные рекорды';
-    }, 3000);
-    return;
-  }
-  clearTimeout(state.resetConfirmTimer);
-  state.resetConfirmArmed = false;
-  clearLeaderboard();
-  state.lastNewRecordId = null;
-  $('reset-records-label').textContent = 'Личные рекорды очищены';
-  setTimeout(() => {
-    $('reset-records-label').textContent = 'Очистить личные рекорды';
-  }, 1600);
+  if (loadLeaderboard().length === 0) return;
+  openBottomSheet('clear');
 });
 
 $('btn-logout').addEventListener('click', () => {
-  if (!state.logoutConfirmArmed) {
-    state.logoutConfirmArmed = true;
-    $('logout-label').textContent = 'Нажмите ещё раз для выхода';
-    clearTimeout(state.logoutConfirmTimer);
-    state.logoutConfirmTimer = setTimeout(() => {
-      state.logoutConfirmArmed = false;
-      $('logout-label').textContent = 'Выйти из Telegram';
-    }, 3000);
-    return;
+  openBottomSheet('logout');
+});
+
+$('btn-sheet-confirm-action').addEventListener('click', () => {
+  const mode = state.sheetMode;
+  if (mode === 'clear') {
+    clearLeaderboard();
+    state.lastNewRecordId = null;
+    closeBottomSheet(true);
+    renderSettings();
+    renderHomeSummary();
+  } else if (mode === 'logout') {
+    closeBottomSheet(false);
+    net.logout();
   }
-  clearTimeout(state.logoutConfirmTimer);
-  state.logoutConfirmArmed = false;
-  $('logout-label').textContent = 'Выйти из Telegram';
-  net.logout();
 });
 
 $('btn-settings-back').addEventListener('click', () => showScreen('home'));
@@ -2532,6 +2802,10 @@ window.addEventListener('pagehide', () => {
 
 // Android Hardware / System Edge-Back handler invoked by MainActivity.java
 window.__handleAndroidBack = () => {
+  if (state.sheetMode) {
+    closeBottomSheet(true);
+    return 'handled';
+  }
   if (!$('lobby-overlay').classList.contains('hidden')) {
     closeLobbyOverlay(false);
     return 'handled';
@@ -2550,10 +2824,6 @@ window.__handleAndroidBack = () => {
     } else {
       pauseGame();
     }
-    return 'handled';
-  }
-  if (screens.updates.classList.contains('active')) {
-    showScreen('settings');
     return 'handled';
   }
   if (screens.settings.classList.contains('active')) {
@@ -2688,6 +2958,12 @@ gameScreen.addEventListener('pointercancel', (e) => {
 
 // --- Keyboard Controls ---
 window.addEventListener('keydown', (e) => {
+  if (e.code === 'Escape' && state.sheetMode) {
+    e.preventDefault();
+    closeBottomSheet(true);
+    return;
+  }
+
   if (e.target && e.target.tagName === 'INPUT') return;
 
   if (e.code === 'KeyP' || e.code === 'Escape') {

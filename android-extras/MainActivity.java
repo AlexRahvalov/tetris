@@ -19,7 +19,7 @@ import com.getcapacitor.BridgeActivity;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
-    private static final int PAPER_BG = Color.parseColor("#F2EEE4");
+    private static final int PAPER_BG = Color.parseColor("#F2EDE2");
     private static volatile String pendingDeepLink = null;
 
     public static synchronized String consumePendingDeepLink() {

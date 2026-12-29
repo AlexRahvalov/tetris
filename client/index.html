@@ -6,7 +6,7 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#f2eee4" />
+    <meta name="theme-color" content="#f2ede2" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <link rel="manifest" href="./manifest.json" />
@@ -369,9 +369,20 @@
         </div>
 
         <div class="sub-actions">
-          <button id="btn-leaders-back" class="action-row action-md">
+          <button id="btn-leaders-back" type="button" class="back-footer-btn">
+            <svg
+              aria-hidden="true"
+              width="26"
+              height="20"
+              viewBox="0 0 26 20"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.8"
+              class="icon-shrink"
+            >
+              <path d="M26 10H2.5M10.5 2l-8 8 8 8" />
+            </svg>
             <span>Назад</span>
-            <span class="arrow" aria-hidden="true">→</span>
           </button>
         </div>
 
@@ -381,134 +392,520 @@
         </button>
       </section>
 
-      <!-- SETTINGS SCREEN -->
+      <!-- SETTINGS SCREEN (Redesigned Grouped Layout + Bottom Sheets) -->
       <section id="screen-settings" class="screen" aria-label="Настройки">
-        <header class="sub-header">
-          <h2 class="sub-title">Настройки</h2>
-          <span id="app-version" class="muted-label">v0.2.1</span>
-        </header>
+        <div id="settings-page-wrap" class="settings-page-wrap">
+          <div class="settings-scroll">
+            <div class="settings-container">
+              <h1 class="settings-main-title">Настройки</h1>
 
-        <div class="settings-list">
-          <button id="btn-cycle-theme" class="action-row action-sm">
-            <span>Тема оформления</span>
-            <strong id="val-theme" class="setting-val">Светлая</strong>
-          </button>
-          <button id="btn-edit-nickname" class="action-row action-sm">
-            <span>Игровой никнейм</span>
-            <strong id="val-nickname" class="setting-val accent-blue">Игрок ✎</strong>
-          </button>
-          <button id="btn-battery-opt" class="action-row action-sm hidden">
-            <span>Работа в фоне (батарея)</span>
-            <strong id="val-battery-opt" class="setting-val accent-blue">Снять лимит →</strong>
-          </button>
-          <button id="btn-applinks-opt" class="action-row action-sm hidden">
-            <span>Ссылки tetris.rahvalov.by</span>
-            <strong id="val-applinks-opt" class="setting-val accent-blue">Включить →</strong>
-          </button>
-          <button id="btn-cycle-sensitivity" class="action-row action-sm">
-            <span>Чувствительность сдвига</span>
-            <strong id="val-sensitivity" class="setting-val">1.0× (1 кл.)</strong>
-          </button>
-          <button id="btn-cycle-harddrop" class="action-row action-sm">
-            <span>Жёсткий сброс (свайп)</span>
-            <strong id="val-harddrop" class="setting-val">40 dp · 800/с</strong>
-          </button>
-          <button id="btn-toggle-vibration" class="action-row action-sm">
-            <span>Вибрация</span>
-            <strong id="val-vibration" class="setting-val">Вкл</strong>
-          </button>
-          <button id="btn-toggle-sound" class="action-row action-sm">
-            <span>Звуковые эффекты</span>
-            <strong id="val-sound" class="setting-val">Вкл</strong>
-          </button>
-          <button id="btn-toggle-buttons" class="action-row action-sm">
-            <span>Кнопки на экране</span>
-            <strong id="val-buttons" class="setting-val">Вкл</strong>
-          </button>
-          <button id="btn-toggle-ghost" class="action-row action-sm">
-            <span>Тень падения фигуры</span>
-            <strong id="val-ghost" class="setting-val">Вкл</strong>
-          </button>
-          <button id="btn-open-updates" class="action-row action-sm">
-            <span>Обновления</span>
-            <strong id="val-channel-summary" class="setting-val">Стабильная →</strong>
-          </button>
-          <button id="btn-reset-records" class="action-row action-sm danger-text">
-            <span id="reset-records-label">Очистить личные рекорды</span>
-            <span aria-hidden="true">✕</span>
-          </button>
-          <button id="btn-logout" class="action-row action-sm danger-text">
-            <span id="logout-label">Выйти из Telegram</span>
-            <span aria-hidden="true">→</span>
-          </button>
-        </div>
+              <!-- Profile Block -->
+              <section aria-label="Профиль" class="settings-profile-card">
+                <div class="settings-profile-info">
+                  <p class="settings-profile-caption">Игровой никнейм</p>
+                  <p id="val-nickname" class="settings-profile-nick">Игрок</p>
+                  <p id="val-auth-status" class="settings-profile-caption">
+                    Вход выполнен через Telegram
+                  </p>
+                </div>
+                <button
+                  id="btn-edit-nickname"
+                  type="button"
+                  aria-label="Изменить никнейм"
+                  class="settings-edit-btn"
+                >
+                  Изменить
+                </button>
+              </section>
 
-        <div class="sub-actions">
-          <button id="btn-settings-back" class="action-row action-md">
-            <span>На главный экран</span>
-            <span class="arrow" aria-hidden="true">→</span>
-          </button>
+              <!-- Group: Оформление (3 Themes) -->
+              <section aria-label="Оформление" class="settings-group">
+                <h2 class="settings-group-title">
+                  <span aria-hidden="true" class="group-square sq-purple"></span>
+                  <span>Оформление</span>
+                </h2>
+                <div class="settings-group-body">
+                  <div class="seg-field">
+                    <div class="seg-header">
+                      <h3 id="lbl-seg-theme" class="seg-title">Тема игры</h3>
+                      <span id="tech-theme" class="seg-tech">Дневная</span>
+                    </div>
+                    <div
+                      id="seg-theme"
+                      class="seg-grid"
+                      role="radiogroup"
+                      aria-labelledby="lbl-seg-theme"
+                    >
+                      <button
+                        type="button"
+                        role="radio"
+                        class="seg-btn active"
+                        aria-checked="true"
+                        data-theme-choice="light"
+                      >
+                        Светлая
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        class="seg-btn"
+                        aria-checked="false"
+                        data-theme-choice="dark"
+                      >
+                        Тёмная
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        class="seg-btn"
+                        aria-checked="false"
+                        data-theme-choice="amoled"
+                      >
+                        AMOLED
+                      </button>
+                    </div>
+                    <p id="note-theme" aria-live="polite" class="seg-note">
+                      Тёплый бумажный фон и контрастные фигуры
+                    </p>
+                  </div>
+                </div>
+              </section>
+
+              <!-- Group: Управление -->
+              <section aria-label="Управление" class="settings-group">
+                <h2 class="settings-group-title">
+                  <span aria-hidden="true" class="group-square sq-cyan"></span>
+                  <span>Управление</span>
+                </h2>
+                <div class="settings-group-body">
+                  <!-- Sensitivity Segmented -->
+                  <div class="seg-field">
+                    <div class="seg-header">
+                      <h3 id="lbl-seg-sens" class="seg-title">Чувствительность сдвига</h3>
+                      <span id="tech-sensitivity" class="seg-tech">1.0×</span>
+                    </div>
+                    <div
+                      id="seg-sensitivity"
+                      class="seg-grid"
+                      role="radiogroup"
+                      aria-labelledby="lbl-seg-sens"
+                    >
+                      <button
+                        type="button"
+                        role="radio"
+                        class="seg-btn"
+                        aria-checked="false"
+                        data-sens-idx="0"
+                      >
+                        Плавно
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        class="seg-btn active"
+                        aria-checked="true"
+                        data-sens-idx="1"
+                      >
+                        Норма
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        class="seg-btn"
+                        aria-checked="false"
+                        data-sens-idx="2"
+                      >
+                        Быстро
+                      </button>
+                    </div>
+                    <p id="note-sensitivity" aria-live="polite" class="seg-note">
+                      Фигура сдвигается вслед за пальцем
+                    </p>
+                  </div>
+
+                  <!-- Hard Drop Segmented -->
+                  <div class="seg-field">
+                    <div class="seg-header">
+                      <h3 id="lbl-seg-drop" class="seg-title">Жёсткий сброс свайпом</h3>
+                      <span id="tech-harddrop" class="seg-tech">30 dp · 420/с</span>
+                    </div>
+                    <div
+                      id="seg-harddrop"
+                      class="seg-grid"
+                      role="radiogroup"
+                      aria-labelledby="lbl-seg-drop"
+                    >
+                      <button
+                        type="button"
+                        role="radio"
+                        class="seg-btn active"
+                        aria-checked="true"
+                        data-drop-idx="0"
+                      >
+                        Лёгкий
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        class="seg-btn"
+                        aria-checked="false"
+                        data-drop-idx="1"
+                      >
+                        Средний
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        class="seg-btn"
+                        aria-checked="false"
+                        data-drop-idx="2"
+                      >
+                        Строгий
+                      </button>
+                    </div>
+                    <p id="note-harddrop" aria-live="polite" class="seg-note">
+                      Срабатывает от короткого свайпа вниз
+                    </p>
+                  </div>
+
+                  <!-- Switch: On-screen buttons -->
+                  <button
+                    id="btn-toggle-buttons"
+                    type="button"
+                    role="switch"
+                    aria-checked="true"
+                    class="switch-row"
+                  >
+                    <span class="row-copy">
+                      <span class="row-title">Кнопки на экране</span>
+                      <span class="row-note">Показывать кнопки управления в игре</span>
+                    </span>
+                    <span aria-hidden="true" class="tetris-switch">
+                      <span class="tetris-switch-thumb"></span>
+                    </span>
+                  </button>
+                </div>
+              </section>
+
+              <!-- Group: Игра -->
+              <section aria-label="Игра" class="settings-group">
+                <h2 class="settings-group-title">
+                  <span aria-hidden="true" class="group-square sq-yellow"></span>
+                  <span>Игра</span>
+                </h2>
+                <div class="settings-group-body">
+                  <button
+                    id="btn-toggle-vibration"
+                    type="button"
+                    role="switch"
+                    aria-checked="true"
+                    class="switch-row"
+                  >
+                    <span class="row-copy">
+                      <span class="row-title">Вибрация</span>
+                    </span>
+                    <span aria-hidden="true" class="tetris-switch">
+                      <span class="tetris-switch-thumb"></span>
+                    </span>
+                  </button>
+
+                  <button
+                    id="btn-toggle-sound"
+                    type="button"
+                    role="switch"
+                    aria-checked="true"
+                    class="switch-row"
+                  >
+                    <span class="row-copy">
+                      <span class="row-title">Звуковые эффекты</span>
+                    </span>
+                    <span aria-hidden="true" class="tetris-switch">
+                      <span class="tetris-switch-thumb"></span>
+                    </span>
+                  </button>
+
+                  <button
+                    id="btn-toggle-ghost"
+                    type="button"
+                    role="switch"
+                    aria-checked="true"
+                    class="switch-row"
+                  >
+                    <span class="row-copy">
+                      <span class="row-title">Тень падения фигуры</span>
+                      <span class="row-note">Контур там, куда упадёт фигура</span>
+                    </span>
+                    <span aria-hidden="true" class="tetris-switch">
+                      <span class="tetris-switch-thumb"></span>
+                    </span>
+                  </button>
+                </div>
+              </section>
+
+              <!-- Group: Система -->
+              <section aria-label="Система" class="settings-group">
+                <h2 class="settings-group-title">
+                  <span aria-hidden="true" class="group-square sq-blue"></span>
+                  <span>Система</span>
+                </h2>
+                <div class="settings-group-body">
+                  <button id="btn-battery-opt" type="button" class="value-row hidden">
+                    <span class="row-copy">
+                      <span class="row-title">Работа в фоне (батарея)</span>
+                    </span>
+                    <span id="wrap-battery-val" class="value-row-right is-action">
+                      <span id="val-battery-opt">Разрешить</span>
+                      <svg
+                        id="icon-battery-arrow"
+                        aria-hidden="true"
+                        width="20"
+                        height="16"
+                        viewBox="0 0 20 16"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2.2"
+                        class="icon-shrink"
+                      >
+                        <path d="M0 8h18M11.5 1.5 18 8l-6.5 6.5" />
+                      </svg>
+                    </span>
+                  </button>
+
+                  <button id="btn-applinks-opt" type="button" class="value-row hidden">
+                    <span class="row-copy">
+                      <span class="row-title">Ссылки tetris.rahvalov.by</span>
+                      <span id="note-applinks-opt" class="row-note">
+                        Открывать ссылки сразу в игре
+                      </span>
+                    </span>
+                    <span id="wrap-applinks-val" class="value-row-right is-action">
+                      <span id="val-applinks-opt">Включить</span>
+                      <svg
+                        id="icon-applinks-arrow"
+                        aria-hidden="true"
+                        width="20"
+                        height="16"
+                        viewBox="0 0 20 16"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2.2"
+                        class="icon-shrink"
+                      >
+                        <path d="M0 8h18M11.5 1.5 18 8l-6.5 6.5" />
+                      </svg>
+                    </span>
+                  </button>
+
+                  <button id="btn-open-updates" type="button" class="value-row">
+                    <span class="row-copy">
+                      <span class="row-title">Обновления</span>
+                      <span id="note-updates-row" class="row-note hidden"></span>
+                    </span>
+                    <span class="value-row-right is-action">
+                      <span id="val-channel-summary">Стабильные</span>
+                      <svg
+                        aria-hidden="true"
+                        width="20"
+                        height="16"
+                        viewBox="0 0 20 16"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2.2"
+                        class="icon-shrink"
+                      >
+                        <path d="M0 8h18M11.5 1.5 18 8l-6.5 6.5" />
+                      </svg>
+                    </span>
+                  </button>
+
+                  <div class="value-row is-static">
+                    <span class="row-copy">
+                      <span class="row-title">Версия</span>
+                    </span>
+                    <span class="value-row-right">
+                      <span id="app-version">v0.2.2-dev.2</span>
+                    </span>
+                  </div>
+                </div>
+              </section>
+
+              <!-- Danger Section: Сброс и выход -->
+              <section aria-label="Сброс и выход" class="settings-danger-group">
+                <button id="btn-reset-records" type="button" class="danger-row">
+                  <span class="row-copy">
+                    <span id="reset-records-label" class="danger-row-title">
+                      Очистить личные рекорды
+                    </span>
+                    <span id="reset-records-note" class="row-note">
+                      Топ-10 на этом устройстве
+                    </span>
+                  </span>
+                  <svg
+                    id="icon-reset-cross"
+                    aria-hidden="true"
+                    width="16"
+                    height="16"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.2"
+                    class="icon-shrink"
+                  >
+                    <path d="m2 2 12 12M14 2 2 14" />
+                  </svg>
+                </button>
+
+                <button id="btn-logout" type="button" class="danger-row">
+                  <span id="logout-label" class="danger-row-title">Выйти из Telegram</span>
+                  <svg
+                    aria-hidden="true"
+                    width="20"
+                    height="16"
+                    viewBox="0 0 20 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.2"
+                    class="icon-shrink"
+                  >
+                    <path d="M0 8h18M11.5 1.5 18 8l-6.5 6.5" />
+                  </svg>
+                </button>
+              </section>
+            </div>
+          </div>
+
+          <div class="settings-footer-wrap">
+            <button id="btn-settings-back" type="button" class="back-footer-btn">
+              <svg
+                aria-hidden="true"
+                width="26"
+                height="20"
+                viewBox="0 0 26 20"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.8"
+                class="icon-shrink"
+              >
+                <path d="M26 10H2.5M10.5 2l-8 8 8 8" />
+              </svg>
+              <span>На главный экран</span>
+            </button>
+          </div>
         </div>
       </section>
 
-      <!-- UPDATES SECTION SCREEN -->
-      <section id="screen-updates" class="screen" aria-label="Обновления">
-        <header class="sub-header">
-          <h2 class="sub-title">Обновления</h2>
-          <span id="updates-current-version" class="muted-label">v0.2.1</span>
-        </header>
+      <!-- REUSABLE BOTTOM SHEETS (Nickname / Updates / Confirm Clear & Logout) -->
+      <div id="sheet-root" class="sheet-root hidden" aria-hidden="true">
+        <div id="sheet-backdrop" class="sheet-backdrop"></div>
 
-        <div class="updates-content">
-          <span class="section-caption">Канал обновлений</span>
+        <!-- 1. Nickname Sheet -->
+        <div
+          id="sheet-nickname"
+          class="sheet-panel hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="sheet-nick-title"
+        >
+          <h2 id="sheet-nick-title" class="sheet-title">Игровой никнейм</h2>
+          <form id="form-sheet-nickname">
+            <div class="sheet-body">
+              <input
+                id="sheet-nick-input"
+                type="text"
+                maxlength="20"
+                autocomplete="off"
+                spellcheck="false"
+                aria-label="Никнейм"
+                class="sheet-text-input"
+              />
+              <p id="sheet-nick-note" class="sheet-note">
+                Его видят другие игроки в лидерборде
+              </p>
+            </div>
+            <div class="sheet-cancel-wrap">
+              <button type="button" class="sheet-cancel-btn" data-close-sheet>Отмена</button>
+            </div>
+            <button id="btn-sheet-nick-save" type="submit" class="sheet-slab-btn sheet-slab-blue">
+              Сохранить
+            </button>
+          </form>
+        </div>
 
-          <div class="channel-group" role="radiogroup" aria-label="Канал обновлений">
+        <!-- 2. Updates Sheet -->
+        <div
+          id="sheet-updates"
+          class="sheet-panel hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="sheet-updates-title"
+        >
+          <h2 id="sheet-updates-title" class="sheet-title">Какие обновления получать</h2>
+          <div class="sheet-body sheet-channels-list">
             <button
-              class="channel-card active"
-              role="radio"
-              aria-checked="true"
+              type="button"
+              class="sheet-channel-option active"
               data-channel="stable"
+              aria-pressed="true"
             >
-              <div class="channel-head">
-                <strong class="channel-title">Стабильная ветка</strong>
-                <span class="channel-dot" aria-hidden="true"></span>
-              </div>
-              <span class="channel-desc">Только готовые релизы без тестовых сборок</span>
+              <span aria-hidden="true" class="sheet-channel-box"></span>
+              <span class="sheet-channel-copy">
+                <span class="sheet-channel-label">Стабильные</span>
+                <span class="sheet-channel-note">Только проверенные версии</span>
+              </span>
             </button>
 
             <button
-              class="channel-card"
-              role="radio"
-              aria-checked="false"
+              type="button"
+              class="sheet-channel-option"
               data-channel="prerelease"
+              aria-pressed="false"
             >
-              <div class="channel-head">
-                <strong class="channel-title">Предрелизные патчи</strong>
-                <span class="channel-dot" aria-hidden="true"></span>
-              </div>
-              <span class="channel-desc">Ранние сборки dev.N, тестовые патчи и релизы</span>
+              <span aria-hidden="true" class="sheet-channel-box"></span>
+              <span class="sheet-channel-copy">
+                <span class="sheet-channel-label">Предрелизы</span>
+                <span class="sheet-channel-note">Новое раньше, но возможны ошибки</span>
+              </span>
             </button>
+
+            <div id="updates-status" class="updates-status">
+              Выберите канал или проверьте наличие новой сборки на GitHub.
+            </div>
           </div>
 
-          <div id="updates-status" class="updates-status">
-            Нажмите «Проверить обновления», чтобы узнать о новых версиях в выбранном канале.
+          <div class="sheet-cancel-wrap">
+            <button type="button" class="sheet-cancel-btn" data-close-sheet>Отмена</button>
           </div>
-        </div>
 
-        <div class="sub-actions">
-          <button id="btn-install-update" class="action-row action-md accent-blue hidden">
+          <button
+            id="btn-install-update"
+            type="button"
+            class="sheet-slab-btn sheet-slab-blue hidden"
+          >
             <span id="btn-install-update-text">Установить обновление</span>
-            <span class="arrow" aria-hidden="true">→</span>
           </button>
-          <button id="btn-check-update" class="action-row action-md">
+          <button id="btn-check-update" type="button" class="sheet-slab-btn sheet-slab-blue">
             <span id="btn-check-update-text">Проверить обновления</span>
-            <span class="arrow" aria-hidden="true">→</span>
-          </button>
-          <button id="btn-updates-back" class="action-row action-sm">
-            <span>Назад в настройки</span>
-            <span class="arrow" aria-hidden="true">→</span>
           </button>
         </div>
-      </section>
+
+        <!-- 3. Confirm Sheet (Clear Records / Logout) -->
+        <div
+          id="sheet-confirm"
+          class="sheet-panel hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="sheet-confirm-title"
+        >
+          <h2 id="sheet-confirm-title" class="sheet-title">Подтверждение</h2>
+          <p id="sheet-confirm-text" class="sheet-confirm-text"></p>
+          <div class="sheet-cancel-wrap">
+            <button type="button" class="sheet-cancel-btn" data-close-sheet>Отмена</button>
+          </div>
+          <button id="btn-sheet-confirm-action" type="button" class="sheet-slab-btn sheet-slab-red">
+            Подтвердить
+          </button>
+        </div>
+      </div>
 
       <!-- LOBBY OVERLAY (Ranked Queue / 4-digit Room Host / 4-digit Room Join / Nickname) -->
       <section id="lobby-overlay" class="poster poster-paper hidden" role="dialog" aria-modal="true">
