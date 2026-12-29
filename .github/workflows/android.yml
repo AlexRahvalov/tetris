@@ -47,8 +47,8 @@ jobs:
           SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
 
-      - name: Run engine and leaderboard tests
-        run: node --test shared/tetris-core.test.js
+      - name: Run engine, gesture, and leaderboard tests
+        run: node --test shared/tetris-core.test.js shared/gestures.test.js
 
       - name: Install client dependencies
         working-directory: client

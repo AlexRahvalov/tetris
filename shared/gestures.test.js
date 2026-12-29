@@ -1,0 +1,192 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { GestureRecognizer } from './gestures.js';
+import { TetrisEngine } from './tetris-core.js';
+
+function createHarness(overrides = {}) {
+  const engine = new TetrisEngine({ seed: 42 });
+  const log = [];
+  let enabled = true;
+  let softActive = false;
+
+  const recognizer = new GestureRecognizer({
+    isEnabled: () => enabled,
+    getPieceId: () => engine.pieceSeq,
+    getCellSize: () => ({ width: 30, height: 30 }),
+    onMoveHorizontal: (dir) => {
+      const ok = engine.move(dir, 0);
+      if (ok) log.push(dir > 0 ? 'right' : 'left');
+      return ok;
+    },
+    onRotate: () => {
+      engine.rotate(1);
+      log.push('rotate');
+    },
+    onSoftDropStep: () => {
+      const ok = engine.softDropStep();
+      if (ok) log.push('soft_step');
+      return ok;
+    },
+    onSoftDropActive: (active) => {
+      softActive = active;
+      log.push(active ? 'soft_on' : 'soft_off');
+    },
+    onHardDrop: () => {
+      engine.hardDrop();
+      log.push('hard_drop');
+    },
+    ...overrides
+  });
+
+  return {
+    engine,
+    recognizer,
+    log,
+    isSoftActive: () => softActive,
+    setEnabled: (val) => {
+      enabled = val;
+    }
+  };
+}
+
+test('short stationary tap (<= 10dp, <= 200ms) rotates clockwise once', () => {
+  const { recognizer, log } = createHarness();
+  recognizer.pointerDown({ pointerId: 1, x: 100, y: 200, time: 0 });
+  recognizer.pointerMove({ pointerId: 1, x: 104, y: 203, time: 50 });
+  recognizer.pointerUp({ pointerId: 1, x: 104, y: 203, time: 120 });
+  assert.deepEqual(log, ['rotate']);
+});
+
+test('long press (> 200ms) or jitter (> 10dp) does NOT trigger false tap rotation', () => {
+  const { recognizer, log } = createHarness();
+  // Held too long (260ms)
+  recognizer.pointerDown({ pointerId: 1, x: 100, y: 200, time: 0 });
+  recognizer.pointerUp({ pointerId: 1, x: 101, y: 201, time: 260 });
+  assert.deepEqual(log, []);
+
+  // Moved > 10dp and returned back to start
+  recognizer.pointerDown({ pointerId: 2, x: 100, y: 200, time: 300 });
+  recognizer.pointerMove({ pointerId: 2, x: 114, y: 200, time: 340 });
+  recognizer.pointerMove({ pointerId: 2, x: 100, y: 200, time: 380 });
+  recognizer.pointerUp({ pointerId: 2, x: 100, y: 200, time: 410 });
+  assert.equal(log.includes('rotate'), false);
+});
+
+test('horizontal drag moves 1 column per 1 cellWidth and blocks walls cleanly', () => {
+  const { engine, recognizer, log } = createHarness();
+  const startCol = engine.current.x;
+  recognizer.pointerDown({ pointerId: 1, x: 150, y: 200, time: 0 });
+  // Move 2 cells right (60px with cellWidth=30)
+  recognizer.pointerMove({ pointerId: 1, x: 180, y: 205, time: 30 });
+  recognizer.pointerMove({ pointerId: 1, x: 210, y: 208, time: 60 });
+  recognizer.pointerUp({ pointerId: 1, x: 210, y: 208, time: 90 });
+
+  assert.equal(engine.current.x, startCol + 2);
+  assert.deepEqual(log, ['right', 'right']);
+
+  // Huge fast sweep far past left wall cannot skip collision checks
+  log.length = 0;
+  recognizer.pointerDown({ pointerId: 2, x: 250, y: 200, time: 100 });
+  recognizer.pointerMove({ pointerId: 2, x: -300, y: 200, time: 130 });
+  assert.ok(engine.current.x >= 0);
+  // Immediately moving 1 cell right away from wall responds without dead travel
+  const atWallX = engine.current.x;
+  recognizer.pointerMove({ pointerId: 2, x: -260, y: 200, time: 160 });
+  recognizer.pointerUp({ pointerId: 2, x: -260, y: 200, time: 180 });
+  assert.equal(engine.current.x, atWallX + 1);
+});
+
+test('hard drop never triggers after horizontal shift in the same touch', () => {
+  const { recognizer, log } = createHarness();
+  recognizer.pointerDown({ pointerId: 1, x: 100, y: 100, time: 0 });
+  // Shift right 1 cell
+  recognizer.pointerMove({ pointerId: 1, x: 135, y: 102, time: 20 });
+  // Then fast swipe downward 120dp in 40ms (3000 dp/s!)
+  recognizer.pointerMove({ pointerId: 1, x: 138, y: 225, time: 60 });
+  recognizer.pointerUp({ pointerId: 1, x: 138, y: 225, time: 65 });
+
+  assert.equal(log.includes('hard_drop'), false);
+});
+
+test('fast vertical swipe (>= 40dp, >= 800 dp/s) triggers ONLY hard drop with zero extra actions', () => {
+  const { engine, recognizer, log } = createHarness();
+  recognizer.pointerDown({ pointerId: 1, x: 100, y: 100, time: 0 });
+  recognizer.pointerMove({ pointerId: 1, x: 102, y: 125, time: 20 });
+  recognizer.pointerMove({ pointerId: 1, x: 103, y: 165, time: 50 });
+  recognizer.pointerUp({ pointerId: 1, x: 103, y: 165, time: 55 });
+
+  assert.deepEqual(log, ['hard_drop']);
+  assert.equal(engine.score, 0); // Hard drop awards 0 points, no stray soft drop points!
+});
+
+test('calm downward drag activates soft drop while moving or holding and never hard-drops on release', () => {
+  const { recognizer, log, isSoftActive } = createHarness();
+  recognizer.pointerDown({ pointerId: 1, x: 100, y: 100, time: 0 });
+  // 20dp in 80ms = 250 dp/s (< 600 dp/s) -> calm downward drag
+  recognizer.pointerMove({ pointerId: 1, x: 101, y: 120, time: 80 });
+  assert.equal(isSoftActive(), true);
+  assert.equal(log.includes('soft_step'), true);
+
+  recognizer.pointerUp({ pointerId: 1, x: 101, y: 160, time: 200 });
+  assert.equal(isSoftActive(), false);
+  assert.equal(log.includes('hard_drop'), false);
+});
+
+test('only first finger is tracked; second finger is completely ignored', () => {
+  const { recognizer, log } = createHarness();
+  recognizer.pointerDown({ pointerId: 1, x: 100, y: 100, time: 0 });
+  // Second finger tries to tap / swipe
+  assert.equal(recognizer.pointerDown({ pointerId: 2, x: 200, y: 200, time: 10 }), false);
+  recognizer.pointerMove({ pointerId: 2, x: 200, y: 300, time: 30 });
+  recognizer.pointerUp({ pointerId: 2, x: 200, y: 300, time: 40 });
+  assert.deepEqual(log, []);
+
+  recognizer.pointerUp({ pointerId: 1, x: 100, y: 100, time: 80 });
+  assert.deepEqual(log, ['rotate']);
+});
+
+test('new piece ignores touch started for the previous piece', () => {
+  const { engine, recognizer, log, isSoftActive } = createHarness();
+  recognizer.pointerDown({ pointerId: 1, x: 100, y: 100, time: 0 });
+  recognizer.pointerMove({ pointerId: 1, x: 100, y: 120, time: 90 });
+  assert.equal(isSoftActive(), true);
+
+  // Previous piece locks and new piece spawns while finger 1 is still on screen
+  engine.lockCurrent();
+  const newPieceStartX = engine.current.x;
+  log.length = 0;
+
+  // Finger 1 keeps dragging horizontally and releases -> new piece must NOT move or drop
+  recognizer.pointerMove({ pointerId: 1, x: 220, y: 120, time: 140 });
+  recognizer.pointerUp({ pointerId: 1, x: 220, y: 250, time: 170 });
+
+  assert.equal(isSoftActive(), false);
+  assert.equal(engine.current.x, newPieceStartX);
+  assert.deepEqual(log, ['soft_off']);
+});
+
+test('gestures are completely ignored while paused', () => {
+  const { recognizer, log, setEnabled } = createHarness();
+  setEnabled(false);
+  recognizer.pointerDown({ pointerId: 1, x: 100, y: 100, time: 0 });
+  recognizer.pointerUp({ pointerId: 1, x: 100, y: 100, time: 50 });
+  assert.deepEqual(log, []);
+});
+
+test('explicit 90-degree turn from horizontal to downward switches to soft drop and still forbids hard drop', () => {
+  const { recognizer, log, isSoftActive } = createHarness();
+  recognizer.pointerDown({ pointerId: 1, x: 100, y: 100, time: 0 });
+  // Move right 1 cell
+  recognizer.pointerMove({ pointerId: 1, x: 132, y: 102, time: 30 });
+  assert.deepEqual(log, ['right']);
+
+  // Turn straight down >= 28dp
+  recognizer.pointerMove({ pointerId: 1, x: 133, y: 140, time: 60 });
+  assert.equal(isSoftActive(), true);
+  assert.equal(log.includes('soft_step'), true);
+
+  // Release quickly after steep downward travel -> still NO hard drop
+  recognizer.pointerUp({ pointerId: 1, x: 133, y: 200, time: 90 });
+  assert.equal(log.includes('hard_drop'), false);
+});
+

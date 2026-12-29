@@ -181,13 +181,21 @@
         </header>
 
         <div class="settings-list">
-          <button id="btn-toggle-sound" class="action-row action-sm">
-            <span>Звуковые эффекты</span>
-            <strong id="val-sound" class="setting-val">Вкл</strong>
+          <button id="btn-cycle-sensitivity" class="action-row action-sm">
+            <span>Чувствительность сдвига</span>
+            <strong id="val-sensitivity" class="setting-val">1.0× (1 кл.)</strong>
+          </button>
+          <button id="btn-cycle-harddrop" class="action-row action-sm">
+            <span>Жёсткий сброс (свайп)</span>
+            <strong id="val-harddrop" class="setting-val">40 dp · 800/с</strong>
           </button>
           <button id="btn-toggle-vibration" class="action-row action-sm">
             <span>Вибрация</span>
             <strong id="val-vibration" class="setting-val">Вкл</strong>
+          </button>
+          <button id="btn-toggle-sound" class="action-row action-sm">
+            <span>Звуковые эффекты</span>
+            <strong id="val-sound" class="setting-val">Вкл</strong>
           </button>
           <button id="btn-toggle-buttons" class="action-row action-sm">
             <span>Кнопки на экране</span>
@@ -197,14 +205,16 @@
             <span>Тень падения фигуры</span>
             <strong id="val-ghost" class="setting-val">Вкл</strong>
           </button>
-          <button id="btn-check-update" class="action-row action-sm">
-            <span>Проверить обновления</span>
-            <strong id="val-update" class="setting-val">GitHub →</strong>
-          </button>
-          <button id="btn-reset-records" class="action-row action-sm danger-text">
-            <span id="reset-records-label">Очистить таблицу рекордов</span>
-            <span aria-hidden="true">✕</span>
-          </button>
+          <div class="settings-split">
+            <button id="btn-check-update" class="split-setting-btn">
+              <span>Обновления</span>
+              <strong id="val-update" class="setting-val">GitHub →</strong>
+            </button>
+            <button id="btn-reset-records" class="split-setting-btn split-setting-right danger-text">
+              <span id="reset-records-label">Сброс рекордов</span>
+              <span aria-hidden="true">✕</span>
+            </button>
+          </div>
         </div>
 
         <div class="sub-actions">

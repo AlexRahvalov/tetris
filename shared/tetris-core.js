@@ -142,6 +142,7 @@ export class TetrisEngine {
     this.lastLockedType = null;
 
     this.current = null;
+    this.pieceSeq = 0;
 
     this.score = 0;
     this.lines = 0;
@@ -216,6 +217,7 @@ export class TetrisEngine {
     }
 
     this.current = piece;
+    this.pieceSeq++;
     this._resetLockState(y);
     return true;
   }

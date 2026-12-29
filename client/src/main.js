@@ -18,23 +18,57 @@ import {
 } from '@shared/leaderboard.js';
 import { sfx } from './audio.js';
 import { checkForAppUpdate } from './updater.js';
+import { DEFAULT_GESTURE_CONFIG, GestureRecognizer } from '@shared/gestures.js';
 
 const AppUpdater = registerPlugin('AppUpdater');
 const SETTINGS_KEY = 'tetris_classic_settings_v1';
 
+const SENSITIVITY_OPTIONS = [
+  { value: 0.8, label: '0.8× (плавно)' },
+  { value: 1.0, label: '1.0× (1 кл.)' },
+  { value: 1.2, label: '1.2× (быстро)' },
+  { value: 1.4, label: '1.4× (макс.)' }
+];
+
+const HARD_DROP_PRESETS = [
+  { dist: 40, vel: 800, label: '40 dp · 800/с' },
+  { dist: 52, vel: 950, label: '52 dp · 950/с' },
+  { dist: 65, vel: 1100, label: '65 dp · 1100/с' },
+  { dist: 32, vel: 650, label: '32 dp · 650/с' }
+];
+
 function loadSettings() {
+  const defaults = {
+    sound: true,
+    vibration: true,
+    showButtons: true,
+    showGhost: true,
+    sensitivity: 1.0,
+    hardDropPreset: 0
+  };
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if (!raw) return { sound: true, vibration: true, showButtons: true, showGhost: true };
+    if (!raw) return defaults;
     const parsed = JSON.parse(raw);
+    const sens = SENSITIVITY_OPTIONS.some((o) => o.value === parsed.sensitivity)
+      ? parsed.sensitivity
+      : 1.0;
+    const hdIdx =
+      Number.isInteger(parsed.hardDropPreset) &&
+      parsed.hardDropPreset >= 0 &&
+      parsed.hardDropPreset < HARD_DROP_PRESETS.length
+        ? parsed.hardDropPreset
+        : 0;
     return {
       sound: parsed.sound !== false,
       vibration: parsed.vibration !== false,
       showButtons: parsed.showButtons !== false,
-      showGhost: parsed.showGhost !== false
+      showGhost: parsed.showGhost !== false,
+      sensitivity: sens,
+      hardDropPreset: hdIdx
     };
   } catch {
-    return { sound: true, vibration: true, showButtons: true, showGhost: true };
+    return defaults;
   }
 }
 
@@ -198,6 +232,11 @@ function renderLeaderboard() {
 }
 
 function renderSettings() {
+  const sensOpt =
+    SENSITIVITY_OPTIONS.find((o) => o.value === settings.sensitivity) || SENSITIVITY_OPTIONS[1];
+  const hdOpt = HARD_DROP_PRESETS[settings.hardDropPreset] || HARD_DROP_PRESETS[0];
+  $('val-sensitivity').textContent = sensOpt.label;
+  $('val-harddrop').textContent = hdOpt.label;
   $('val-sound').textContent = settings.sound ? 'Вкл' : 'Выкл';
   $('val-vibration').textContent = settings.vibration ? 'Вкл' : 'Выкл';
   $('val-buttons').textContent = settings.showButtons ? 'Вкл' : 'Выкл';
@@ -368,6 +407,7 @@ function hidePoster() {
 }
 
 function handleLockOutcome(res) {
+  gestures.invalidateForNewPiece();
   if (!res) return;
   if (res.linesCleared > 0) {
     if (res.pointsGained > 0) {
@@ -387,6 +427,7 @@ function handleLockOutcome(res) {
 }
 
 function startGame() {
+  gestures.reset();
   engine.reset(Date.now());
   state.paused = false;
   state.running = true;
@@ -404,6 +445,7 @@ function startGame() {
 }
 
 function stopGameLoop() {
+  gestures.reset();
   state.running = false;
   state.softDropActive = false;
   cancelAnimationFrame(state.rafId);
@@ -465,6 +507,7 @@ function onGameOver() {
 
 function pauseGame() {
   if (!state.running || engine.gameOver || state.paused) return;
+  gestures.reset();
   state.paused = true;
   state.softDropActive = false;
   openPoster({
@@ -486,7 +529,7 @@ function resumeGame() {
 }
 
 function performAction(action) {
-  if (!state.running || state.paused || engine.gameOver) return;
+  if (!state.running || state.paused || engine.gameOver) return false;
   let changed = false;
 
   if (action === 'left') {
@@ -529,6 +572,7 @@ function performAction(action) {
     updateHud();
     renderBoard();
   }
+  return changed;
 }
 
 // --- Auto-Updater (GitHub Releases APK) ---
@@ -636,6 +680,33 @@ $('btn-leaders-back').addEventListener('click', () => {
 });
 $('btn-leaders-play').addEventListener('click', startGame);
 
+function syncGestureConfig() {
+  const hd = HARD_DROP_PRESETS[settings.hardDropPreset] || HARD_DROP_PRESETS[0];
+  gestures.updateConfig({
+    sensitivity: settings.sensitivity,
+    tapMaxDistanceDp: DEFAULT_GESTURE_CONFIG.tapMaxDistanceDp,
+    tapMaxDurationMs: DEFAULT_GESTURE_CONFIG.tapMaxDurationMs,
+    hardDropMinDistanceDp: hd.dist,
+    hardDropMinVelocityDpPerSec: hd.vel
+  });
+}
+
+$('btn-cycle-sensitivity').addEventListener('click', () => {
+  const idx = SENSITIVITY_OPTIONS.findIndex((o) => o.value === settings.sensitivity);
+  const next = SENSITIVITY_OPTIONS[(idx + 1) % SENSITIVITY_OPTIONS.length];
+  settings.sensitivity = next.value;
+  saveSettings(settings);
+  syncGestureConfig();
+  renderSettings();
+});
+
+$('btn-cycle-harddrop').addEventListener('click', () => {
+  settings.hardDropPreset = (settings.hardDropPreset + 1) % HARD_DROP_PRESETS.length;
+  saveSettings(settings);
+  syncGestureConfig();
+  renderSettings();
+});
+
 $('btn-toggle-sound').addEventListener('click', () => {
   settings.sound = !settings.sound;
   sfx.muted = !settings.sound;
@@ -667,11 +738,11 @@ $('btn-check-update').addEventListener('click', () => runUpdateCheck(true));
 $('btn-reset-records').addEventListener('click', () => {
   if (!state.resetConfirmArmed) {
     state.resetConfirmArmed = true;
-    $('reset-records-label').textContent = 'Нажмите ещё раз для очистки';
+    $('reset-records-label').textContent = 'Ещё раз?';
     clearTimeout(state.resetConfirmTimer);
     state.resetConfirmTimer = setTimeout(() => {
       state.resetConfirmArmed = false;
-      $('reset-records-label').textContent = 'Очистить таблицу рекордов';
+      $('reset-records-label').textContent = 'Сброс рекордов';
     }, 3000);
     return;
   }
@@ -679,9 +750,9 @@ $('btn-reset-records').addEventListener('click', () => {
   state.resetConfirmArmed = false;
   clearLeaderboard();
   state.lastNewRecordId = null;
-  $('reset-records-label').textContent = 'Рекорды очищены';
+  $('reset-records-label').textContent = 'Очищено';
   setTimeout(() => {
-    $('reset-records-label').textContent = 'Очистить таблицу рекордов';
+    $('reset-records-label').textContent = 'Сброс рекордов';
   }, 1600);
 });
 
@@ -752,121 +823,88 @@ document.querySelectorAll('.pad-btn').forEach((btn) => {
   btn.addEventListener('pointerleave', stopRepeat);
 });
 
-// --- Touch Gestures on Board & Stage (Strict Deadzone + Angle-Based Axis Lock) ---
+// --- Touch Gestures on Whole Play Area (GestureRecognizer) ---
 const gameScreen = $('screen-game');
-const GESTURE_DEADZONE = 14;
-const HORIZ_LOCK_DEG = 35;
-const VERT_LOCK_DEG = 60;
-const STEP_X = 30;
-const STEP_Y = 32;
 
-let dragState = null;
-let holdDropTimer = null;
-
-function clearTouch() {
-  clearTimeout(holdDropTimer);
-  holdDropTimer = null;
-  state.softDropActive = false;
-  dragState = null;
-}
-
-gameScreen.addEventListener('pointerdown', (e) => {
-  if (!state.running || state.paused || engine.gameOver) return;
-  if (e.target.closest('button')) return;
-  if (e.button !== 0 && e.pointerType === 'mouse') return;
-  gameScreen.setPointerCapture?.(e.pointerId);
-
-  dragState = {
-    id: e.pointerId,
-    startX: e.clientX,
-    startY: e.clientY,
-    stepX: e.clientX,
-    stepY: e.clientY,
-    axis: null,
-    moved: false,
-    softDroppedByDrag: false,
-    startTime: performance.now()
-  };
-
-  clearTimeout(holdDropTimer);
-  holdDropTimer = setTimeout(() => {
-    if (dragState && !dragState.moved && !dragState.axis) {
-      state.softDropActive = true;
+const gestures = new GestureRecognizer({
+  isEnabled: () => state.running && !state.paused && !engine.gameOver,
+  getPieceId: () => engine.pieceSeq,
+  getCellSize: () => {
+    const rect = boardCanvas.getBoundingClientRect();
+    return {
+      width: rect.width > 0 ? rect.width / BOARD_WIDTH : 28,
+      height: rect.height > 0 ? rect.height / BOARD_HEIGHT : 28
+    };
+  },
+  onMoveHorizontal: (dir) => performAction(dir > 0 ? 'right' : 'left'),
+  onRotate: () => performAction('rotate'),
+  onSoftDropStep: () => performAction('down'),
+  onSoftDropActive: (active) => {
+    state.softDropActive = active;
+    if (active) {
       highlightGesture('soft');
       vibrate(8);
     }
-  }, 240);
+  },
+  onHardDrop: () => performAction('drop')
+});
+
+syncGestureConfig();
+
+// Prevent browser/WebView scroll, pinch-zoom, double-tap zoom, and long-press menu during play
+gameScreen.addEventListener(
+  'touchstart',
+  (e) => {
+    if (e.touches.length > 1) e.preventDefault();
+  },
+  { passive: false }
+);
+gameScreen.addEventListener(
+  'touchmove',
+  (e) => {
+    e.preventDefault();
+  },
+  { passive: false }
+);
+gameScreen.addEventListener('dblclick', (e) => e.preventDefault());
+gameScreen.addEventListener('contextmenu', (e) => e.preventDefault());
+gameScreen.addEventListener('gesturestart', (e) => e.preventDefault());
+
+gameScreen.addEventListener('pointerdown', (e) => {
+  if (e.target.closest('button')) return;
+  if (e.button !== 0 && e.pointerType === 'mouse') return;
+  const accepted = gestures.pointerDown({
+    pointerId: e.pointerId,
+    x: e.clientX,
+    y: e.clientY,
+    time: performance.now()
+  });
+  if (accepted) {
+    gameScreen.setPointerCapture?.(e.pointerId);
+  }
 });
 
 gameScreen.addEventListener('pointermove', (e) => {
-  if (!dragState || dragState.id !== e.pointerId || !state.running || state.paused || engine.gameOver) return;
-  const dx = e.clientX - dragState.startX;
-  const dy = e.clientY - dragState.startY;
-  const dist = Math.hypot(dx, dy);
-
-  if (!dragState.axis) {
-    if (dist < GESTURE_DEADZONE) return;
-
-    dragState.moved = true;
-    clearTimeout(holdDropTimer);
-    holdDropTimer = null;
-
-    const angleDeg = (Math.atan2(Math.abs(dy), Math.abs(dx)) * 180) / Math.PI;
-    if (angleDeg <= HORIZ_LOCK_DEG) {
-      dragState.axis = 'x';
-      dragState.stepX = dragState.startX;
-    } else if (angleDeg >= VERT_LOCK_DEG) {
-      dragState.axis = 'y';
-      dragState.stepY = dragState.startY;
-    } else if (dist >= 28) {
-      dragState.axis = 'x';
-      dragState.stepX = dragState.startX;
-    } else {
-      return;
-    }
-  }
-
-  if (dragState.axis === 'x') {
-    while (Math.abs(e.clientX - dragState.stepX) >= STEP_X) {
-      const dir = Math.sign(e.clientX - dragState.stepX);
-      dragState.stepX += dir * STEP_X;
-      performAction(dir > 0 ? 'right' : 'left');
-    }
-  } else if (dragState.axis === 'y') {
-    const elapsed = performance.now() - dragState.startTime;
-    if (elapsed > 210 && e.clientY - dragState.stepY >= STEP_Y) {
-      while (e.clientY - dragState.stepY >= STEP_Y) {
-        dragState.stepY += STEP_Y;
-        dragState.softDroppedByDrag = true;
-        performAction('down');
-      }
-    }
-  }
+  gestures.pointerMove({
+    pointerId: e.pointerId,
+    x: e.clientX,
+    y: e.clientY,
+    time: performance.now()
+  });
 });
 
 gameScreen.addEventListener('pointerup', (e) => {
-  if (!dragState || dragState.id !== e.pointerId) return;
-  const dx = e.clientX - dragState.startX;
-  const dy = e.clientY - dragState.startY;
-  const dt = performance.now() - dragState.startTime;
-  const axis = dragState.axis;
-  const moved = dragState.moved;
-  const wasSoftDrop = state.softDropActive || dragState.softDroppedByDrag;
-  clearTouch();
-
-  if (wasSoftDrop) return;
-
-  if (!axis && !moved && Math.hypot(dx, dy) < GESTURE_DEADZONE && dt < 260) {
-    performAction('rotate');
-  } else if (axis === 'y') {
-    const isClearlyVertical = Math.abs(dy) > Math.abs(dx) * 1.6;
-    if (isClearlyVertical && dy > 56 && dt < 320) {
-      performAction('drop');
-    }
-  }
+  gestures.pointerUp({
+    pointerId: e.pointerId,
+    x: e.clientX,
+    y: e.clientY,
+    time: performance.now()
+  });
 });
 
-gameScreen.addEventListener('pointercancel', clearTouch);
+gameScreen.addEventListener('pointercancel', (e) => {
+  gestures.pointerCancel({ pointerId: e.pointerId });
+});
 
 // --- Keyboard Controls ---
 window.addEventListener('keydown', (e) => {
