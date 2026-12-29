@@ -77,10 +77,10 @@ const SENSITIVITY_OPTIONS = [
 ];
 
 const HARD_DROP_PRESETS = [
-  { dist: 40, vel: 800, label: '40 dp · 800/с' },
-  { dist: 52, vel: 950, label: '52 dp · 950/с' },
-  { dist: 65, vel: 1100, label: '65 dp · 1100/с' },
-  { dist: 32, vel: 650, label: '32 dp · 650/с' }
+  { dist: 32, vel: 420, label: '32 dp · 420/с (норма)' },
+  { dist: 26, vel: 320, label: '26 dp · 320/с (лёгкий)' },
+  { dist: 42, vel: 580, label: '42 dp · 580/с (строгий)' },
+  { dist: 54, vel: 750, label: '54 dp · 750/с (резкий)' }
 ];
 
 function loadSettings() {

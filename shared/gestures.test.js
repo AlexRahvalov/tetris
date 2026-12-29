@@ -119,15 +119,30 @@ test('fast vertical swipe (>= 40dp, >= 800 dp/s) triggers ONLY hard drop with ze
   assert.equal(engine.score, 0); // Hard drop awards 0 points, no stray soft drop points!
 });
 
+test('natural downward swipe starting with slow initial acceleration triggers hard drop cleanly', () => {
+  const { engine, recognizer, log } = createHarness();
+  // Thumb touches screen, accelerates gently over first 14px (0..45ms = 311 dp/s),
+  // then completes comfortable flick to +52px at 115ms (~452 dp/s overall, ~542 dp/s release)
+  recognizer.pointerDown({ pointerId: 1, x: 100, y: 100, time: 0 });
+  recognizer.pointerMove({ pointerId: 1, x: 101, y: 114, time: 45 });
+  recognizer.pointerMove({ pointerId: 1, x: 102, y: 132, time: 80 });
+  recognizer.pointerMove({ pointerId: 1, x: 102, y: 152, time: 110 });
+  recognizer.pointerUp({ pointerId: 1, x: 102, y: 152, time: 115 });
+
+  assert.deepEqual(log, ['hard_drop']);
+  assert.equal(engine.score, 0);
+});
+
 test('calm downward drag activates soft drop while moving or holding and never hard-drops on release', () => {
   const { recognizer, log, isSoftActive } = createHarness();
   recognizer.pointerDown({ pointerId: 1, x: 100, y: 100, time: 0 });
-  // 20dp in 80ms = 250 dp/s (< 600 dp/s) -> calm downward drag
-  recognizer.pointerMove({ pointerId: 1, x: 101, y: 120, time: 80 });
+  // Held/dragged slowly past softDropHoldMs (160ms, 24dp = 150 dp/s) -> calm downward drag
+  recognizer.pointerMove({ pointerId: 1, x: 101, y: 112, time: 80 });
+  recognizer.pointerMove({ pointerId: 1, x: 101, y: 124, time: 160 });
   assert.equal(isSoftActive(), true);
   assert.equal(log.includes('soft_step'), true);
 
-  recognizer.pointerUp({ pointerId: 1, x: 101, y: 160, time: 200 });
+  recognizer.pointerUp({ pointerId: 1, x: 101, y: 160, time: 260 });
   assert.equal(isSoftActive(), false);
   assert.equal(log.includes('hard_drop'), false);
 });
@@ -148,7 +163,7 @@ test('only first finger is tracked; second finger is completely ignored', () => 
 test('new piece ignores touch started for the previous piece', () => {
   const { engine, recognizer, log, isSoftActive } = createHarness();
   recognizer.pointerDown({ pointerId: 1, x: 100, y: 100, time: 0 });
-  recognizer.pointerMove({ pointerId: 1, x: 100, y: 120, time: 90 });
+  recognizer.pointerMove({ pointerId: 1, x: 100, y: 120, time: 160 });
   assert.equal(isSoftActive(), true);
 
   // Previous piece locks and new piece spawns while finger 1 is still on screen

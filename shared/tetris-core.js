@@ -77,8 +77,9 @@ const I_KICKS = {
 
 // Classic Nintendo scoring: 40 / 100 / 300 / 1200 * (level + 1)
 export const LINE_CLEAR_POINTS = [0, 40, 100, 300, 1200];
-export const LOCK_DELAY_MS = 500;
-export const MAX_LOCK_RESETS = 15;
+export const LOCK_DELAY_MS = 280;
+export const MAX_LOCK_RESETS = 4;
+export const MAX_GROUNDED_MS = 750;
 
 export function createRng(seed) {
   let state = (seed >>> 0) || 1;
@@ -153,6 +154,7 @@ export class TetrisEngine {
     this.gravityAcc = 0;
     this.lockTimer = 0;
     this.lockResets = 0;
+    this.groundedMs = 0;
     this.lowestY = -2;
 
     this._ensureQueue();
@@ -185,6 +187,7 @@ export class TetrisEngine {
     this.gravityAcc = 0;
     this.lockTimer = 0;
     this.lockResets = 0;
+    this.groundedMs = 0;
     this.lowestY = initialY;
   }
 
@@ -194,9 +197,10 @@ export class TetrisEngine {
       this.lowestY = this.current.y;
       this.lockTimer = 0;
       this.lockResets = 0;
+      this.groundedMs = 0;
       return;
     }
-    if (this.lockTimer > 0 && this.lockResets < MAX_LOCK_RESETS) {
+    if (this.lockTimer > 0 && this.lockResets < MAX_LOCK_RESETS && this.groundedMs < MAX_GROUNDED_MS) {
       this.lockTimer = 0;
       this.lockResets++;
     }
@@ -288,7 +292,6 @@ export class TetrisEngine {
   rotate(dir = 1) {
     if (this.gameOver || !this.current) return false;
     if (this.current.type === 'O') {
-      this._onPieceMovedOrRotated(false);
       return true;
     }
 
@@ -382,8 +385,10 @@ export class TetrisEngine {
     }
 
     if (this.isGrounded()) {
-      this.lockTimer += dtMs;
-      if (this.lockTimer >= LOCK_DELAY_MS) {
+      const lockStep = isSoftDrop ? dtMs * 1.5 : dtMs;
+      this.lockTimer += lockStep;
+      this.groundedMs += lockStep;
+      if (this.lockTimer >= LOCK_DELAY_MS || this.groundedMs >= MAX_GROUNDED_MS) {
         const lockResult = this.lockCurrent();
         return { moved, locked: true, softRows, ...lockResult };
       }

@@ -1,10 +1,11 @@
 export const DEFAULT_GESTURE_CONFIG = {
   tapMaxDistanceDp: 10,
   tapMaxDurationMs: 200,
-  hardDropMinDistanceDp: 40,
-  hardDropMinVelocityDpPerSec: 800,
-  directionSwitchDp: 28,
-  softDropHoldMs: 150,
+  hardDropMinDistanceDp: 32,
+  hardDropMinVelocityDpPerSec: 420,
+  hardDropMaxDurationMs: 260,
+  directionSwitchDp: 26,
+  softDropHoldMs: 145,
   sensitivity: 1.0 // 1.0 => 1 finger cellWidth == 1 piece column shift
 };
 
@@ -108,6 +109,28 @@ export class GestureRecognizer {
     }
   }
 
+  _schedulePendingSoftCheck(t, delayMs) {
+    this._clearSoftTimer();
+    this.softTimer = this.setTimer(() => {
+      if (this.touch !== t || t.axis !== 'y' || t.verticalMode !== 'pending') return;
+      const nowTime = t.lastTime + delayMs;
+      const elapsed = nowTime - t.startTime;
+      const maxDur = this.config.hardDropMaxDurationMs ?? 260;
+      const recentVel = this._computeDownwardVelocity(t, t.lastY, t.lastTime);
+
+      // If finger stopped/slowed down OR exceeded maximum flick duration while still held -> Soft Drop
+      if (
+        elapsed >= maxDur ||
+        recentVel < this.config.hardDropMinVelocityDpPerSec * 0.85
+      ) {
+        this._enterSoftDropMode(t.lastY);
+      } else {
+        // Finger is still actively flying downward in a long fast swipe; re-check at maxDur
+        this._schedulePendingSoftCheck(t, Math.max(25, maxDur - elapsed));
+      }
+    }, Math.max(20, delayMs));
+  }
+
   pointerDown({ pointerId, x, y, time }) {
     // Only the first finger is tracked; ignore secondary fingers
     if (this.touch !== null) return false;
@@ -151,7 +174,8 @@ export class GestureRecognizer {
     }
 
     t.samples.push({ x, y, time });
-    while (t.samples.length > 8 && time - t.samples[0].time > 100) {
+    // Maintain a crisp 75ms sliding window so release flick speed isn't diluted by initial touch rest
+    while (t.samples.length > 2 && time - t.samples[1].time > 75) {
       t.samples.shift();
     }
 
@@ -184,19 +208,14 @@ export class GestureRecognizer {
         t.turnOriginY = y;
 
         if (totalDy > 0) {
-          // Determine whether this downward motion is a calm drag (Soft Drop) or potential fast swipe (Hard Drop)
-          const velocity = this._computeDownwardVelocity(t, y, time);
-          const fastThreshold = this.config.hardDropMinVelocityDpPerSec * 0.75;
-          if (t.hadHorizontalMove || velocity < fastThreshold || time - t.startTime >= this.config.softDropHoldMs) {
+          const elapsed = time - t.startTime;
+          if (t.hadHorizontalMove || elapsed >= this.config.softDropHoldMs) {
             this._enterSoftDropMode(y);
           } else {
+            // Do NOT prematurely lock into soft drop on the first few accelerating pixels;
+            // allow the thumb flick to reach full speed and lift off cleanly.
             t.verticalMode = 'pending';
-            this._clearSoftTimer();
-            this.softTimer = this.setTimer(() => {
-              if (this.touch === t && t.axis === 'y' && t.verticalMode === 'pending') {
-                this._enterSoftDropMode(t.lastY);
-              }
-            }, this.config.softDropHoldMs);
+            this._schedulePendingSoftCheck(t, this.config.softDropHoldMs - elapsed);
           }
         }
       }
@@ -254,10 +273,14 @@ export class GestureRecognizer {
       }
     } else if (t.axis === 'y') {
       if (t.verticalMode === 'pending' && totalDy > 0) {
-        const velocity = this._computeDownwardVelocity(t, y, time);
+        const elapsed = time - t.startTime;
+        const maxDur = this.config.hardDropMaxDurationMs ?? 260;
+        const recentVel = this._computeDownwardVelocity(t, y, time);
         if (
-          time - t.startTime >= this.config.softDropHoldMs ||
-          velocity < this.config.hardDropMinVelocityDpPerSec * 0.65
+          elapsed >= maxDur ||
+          (elapsed >= this.config.softDropHoldMs &&
+            recentVel < this.config.hardDropMinVelocityDpPerSec * 0.85) ||
+          y < t.lastY - 6
         ) {
           this._enterSoftDropMode(y);
         }
@@ -308,14 +331,14 @@ export class GestureRecognizer {
       return;
     }
 
-    // Fast downward swipe -> Hard Drop (strictly vertical, never after horizontal shift or soft drop)
+    // Downward swipe / flick -> Hard Drop (strictly vertical, never after horizontal shift or soft drop)
     if (
       t.axis === 'y' &&
       !t.hadHorizontalMove &&
       !t.didAction &&
       t.verticalMode !== 'soft' &&
       totalDy >= this.config.hardDropMinDistanceDp &&
-      totalDy > Math.abs(totalDx) * 1.4
+      totalDy > Math.abs(totalDx) * 1.35
     ) {
       const overallVel = (totalDy / duration) * 1000;
       const recentVel = this._computeDownwardVelocity(t, y, time);
