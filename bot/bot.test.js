@@ -482,3 +482,143 @@ test('contextual mistakes, adrenaline hand-speed, cross-bucket warm transfer, an
     0
   );
 });
+
+test('data hygiene filters 0-line throwaways, blunder/ceiling moves, smurf novice pollution, Easy HD inflation, and tiny keyboard cliffs', () => {
+  const db = new DatabaseSync(':memory:');
+  const repo = createBotRepository(db);
+
+  // 1. Fast 0-line Hard-Drop suicide / throwaway run is rejected cleanly
+  const skippedThrow = repo.ingestTelemetry({
+    userMmr: 920,
+    payload: {
+      mode: 'bot',
+      rules: 'race',
+      inputMethod: 'touch',
+      piecesPlaced: 22,
+      score: 380,
+      lines: 0,
+      avgPieceMs: 950,
+      avgThinkMs: 260,
+      avgActionsPerPiece: 1.4,
+      hardDropRate: 0.96,
+      softDropRate: 0,
+      holdRate: 0,
+      holesCreatedRate: 0.55,
+      tetrisRate: 0,
+      samples: [{ b: Array(20).fill(0), p: 'O', r: 0, x: 4 }]
+    }
+  });
+  assert.equal(skippedThrow.ok, false);
+  assert.equal(skippedThrow.skipped, true);
+
+  // 2. Veteran player (bestScore 48k) who temporarily dipped to 925 MMR routes telemetry to intermediate, not novice!
+  const routed = repo.ingestTelemetry({
+    userMmr: 925,
+    userBestScore: 48_750,
+    userBestLines: 76,
+    payload: {
+      mode: 'ranked',
+      rules: 'race',
+      inputMethod: 'touch',
+      piecesPlaced: 85,
+      score: 9800,
+      lines: 25,
+      avgPieceMs: 2050,
+      avgThinkMs: 690,
+      avgActionsPerPiece: 4.1,
+      hardDropRate: 0.97,
+      softDropRate: 0.02,
+      holdRate: 0.1,
+      holesCreatedRate: 0.18,
+      tetrisRate: 0.25,
+      samples: []
+    }
+  });
+  assert.equal(routed.ok, true);
+  assert.equal(routed.bucket, 'intermediate');
+
+  // 3. Even when novice / global touch has 97% Hard Drop, 'easy' («Лёгкий · 800 MMR») stays beginner-friendly (hdRate <= 0.26)
+  const easyProfile = repo.getCalibratedProfile({
+    playerMmr: 1000,
+    difficulty: BOT_DIFFICULTIES.EASY,
+    inputMethod: 'touch'
+  });
+  assert.ok(
+    easyProfile.hardDropRate <= 0.26,
+    `Expected Easy hardDropRate <= 0.26, got ${easyProfile.hardDropRate}`
+  );
+  assert.ok(easyProfile.thinkMs >= 640);
+  assert.equal(easyProfile.lookaheadBranches, 0);
+
+  // 4. Move-level filter rejects ceiling scramble (rows 0..3 occupied) & 2-hole blunders
+  const ceilingBoard = Array(20).fill(0);
+  ceilingBoard[2] = 0b0011110000; // stack already at row 2 (height 18)
+  const cleanBoard = createEmptyBoard();
+  for (let x = 0; x < 8; x++) cleanBoard[19][x] = 'J';
+  // Placing 'I' horizontally across cols 6..9 over empty cols 8..9 on row 19 creates 2 avoidable holes with 0 lines cleared
+  const blunderEncoded = encodeBoardBinaryRows(cleanBoard);
+  const fitFiltered = fitWeightsFromMoveSamples(
+    DEFAULT_HEURISTIC_WEIGHTS,
+    [
+      { b: ceilingBoard, p: 'O', r: 0, x: 4 },
+      { b: blunderEncoded, p: 'I', r: 0, x: 6 }
+    ],
+    { rules: 'race', lines: 20 }
+  );
+  assert.equal(fitFiltered.acceptedSamples, 0);
+
+  // 5. Tiny 3-game beginner keyboard sub-sample blends smoothly with 20-game touch base instead of jumping 100% to 33% error cliff
+  for (let i = 0; i < 20; i++) {
+    repo.ingestTelemetry({
+      userMmr: 1020,
+      payload: {
+        mode: 'solo',
+        rules: 'race',
+        inputMethod: 'touch',
+        piecesPlaced: 90,
+        score: 18000,
+        lines: 32,
+        avgPieceMs: 2100,
+        avgThinkMs: 700,
+        avgActionsPerPiece: 4.0,
+        hardDropRate: 0.9,
+        softDropRate: 0.05,
+        holdRate: 0.1,
+        holesCreatedRate: 0.15,
+        tetrisRate: 0.35,
+        samples: []
+      }
+    });
+  }
+  for (let i = 0; i < 3; i++) {
+    repo.ingestTelemetry({
+      userMmr: 1000,
+      payload: {
+        mode: 'solo',
+        rules: 'race',
+        inputMethod: 'keyboard',
+        piecesPlaced: 35,
+        score: 1500,
+        lines: 8,
+        avgPieceMs: 3400,
+        avgThinkMs: 450,
+        avgActionsPerPiece: 5.0,
+        hardDropRate: 0.6,
+        softDropRate: 0.3,
+        holdRate: 0,
+        holesCreatedRate: 0.42,
+        tetrisRate: 0,
+        samples: []
+      }
+    });
+  }
+  const kbBlended = repo.getCalibratedProfile({
+    playerMmr: 1020,
+    difficulty: BOT_DIFFICULTIES.MATCH,
+    inputMethod: 'keyboard'
+  });
+  assert.ok(
+    kbBlended.mistakeRate < 0.22,
+    `Expected smooth blend for 3 keyboard games (mistakeRate < 0.22), got ${kbBlended.mistakeRate}`
+  );
+});

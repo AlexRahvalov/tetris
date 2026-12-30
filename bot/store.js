@@ -36,6 +36,46 @@ function getBucketMeta(bucketId) {
   return MMR_BUCKETS.find((b) => b.id === bucketId) || MMR_BUCKETS[1];
 }
 
+/**
+ * Smoothly blends device-specific behavior (keyboard vs touch) with the bucket's overall behavior
+ * so a tiny 3-4 game sub-sample doesn't cause an abrupt quality cliff before reaching 10+ games.
+ */
+function resolveBlendedInputBehavior(behaviorGroup, inputMethod = null) {
+  const overall = behaviorGroup?.overall || null;
+  if (inputMethod !== 'keyboard' && inputMethod !== 'touch') {
+    return overall;
+  }
+  const sub = behaviorGroup?.[inputMethod] || null;
+  if (!sub || (sub.games || 0) < 2) {
+    return overall || sub;
+  }
+  if (!overall || (sub.games || 0) >= 10) {
+    return sub;
+  }
+  const share = Math.max(0, Math.min(1, ((sub.games || 0) - 1) / 9));
+  const mix = (a, b) => a * (1 - share) + b * share;
+  return {
+    ...overall,
+    games: sub.games,
+    pieces: sub.pieces,
+    thinkMs: Math.round(mix(overall.thinkMs ?? sub.thinkMs, sub.thinkMs ?? overall.thinkMs)),
+    stepMs: Math.round(mix(overall.stepMs ?? sub.stepMs, sub.stepMs ?? overall.stepMs)),
+    hardDropRate: Number(
+      mix(overall.hardDropRate ?? 0.45, sub.hardDropRate ?? 0.45).toFixed(4)
+    ),
+    softDropRate: Number(
+      mix(overall.softDropRate ?? 0.35, sub.softDropRate ?? 0.35).toFixed(4)
+    ),
+    holdRate: Number(mix(overall.holdRate ?? 0.15, sub.holdRate ?? 0.15).toFixed(4)),
+    mistakeRate: Number(
+      mix(overall.mistakeRate ?? 0.16, sub.mistakeRate ?? 0.16).toFixed(4)
+    ),
+    tetrisRate: Number(
+      mix(overall.tetrisRate ?? 0.15, sub.tetrisRate ?? 0.15).toFixed(4)
+    )
+  };
+}
+
 function createEmptyTierDuelStats() {
   return {
     botWins: 0,
@@ -289,11 +329,7 @@ export function createBotRepository(db) {
       totalPieces += st.samplePieces;
       totalMoves += st.sampleMoves;
 
-      const beh =
-        (inputMethod === 'keyboard' || inputMethod === 'touch') &&
-        st.behavior[inputMethod]?.games >= 2
-          ? st.behavior[inputMethod]
-          : st.behavior.overall;
+      const beh = resolveBlendedInputBehavior(st.behavior, inputMethod);
 
       if (beh && st.samplePieces > 0) {
         const w = st.samplePieces;
@@ -355,11 +391,7 @@ export function createBotRepository(db) {
 
   function buildContextForState(state, tier, inputMethod = null) {
     const meta = getBucketMeta(state.bucket);
-    const localBeh =
-      (inputMethod === 'keyboard' || inputMethod === 'touch') &&
-      state.behavior[inputMethod]?.games >= 3
-        ? state.behavior[inputMethod]
-        : state.behavior.overall;
+    const localBeh = resolveBlendedInputBehavior(state.behavior, inputMethod);
 
     const winrateOffsetMmr =
       tier === BOT_DIFFICULTIES.MATCH
@@ -514,7 +546,7 @@ export function createBotRepository(db) {
   /**
    * Validates and learns from an anonymized human game telemetry report (Solo or 1v1 Duel).
    */
-  function ingestTelemetry({ userMmr = 1000, payload }) {
+  function ingestTelemetry({ userMmr = 1000, userBestScore = 0, userBestLines = 0, payload }) {
     if (!payload || typeof payload !== 'object') {
       throw new Error('Отсутствуют данные телеметрии');
     }
@@ -529,7 +561,29 @@ export function createBotRepository(db) {
       throw new Error('Некорректные показатели очков и линий в телеметрии');
     }
 
-    const bucketId = resolveMmrBucket(userMmr);
+    // Filter out instant 0-line restarts and Hard-Drop suicide throws so they never pollute behavioral or weight profiles
+    const obsHd = Number(payload.hardDropRate) || 0;
+    const obsPieceMs = Number(payload.avgPieceMs) || 2000;
+    if (
+      lines === 0 &&
+      (piecesPlaced < 15 || (piecesPlaced < 36 && obsHd >= 0.85 && obsPieceMs < 1600))
+    ) {
+      return { ok: false, skipped: true, reason: 'throwaway_zero_line' };
+    }
+
+    // Prevent experienced players who temporarily dropped below 950 MMR from skewing the <950 Novice bucket
+    let effectiveTelemetryMmr = Number(userMmr) || 1000;
+    if (
+      effectiveTelemetryMmr < 950 &&
+      (Number(userBestScore) >= 20_000 ||
+        Number(userBestLines) >= 45 ||
+        score >= 15_000 ||
+        lines >= 30)
+    ) {
+      effectiveTelemetryMmr = 960;
+    }
+
+    const bucketId = resolveMmrBucket(effectiveTelemetryMmr);
     const state = readBucketState(bucketId);
     const isFirstEver = state.sampleGames === 0 && state.botWins === 0 && state.humanWins === 0;
     const inputKey = payload.inputMethod === 'keyboard' ? 'keyboard' : 'touch';
@@ -562,10 +616,13 @@ export function createBotRepository(db) {
     state.behavior.overall = updateBehavioralStats(state.behavior.overall, payload);
     state.behavior[inputKey] = updateBehavioralStats(state.behavior[inputKey], payload);
 
-    const fitRes = fitWeightsFromMoveSamples(state.weights, payload.samples, {
-      rules: payload.rules,
-      lines
-    });
+    const fitRes =
+      lines >= 3 && piecesPlaced >= 12
+        ? fitWeightsFromMoveSamples(state.weights, payload.samples, {
+            rules: payload.rules,
+            lines
+          })
+        : { weights: sanitizeWeights(state.weights), acceptedSamples: 0 };
     state.weights = fitRes.weights;
     state.sampleGames += 1;
     state.samplePieces += piecesPlaced;

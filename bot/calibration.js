@@ -146,7 +146,9 @@ export function calibrateBotProfile(
   const sampleGames = Math.max(0, Math.floor(Number(learnedContext.sampleGames) || 0));
   const localAlpha = clamp(sampleGames / (sampleGames + 18), 0, 0.85);
   const warmAlpha = clamp(Number(learnedContext.warmAlpha) || 0, 0, 0.45);
-  const alpha = Math.max(localAlpha, warmAlpha);
+  const rawAlpha = Math.max(localAlpha, warmAlpha);
+  // Keep 'easy' («Лёгкий · 800 MMR») gently anchored to forgiving beginner pacing
+  const alpha = tier === BOT_DIFFICULTIES.EASY ? Math.min(rawAlpha, 0.22) : rawAlpha;
   const warmBorrowed = localAlpha < warmAlpha;
   const beh = learnedContext.behavior || null;
 
@@ -227,9 +229,25 @@ export function calibrateBotProfile(
     }
   }
 
+  // Beginner comfort guardrails for explicit 'easy' («Лёгкий · 800 MMR») difficulty
+  if (tier === BOT_DIFFICULTIES.EASY) {
+    thinkMs = Math.max(640, thinkMs);
+    stepMs = Math.max(255, stepMs);
+    hardDropRate = Number(clamp(hardDropRate, 0.05, 0.26).toFixed(3));
+    mistakeRate = Number(clamp(Math.max(0.24, mistakeRate), 0.24, 0.45).toFixed(3));
+  }
+
   // Lookahead depth: 2-piece (Current + Next) lookahead unlocks progressively above 1010 effective MMR
   const lookaheadBranches =
-    effectiveMmr >= 1320 ? 7 : effectiveMmr >= 1120 ? 5 : effectiveMmr >= 1010 ? 3 : 0;
+    tier === BOT_DIFFICULTIES.EASY
+      ? 0
+      : effectiveMmr >= 1320
+        ? 7
+        : effectiveMmr >= 1120
+          ? 5
+          : effectiveMmr >= 1010
+            ? 3
+            : 0;
 
   return {
     ...targetPrior,

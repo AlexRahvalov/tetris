@@ -56,10 +56,11 @@ export function updateBehavioralStats(prevStats, telemetry) {
     };
   }
 
-  // Piece-weighted adaptive EMA: short 10-piece restarts barely nudge stats, full 80+ piece matches carry full weight
-  const pieceWeight = clamp(pieces / 75, 0.18, 1.25);
+  // Piece-weighted adaptive EMA: short 10-piece restarts barely nudge stats, 0-line wipeouts are heavily damped
+  const zeroLineDamp = obsLines === 0 ? 0.15 : obsLines < 3 ? 0.45 : 1.0;
+  const pieceWeight = clamp((pieces / 75) * zeroLineDamp, 0.04, 1.25);
   const baseEta = clamp(1.6 / (nextGames + 2), 0.05, 0.42);
-  const eta = clamp(baseEta * pieceWeight, 0.015, 0.48);
+  const eta = clamp(baseEta * pieceWeight, 0.008, 0.48);
   const ema = (oldVal, newVal) => oldVal + eta * (newVal - oldVal);
 
   return {
@@ -123,8 +124,13 @@ export function fitWeightsFromMoveSamples(currentWeights, moveSamples, options =
   }
 
   const rules = options.rules === 'attack' ? 'attack' : 'race';
-  // Weight higher-quality games slightly stronger than quick accidental top-outs
+  const hasExplicitLines = options.lines !== undefined && options.lines !== null;
   const lines = Math.max(0, Number(options.lines) || 0);
+  // Skip tactical board-weight training on failed 0-2 line starts unless explicitly forced
+  if (hasExplicitLines && lines < 3 && !options.allowLowLineSamples) {
+    return { weights, acceptedSamples: 0 };
+  }
+  // Weight higher-quality games stronger than short top-outs
   const qualityFactor = clamp(0.55 + Math.min(1, lines / 25) * 0.65, 0.5, 1.2);
   const rawLr = Number(options.learningRate);
   const baseLr = clamp(Number.isFinite(rawLr) ? rawLr : 0.045, 0.005, 0.2) * qualityFactor;
@@ -136,6 +142,16 @@ export function fitWeightsFromMoveSamples(currentWeights, moveSamples, options =
 
   for (const sample of cappedSamples) {
     if (!sample || typeof sample !== 'object') continue;
+    // Ignore pre-topout ceiling scramble states (stack already >= 17 rows high in rows 0..3)
+    if (
+      Array.isArray(sample.b) &&
+      ((Number(sample.b[0]) || 0) !== 0 ||
+        (Number(sample.b[1]) || 0) !== 0 ||
+        (Number(sample.b[2]) || 0) !== 0 ||
+        (Number(sample.b[3]) || 0) !== 0)
+    ) {
+      continue;
+    }
     const board = decodeBoardBinaryRows(sample.b);
     const pieceType = String(sample.p || '');
     const chosenRot = pieceType === 'O' ? 0 : ((Math.floor(Number(sample.r) || 0) % 4) + 4) % 4;
@@ -147,6 +163,20 @@ export function fitWeightsFromMoveSamples(currentWeights, moveSamples, options =
 
     const chosen = candidates.find((c) => c.rot === chosenRot && c.x === chosenX);
     if (!chosen) continue;
+
+    // Filter out blatant misdrops (2+ avoidable new holes with 0 cleared lines) and damp 1-hole slips
+    let minCandidateHoles = Infinity;
+    for (const c of candidates) {
+      if (c.features.holes < minCandidateHoles) {
+        minCandidateHoles = c.features.holes;
+      }
+    }
+    const avoidableHoles = Math.max(0, chosen.features.holes - minCandidateHoles);
+    if (avoidableHoles >= 2 && (chosen.features.linesCleared || 0) === 0) {
+      continue;
+    }
+    const moveQualityScale =
+      avoidableHoles === 1 && (chosen.features.linesCleared || 0) === 0 ? 0.25 : 1.0;
 
     // Compute numerically stable softmax probabilities across all legal placements
     const utilities = candidates.map((c) => scorePlacementFeatures(c.features, weights, rules, 1));
@@ -179,11 +209,12 @@ export function fitWeightsFromMoveSamples(currentWeights, moveSamples, options =
       }
     }
 
+    const stepLr = baseLr * moveQualityScale;
     for (const key of WEIGHT_KEYS) {
       const grad = (chosenVec[key] - expectedVec[key]) * (FEATURE_GRAD_SCALES[key] || 0.1);
-      const regPull = l2Reg * (weights[key] - DEFAULT_HEURISTIC_WEIGHTS[key]);
+      const regPull = l2Reg * moveQualityScale * (weights[key] - DEFAULT_HEURISTIC_WEIGHTS[key]);
       const [minV, maxV] = WEIGHT_BOUNDS[key];
-      weights[key] = clamp(weights[key] + baseLr * grad - regPull, minV, maxV);
+      weights[key] = clamp(weights[key] + stepLr * grad - regPull, minV, maxV);
     }
 
     acceptedSamples++;

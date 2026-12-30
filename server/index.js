@@ -394,6 +394,8 @@ export function createAppServer(options = {}) {
     try {
       const result = store.bot.ingestTelemetry({
         userMmr: user.mmr || 1000,
+        userBestScore: user.best_score || 0,
+        userBestLines: user.best_lines || 0,
         payload: req.body
       });
       res.json(result);

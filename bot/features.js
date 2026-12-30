@@ -32,12 +32,12 @@ export const WEIGHT_BOUNDS = Object.freeze({
   triple: [2.0, 13.0],
   tetris: [5.0, 25.0],
   highClearUrgency: [0.5, 5.5],
-  holes: [-15.0, -3.2],
-  coveredWeight: [-3.5, -0.25],
-  aggregateHeight: [-1.3, -0.1],
+  holes: [-15.0, -6.2],
+  coveredWeight: [-3.5, -0.85],
+  aggregateHeight: [-1.3, -0.3],
   bumpiness: [-1.2, -0.08],
   wellBonus: [0.0, 3.2],
-  dangerPenalty: [-7.5, -1.2]
+  dangerPenalty: [-7.5, -2.2]
 });
 
 export const WEIGHT_KEYS = Object.freeze(Object.keys(DEFAULT_HEURISTIC_WEIGHTS));
