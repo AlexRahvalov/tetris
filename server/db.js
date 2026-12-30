@@ -509,6 +509,105 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH) {
     };
   }
 
+  function getUserPublicProfile(targetUserId) {
+    const id = Math.floor(Number(targetUserId) || 0);
+    if (id <= 0) return null;
+    const user = getUserById(id);
+    if (!user) return null;
+
+    const pub = publicUser(user);
+
+    let recordsRank = null;
+    if (user.best_score > 0) {
+      const recAhead = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM users
+           WHERE best_score > ?
+              OR (best_score = ? AND best_lines > ?)
+              OR (best_score = ? AND best_lines = ? AND best_updated_at < ?)`
+        )
+        .get(
+          user.best_score,
+          user.best_score,
+          user.best_lines,
+          user.best_score,
+          user.best_lines,
+          user.best_updated_at
+        );
+      recordsRank = (recAhead?.cnt || 0) + 1;
+    }
+
+    const rankAhead = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM users
+         WHERE mmr > ?
+            OR (mmr = ? AND ranked_wins > ?)
+            OR (mmr = ? AND ranked_wins = ? AND id < ?)`
+      )
+      .get(user.mmr, user.mmr, user.ranked_wins, user.mmr, user.ranked_wins, user.id);
+    const rankedRank = (rankAhead?.cnt || 0) + 1;
+
+    const matchRows = db
+      .prepare(
+        `SELECT m.*,
+                u1.nickname AS p1_nickname, u1.tg_name AS p1_tg_name,
+                u2.nickname AS p2_nickname, u2.tg_name AS p2_tg_name
+         FROM matches m
+         JOIN users u1 ON u1.id = m.p1_id
+         JOIN users u2 ON u2.id = m.p2_id
+         WHERE m.p1_id = ? OR m.p2_id = ?
+         ORDER BY m.created_at DESC, m.id DESC
+         LIMIT 5`
+      )
+      .all(user.id, user.id);
+
+    const recentMatches = matchRows.map((m) => {
+      const isP1 = m.p1_id === user.id;
+      const oppId = isP1 ? m.p2_id : m.p1_id;
+      const oppNick = isP1 ? m.p2_nickname : m.p1_nickname;
+      const oppTg = isP1 ? m.p2_tg_name : m.p1_tg_name;
+      const oppName = (oppNick && oppNick.trim()) || oppTg || 'Соперник';
+      const outcome =
+        m.winner_id === null ? 'draw' : m.winner_id === user.id ? 'win' : 'loss';
+      return {
+        id: m.id,
+        kind: m.kind,
+        outcome,
+        yourScore: isP1 ? m.p1_score : m.p2_score,
+        yourLines: isP1 ? m.p1_lines : m.p2_lines,
+        opponentScore: isP1 ? m.p2_score : m.p1_score,
+        opponentLines: isP1 ? m.p2_lines : m.p1_lines,
+        mmrDelta: isP1 ? m.p1_mmr_delta : m.p2_mmr_delta,
+        opponent: {
+          id: oppId,
+          displayName: oppName
+        },
+        reason: m.reason || 'normal',
+        createdAt: m.created_at
+      };
+    });
+
+    const winRate =
+      user.ranked_games > 0 ? Math.round((user.ranked_wins / user.ranked_games) * 100) : 0;
+
+    return {
+      id: pub.id,
+      displayName: pub.displayName,
+      bestScore: pub.bestScore,
+      bestLevel: pub.bestLevel,
+      bestLines: pub.bestLines,
+      bestUpdatedAt: pub.bestUpdatedAt,
+      recordsRank,
+      mmr: pub.mmr,
+      rankedRank,
+      rankedGames: pub.rankedGames,
+      rankedWins: pub.rankedWins,
+      rankedLosses: pub.rankedLosses,
+      winRate,
+      recentMatches
+    };
+  }
+
   function pruneExpired(now = Date.now()) {
     const authRes = db
       .prepare('DELETE FROM telegram_auth_codes WHERE expires_at <= ?')
@@ -543,6 +642,7 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH) {
     getRecordsLeaderboard,
     getRankedLeaderboard,
     recordDuelMatch,
+    getUserPublicProfile,
     pruneExpired
   };
 }

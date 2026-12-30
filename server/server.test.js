@@ -752,3 +752,62 @@ test('Duel anti-cheat blocks spoofed WS scores, finished rooms auto-clean after 
     await srv.close();
   }
 });
+
+test('GET /api/users/:id/profile returns ranks, winrate, and last 5 1v1 matches in reverse chronological order', async () => {
+  const srv = await startTestServer();
+  try {
+    const u1 = srv.store.upsertTelegramUser({ id: '701', first_name: 'Анна' });
+    const u2 = srv.store.upsertTelegramUser({ id: '702', first_name: 'Борис' });
+    srv.store.updateNickname(u1.id, 'AnnaTop');
+
+    srv.store.submitBestRecord(u1.id, { score: 8400, level: 4, lines: 44 });
+    srv.store.submitBestRecord(u2.id, { score: 6200, level: 3, lines: 31 });
+
+    // Record 6 matches (5 ranked + 1 private room) -> profile must return the latest 5
+    for (let i = 1; i <= 5; i++) {
+      srv.store.recordDuelMatch({
+        kind: 'ranked',
+        p1: { userId: u1.id, score: 1000 + i * 100, lines: 8 + i, level: 1 },
+        p2: { userId: u2.id, score: 900, lines: 7, level: 0 },
+        winnerUserId: i === 2 ? u2.id : u1.id,
+        reason: 'both_topped_out'
+      });
+    }
+    srv.store.recordDuelMatch({
+      kind: 'room',
+      roomCode: '4321',
+      p1: { userId: u2.id, score: 1800, lines: 12, level: 1 },
+      p2: { userId: u1.id, score: 1800, lines: 12, level: 1 },
+      winnerUserId: null,
+      reason: 'both_topped_out'
+    });
+
+    const missingResp = await fetch(`${srv.baseUrl}/api/users/99999/profile`);
+    assert.equal(missingResp.status, 404);
+
+    const badResp = await fetch(`${srv.baseUrl}/api/users/abc/profile`);
+    assert.equal(badResp.status, 400);
+
+    const resp = await fetch(`${srv.baseUrl}/api/users/${u1.id}/profile`);
+    assert.equal(resp.status, 200);
+    const { profile } = await resp.json();
+
+    assert.equal(profile.displayName, 'AnnaTop');
+    assert.equal(profile.bestScore, 8400);
+    assert.equal(profile.recordsRank, 1);
+    assert.equal(profile.rankedRank, 1);
+    assert.equal(profile.rankedGames, 5);
+    assert.equal(profile.rankedWins, 4);
+    assert.equal(profile.rankedLosses, 1);
+    assert.equal(profile.winRate, 80);
+    assert.equal(profile.recentMatches.length, 5);
+    assert.equal(profile.recentMatches[0].kind, 'room');
+    assert.equal(profile.recentMatches[0].outcome, 'draw');
+    assert.equal(profile.recentMatches[0].opponent.displayName, 'Борис');
+    assert.equal(profile.recentMatches[1].kind, 'ranked');
+    assert.equal(profile.recentMatches[1].outcome, 'win');
+    assert.ok(profile.recentMatches[1].mmrDelta > 0);
+  } finally {
+    await srv.close();
+  }
+});

@@ -797,7 +797,7 @@
                       <span class="row-title">Версия</span>
                     </span>
                     <span class="value-row-right">
-                      <span id="app-version">v0.3.0-dev.1</span>
+                      <span id="app-version">v0.3.0-dev.2</span>
                     </span>
                   </div>
                 </div>
@@ -1016,31 +1016,38 @@
             <span id="btn-sheet-auth-open-text">Открыть</span>
           </button>
         </div>
-      </div>
 
-      <!-- LOBBY OVERLAY (Ranked Queue / 4-digit Room Host / 4-digit Room Join / Nickname) -->
-      <section id="lobby-overlay" class="poster poster-paper hidden" role="dialog" aria-modal="true">
-        <div class="poster-inner">
-          <div class="poster-top">
-            <span id="lobby-badge" class="poster-badge">ОНЛАЙН 1×1</span>
-            <h2 id="lobby-title" class="poster-head">Поиск соперника</h2>
-            <p id="lobby-sub" class="poster-sub"></p>
+        <!-- 5. Online 1x1 Matchmaking & 4-Digit Room PIN Sheet -->
+        <div
+          id="sheet-lobby"
+          class="sheet-panel hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="lobby-title"
+        >
+          <div class="sheet-kicker-row">
+            <span id="lobby-sheet-sq" aria-hidden="true" class="group-square sq-red"></span>
+            <span id="lobby-badge" class="section-caption">ОНЛАЙН 1×1</span>
           </div>
+          <h2 id="lobby-title" class="sheet-title sheet-title-tight">Поиск соперника</h2>
+          <p id="lobby-sub" class="sheet-sub-copy"></p>
 
-          <div class="lobby-center">
-            <!-- Ranked Queue Timer / Room 4-digit PIN display -->
-            <div id="lobby-big-display-wrap" class="lobby-display-wrap">
-              <span id="lobby-display-caption" class="section-caption">Время поиска</span>
-              <div id="lobby-big-display" class="big-number lobby-big-num">00:00</div>
-              <p id="lobby-hint" class="lobby-hint"></p>
+          <div class="sheet-body lobby-sheet-body">
+            <!-- Queue Timer / Copyable 4-digit Room PIN Card -->
+            <div id="lobby-big-display-wrap" class="lobby-display-card">
+              <div class="lobby-display-top">
+                <span id="lobby-display-caption" class="section-caption">Время в очереди</span>
+                <span id="lobby-copy-badge" class="auth-code-badge hidden">КОПИРОВАТЬ</span>
+              </div>
+              <div id="lobby-big-display" class="big-number lobby-sheet-num">00:00</div>
             </div>
 
             <!-- 4-digit PIN Numeric Input -->
-            <div id="lobby-pin-wrap" class="lobby-input-wrap hidden">
+            <div id="lobby-pin-wrap" class="lobby-pin-box hidden">
               <label for="room-pin-input" class="section-caption">4-значный PIN-код комнаты</label>
               <input
                 id="room-pin-input"
-                class="pin-input"
+                class="sheet-pin-input"
                 type="tel"
                 inputmode="numeric"
                 pattern="[0-9]*"
@@ -1048,42 +1055,90 @@
                 placeholder="0000"
                 autocomplete="off"
               />
-              <p id="lobby-input-error" class="lobby-error"></p>
+              <p id="lobby-input-error" class="sheet-note is-error hidden"></p>
             </div>
 
-            <!-- Nickname Input -->
-            <div id="lobby-nick-wrap" class="lobby-input-wrap hidden">
-              <label for="nickname-input" class="section-caption">Отображаемое имя (до 20 символов)</label>
-              <input
-                id="nickname-input"
-                class="nick-input"
-                type="text"
-                maxlength="20"
-                placeholder="Ваш никнейм"
-                autocomplete="off"
-              />
-              <p id="lobby-nick-hint" class="lobby-hint">
-                Оставьте пустым, чтобы использовать имя из Telegram.
-              </p>
-            </div>
-          </div>
+            <div id="lobby-hint" class="updates-status"></div>
 
-          <div class="poster-actions">
-            <button id="btn-lobby-primary" class="action-row action-md accent-blue">
-              <span id="btn-lobby-primary-text">Подключиться</span>
-              <span class="arrow" aria-hidden="true">→</span>
-            </button>
-            <button id="btn-lobby-secondary" class="action-row action-sm hidden">
+            <button id="btn-lobby-secondary" type="button" class="sheet-outline-btn hidden">
               <span id="btn-lobby-secondary-text">Скопировать код</span>
               <span class="arrow" aria-hidden="true">→</span>
             </button>
-            <button id="btn-lobby-cancel" class="action-row action-sm">
+          </div>
+
+          <div class="sheet-cancel-wrap">
+            <button id="btn-lobby-cancel" type="button" class="sheet-cancel-btn">
               <span id="btn-lobby-cancel-text">Отмена</span>
-              <span class="arrow" aria-hidden="true">→</span>
             </button>
           </div>
+
+          <button id="btn-lobby-primary" type="button" class="sheet-slab-btn sheet-slab-blue">
+            <span id="btn-lobby-primary-text">Подключиться</span>
+          </button>
         </div>
-      </section>
+
+        <!-- 6. Player Public Profile & Last 5 Matches Sheet -->
+        <div
+          id="sheet-profile"
+          class="sheet-panel hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="profile-sheet-name"
+        >
+          <div class="sheet-kicker-row">
+            <span aria-hidden="true" class="group-square sq-yellow"></span>
+            <span id="profile-sheet-kicker" class="section-caption">ПРОФИЛЬ ИГРОКА</span>
+            <span id="profile-me-badge" class="new-tag me-tag hidden">ВЫ</span>
+          </div>
+          <h2 id="profile-sheet-name" class="sheet-title sheet-title-tight">Игрок</h2>
+
+          <div class="sheet-body profile-sheet-body">
+            <div id="profile-status-box" class="updates-status hidden">Загрузка профиля...</div>
+
+            <div id="profile-content-wrap" class="profile-content-wrap">
+              <div class="profile-stats-grid">
+                <div class="profile-stat-card">
+                  <span class="section-caption">Лучший счёт</span>
+                  <div id="profile-stat-best" class="big-number profile-stat-num">0</div>
+                  <span id="profile-stat-best-meta" class="profile-stat-meta">Пока без рекорда</span>
+                </div>
+                <div class="profile-stat-card">
+                  <span class="section-caption">Рейтинг 1×1</span>
+                  <div id="profile-stat-mmr" class="big-number profile-stat-num is-blue">1000</div>
+                  <span id="profile-stat-mmr-meta" class="profile-stat-meta">1000 MMR</span>
+                </div>
+                <div class="profile-stat-card">
+                  <span class="section-caption">Дуэли (рейт.)</span>
+                  <div id="profile-stat-wl" class="big-number profile-stat-num">0 / 0</div>
+                  <span id="profile-stat-wl-meta" class="profile-stat-meta">Игр: 0</span>
+                </div>
+                <div class="profile-stat-card">
+                  <span class="section-caption">Линий в рекорде</span>
+                  <div id="profile-stat-lines" class="big-number profile-stat-num">0</div>
+                  <span id="profile-stat-lines-meta" class="profile-stat-meta">Уровень 0</span>
+                </div>
+              </div>
+
+              <div class="profile-history-block">
+                <h3 class="profile-history-title">
+                  <span aria-hidden="true" class="group-square sq-blue"></span>
+                  <span>Последние 5 дуэлей</span>
+                </h3>
+                <ul id="profile-matches-list" class="profile-matches-list"></ul>
+              </div>
+
+              <button id="btn-profile-edit-nick" type="button" class="sheet-outline-btn hidden">
+                <span>Изменить игровой никнейм</span>
+                <span class="arrow" aria-hidden="true">→</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="sheet-cancel-wrap">
+            <button type="button" class="sheet-cancel-btn" data-close-sheet>Закрыть</button>
+          </div>
+        </div>
+      </div>
 
       <!-- POSTER OVERLAY: PAUSE / SOLO GAME OVER / DUEL RESULT -->
       <section id="poster-overlay" class="poster poster-yellow hidden" role="dialog" aria-modal="true">

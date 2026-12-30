@@ -306,6 +306,18 @@ export function createAppServer(options = {}) {
     res.json(data);
   });
 
+  app.get('/api/users/:id/profile', (req, res) => {
+    const targetId = Math.floor(Number(req.params.id) || 0);
+    if (targetId <= 0) {
+      return res.status(400).json({ error: 'Некорректный ID игрока' });
+    }
+    const profile = store.getUserPublicProfile(targetId);
+    if (!profile) {
+      return res.status(404).json({ error: 'Игрок не найден' });
+    }
+    res.json({ profile });
+  });
+
   // --- Serve Built Web Client ---
   const clientDist = path.resolve(__dirname, '../client/dist');
   if (fs.existsSync(clientDist)) {

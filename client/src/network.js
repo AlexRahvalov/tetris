@@ -326,6 +326,10 @@ export class NetworkClient {
     return this.requestJson('/api/leaderboard/ranked');
   }
 
+  async fetchUserProfile(userId) {
+    return this.requestJson(`/api/users/${encodeURIComponent(userId)}/profile`);
+  }
+
   // --- Real-Time WebSocket ---
   getWsUrl() {
     const wsOrigin = this.baseOrigin.replace(/^http/i, 'ws');
