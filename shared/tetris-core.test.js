@@ -327,3 +327,48 @@ test('Attack mode garbage lines: 2/3/4 line clears send 1/2/4 rows, cancel incom
   }
   assert.ok(bot.engine.score > 0);
 });
+
+test('Hold piece pocket (TetrisEngine.hold): 1 swap per lock, pulls Next on first hold, swaps on second, and persists in session', () => {
+  const engine = new TetrisEngine({ seed: 2027 });
+  const firstType = engine.current.type;
+  const firstSpawnRot = engine.current.spawnRot;
+  const previewNext = engine.getNextPiece();
+  assert.ok(previewNext);
+  assert.equal(engine.getHoldPiece(), null);
+  assert.equal(engine.canHold(), true);
+
+  // Rotate active piece before holding -> held pocket must preserve original spawnRot
+  if (firstType !== 'O') {
+    engine.rotate(1);
+  }
+
+  // First hold moves active piece to pocket and spawns exact Next piece
+  assert.equal(engine.hold(), true);
+  assert.deepEqual(engine.getHoldPiece(), { type: firstType, rot: firstSpawnRot });
+  assert.equal(engine.current.type, previewNext.type);
+  assert.equal(engine.current.rot, previewNext.rot);
+
+  // Second hold during the same turn must be blocked
+  assert.equal(engine.canHold(), false);
+  assert.equal(engine.hold(), false);
+
+  // Serialize & restore mid-turn must preserve holdPiece and holdUsed=true
+  const snap = engine.serializeSession();
+  const restored = new TetrisEngine({ seed: 1 });
+  assert.equal(restored.restoreSession(snap), true);
+  assert.deepEqual(restored.getHoldPiece(), { type: firstType, rot: firstSpawnRot });
+  assert.equal(restored.canHold(), false);
+
+  // Lock current piece -> Hold becomes available again on the next piece!
+  engine.hardDrop();
+  assert.equal(engine.canHold(), true);
+  const thirdType = engine.current.type;
+  const thirdSpawnRot = engine.current.spawnRot;
+
+  // Holding again swaps active piece with the previously held firstType
+  assert.equal(engine.hold(), true);
+  assert.equal(engine.current.type, firstType);
+  assert.equal(engine.current.rot, firstSpawnRot);
+  assert.deepEqual(engine.getHoldPiece(), { type: thirdType, rot: thirdSpawnRot });
+  assert.equal(engine.canHold(), false);
+});

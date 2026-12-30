@@ -207,6 +207,8 @@ export class TetrisEngine {
     this.lastLockedType = null;
 
     this.current = null;
+    this.holdPiece = null;
+    this.holdUsed = false;
     this.pieceSeq = 0;
 
     this.score = 0;
@@ -286,7 +288,7 @@ export class TetrisEngine {
     const x = Math.floor((BOARD_WIDTH - matrix[0].length) / 2);
     // Align top-most occupied row of the rotated piece with row 0 of the 10x20 field
     const y = -getMinFilledY(matrix);
-    const piece = { type, matrix, x, y, rot };
+    const piece = { type, matrix, x, y, rot, spawnRot: rot };
 
     if (this._collides(piece.matrix, piece.x, piece.y)) {
       this.current = piece;
@@ -316,6 +318,44 @@ export class TetrisEngine {
   getNextPiece() {
     const next = this.queue[0];
     return next ? { type: next.type, rot: next.rot } : null;
+  }
+
+  getHoldPiece() {
+    return this.holdPiece ? { type: this.holdPiece.type, rot: this.holdPiece.rot } : null;
+  }
+
+  canHold() {
+    return Boolean(!this.gameOver && this.current && !this.holdUsed);
+  }
+
+  /**
+   * Swaps active piece with the Hold pocket (at most once per locked piece).
+   */
+  hold() {
+    if (!this.canHold()) return false;
+    const outgoing = {
+      type: this.current.type,
+      rot:
+        typeof this.current.spawnRot === 'number'
+          ? this.current.spawnRot
+          : this.current.type === 'O'
+            ? 0
+            : this.current.rot
+    };
+    const prevHeld = this.holdPiece;
+    this.holdPiece = outgoing;
+    this.holdUsed = true;
+
+    if (prevHeld) {
+      this._spawnPiece(prevHeld);
+    } else {
+      // Pull exact next piece shown in Next preview
+      this.spawnNext(null);
+    }
+    if (!this.gameOver) {
+      this.lastEvent = { type: 'hold', held: outgoing.type };
+    }
+    return true;
   }
 
   getPendingGarbageCount() {
@@ -693,6 +733,7 @@ export class TetrisEngine {
       }
     }
 
+    this.holdUsed = false;
     if (!this.gameOver) {
       this.spawnNext();
     }
@@ -750,8 +791,12 @@ export class TetrisEngine {
         matrix: this.current.matrix.map((row) => [...row]),
         x: this.current.x,
         y: this.current.y,
-        rot: this.current.rot
+        rot: this.current.rot,
+        spawnRot:
+          typeof this.current.spawnRot === 'number' ? this.current.spawnRot : this.current.rot
       },
+      holdPiece: this.holdPiece ? { type: this.holdPiece.type, rot: this.holdPiece.rot } : null,
+      holdUsed: Boolean(this.holdUsed),
       score: this.score,
       lines: this.lines,
       level: this.level
@@ -790,13 +835,21 @@ export class TetrisEngine {
       ? snapshot.lastLockedType
       : null;
 
+    const cleanRot = ((Math.floor(Number(cur.rot) || 0) % 4) + 4) % 4;
+    const cleanSpawnRot =
+      cur.spawnRot !== undefined
+        ? ((Math.floor(Number(cur.spawnRot) || 0) % 4) + 4) % 4
+        : cleanRot;
     this.current = {
       type: cur.type,
       matrix: cur.matrix.map((r) => r.map((v) => (v ? 1 : 0))),
       x: Math.floor(Number(cur.x) || 0),
       y: Math.floor(Number(cur.y) || 0),
-      rot: ((Math.floor(Number(cur.rot) || 0) % 4) + 4) % 4
+      rot: cleanRot,
+      spawnRot: cur.type === 'O' ? 0 : cleanSpawnRot
     };
+    this.holdPiece = normalizeQueueEntry(snapshot.holdPiece);
+    this.holdUsed = Boolean(snapshot.holdUsed);
 
     if (this._collides(this.current.matrix, this.current.x, this.current.y)) {
       return false;

@@ -164,20 +164,15 @@ export class TetrisBotPlayer {
     return this.engine.enqueueGarbage(lines, holeCol);
   }
 
-  _planForCurrentPiece() {
-    const cur = this.engine.current;
-    if (!cur || this.engine.gameOver) return;
-    this.plannedPieceSeq = this.engine.pieceSeq;
-
-    const maxRots = cur.type === 'O' ? 1 : 4;
+  _bestPlacementForType(type, startY = 0) {
+    const maxRots = type === 'O' ? 1 : 4;
     let bestScore = -Infinity;
-    let bestRot = cur.rot;
-    let bestX = cur.x;
+    let bestRot = 0;
+    let bestX = 3;
 
     for (let rot = 0; rot < maxRots; rot++) {
-      const matrix = getRotatedShape(cur.type, rot);
+      const matrix = getRotatedShape(type, rot);
       for (let x = -2; x < BOARD_WIDTH + 2; x++) {
-        const startY = cur.y;
         if (collidesOnGrid(this.engine.board, matrix, x, startY)) continue;
         let dropY = startY;
         while (!collidesOnGrid(this.engine.board, matrix, x, dropY + 1)) {
@@ -199,9 +194,39 @@ export class TetrisBotPlayer {
         }
       }
     }
+    return { bestScore, bestRot, bestX };
+  }
 
-    this.targetRot = bestRot;
-    this.targetX = bestX;
+  _planForCurrentPiece() {
+    const cur = this.engine.current;
+    if (!cur || this.engine.gameOver) return;
+
+    const primary = this._bestPlacementForType(cur.type, cur.y);
+
+    // Skilled bots (MMR >= 1000) consider swapping with Hold if alternative piece fits noticeably better
+    if (this.profile.botMmr >= 1000 && this.engine.canHold()) {
+      const altEntry = this.engine.getHoldPiece() || this.engine.getNextPiece();
+      if (altEntry && altEntry.type !== cur.type) {
+        const altPlan = this._bestPlacementForType(altEntry.type, 0);
+        if (altPlan.bestScore > primary.bestScore + 2.6) {
+          if (this.engine.hold() && this.engine.current && !this.engine.gameOver) {
+            this.plannedPieceSeq = this.engine.pieceSeq;
+            const postHold = this._bestPlacementForType(
+              this.engine.current.type,
+              this.engine.current.y
+            );
+            this.targetRot = postHold.bestRot;
+            this.targetX = postHold.bestX;
+            this.actionCooldownMs = this.profile.thinkMs * this.speedScale;
+            return;
+          }
+        }
+      }
+    }
+
+    this.plannedPieceSeq = this.engine.pieceSeq;
+    this.targetRot = primary.bestRot;
+    this.targetX = primary.bestX;
     this.actionCooldownMs = this.profile.thinkMs * this.speedScale;
   }
 

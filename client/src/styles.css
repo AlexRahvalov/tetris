@@ -1044,6 +1044,19 @@ html.is-vibe-miniapp #app {
   gap: 5px;
 }
 
+.rail-previews {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#screen-game.is-duel .rail-previews {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+  align-items: stretch;
+}
+
 .rail-section {
   display: flex;
   flex-direction: column;
@@ -1053,7 +1066,8 @@ html.is-vibe-miniapp #app {
 #screen-game.is-duel .rail-section {
   flex-direction: column;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
+  min-width: 0;
 }
 
 #screen-game.is-duel .rail-section .rail-label {
@@ -1061,7 +1075,54 @@ html.is-vibe-miniapp #app {
   color: var(--ink);
 }
 
-#canvas-next {
+.hold-slot-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 4px 5px;
+  border: 1.5px solid var(--ink);
+  background: var(--field);
+  touch-action: manipulation;
+  min-width: 0;
+  transition: opacity 120ms ease, background-color 120ms var(--ease-out-strong);
+}
+
+.hold-slot-btn:active:not(.is-locked) {
+  background: var(--shade);
+}
+
+.hold-slot-btn.is-locked {
+  opacity: 0.46;
+  border-style: dashed;
+}
+
+.hold-slot-top {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+}
+
+.hold-slot-icon {
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--blue-ink);
+}
+
+#screen-game.is-duel .hold-slot-btn {
+  padding: 3px 4px;
+  align-items: center;
+}
+
+#screen-game.is-duel .hold-slot-btn .rail-label {
+  color: var(--ink);
+}
+
+#canvas-next,
+#canvas-hold {
   display: block;
   max-width: 100%;
   height: auto;
@@ -1111,8 +1172,8 @@ html.is-vibe-miniapp #app {
 /* Tactile Light Minimalism Control Pad */
 .controls-pad {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 6px;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 5px;
 }
 
 .pad-btn {
@@ -1137,6 +1198,20 @@ html.is-vibe-miniapp #app {
   background: var(--shade);
 }
 
+.pad-hold {
+  border-color: var(--piece-t);
+  color: var(--piece-t);
+}
+
+.pad-hold:active {
+  background: var(--piece-t);
+  color: #ffffff;
+}
+
+.pad-hold.is-locked {
+  opacity: 0.42;
+}
+
 .pad-drop {
   border-color: var(--blue-ink);
   color: var(--blue-ink);
@@ -1152,7 +1227,7 @@ html.is-vibe-miniapp #app {
   margin: 0;
   padding: 2px 0;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 4px;
 }
 

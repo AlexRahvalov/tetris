@@ -47,6 +47,10 @@ class SoundEngine {
     this._beep(360, 0.06, 'triangle', 0.045, 480);
   }
 
+  hold() {
+    this._beep(300, 0.055, 'sine', 0.04, 440);
+  }
+
   drop() {
     this._beep(140, 0.09, 'square', 0.04, 65);
   }

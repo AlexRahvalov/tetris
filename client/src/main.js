@@ -421,6 +421,8 @@ const oppCanvas = $('canvas-opponent');
 const oppCtx = oppCanvas.getContext('2d');
 const nextCanvas = $('canvas-next');
 const nextCtx = nextCanvas.getContext('2d');
+const holdCanvas = $('canvas-hold');
+const holdCtx = holdCanvas ? holdCanvas.getContext('2d') : null;
 
 function vibrate(ms = 10) {
   if (!settings.vibration) return;
@@ -2000,11 +2002,12 @@ function drawFlatCell(ctx, x, y, size, color, ghost = false, pad = 1.5) {
   }
 }
 
-function renderNextPiece(nextEntry) {
-  nextCtx.clearRect(0, 0, nextCanvas.width, nextCanvas.height);
-  if (!nextEntry) return;
-  const type = typeof nextEntry === 'object' ? nextEntry.type : nextEntry;
-  const rot = typeof nextEntry === 'object' ? nextEntry.rot : 0;
+function renderMiniPiecePreview(canvas, ctx, entry, dimmed = false) {
+  if (!canvas || !ctx) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (!entry) return;
+  const type = typeof entry === 'object' ? entry.type : entry;
+  const rot = typeof entry === 'object' ? entry.rot : 0;
   if (!type) return;
 
   const palette = getActiveThemeMeta(settings.theme).canvas;
@@ -2029,19 +2032,21 @@ function renderNextPiece(nextEntry) {
   const cols = maxX - minX + 1;
   const rows = maxY - minY + 1;
   const cellSize = Math.min(
-    18,
-    Math.floor(Math.min((nextCanvas.width - 4) / cols, (nextCanvas.height - 4) / rows))
+    16,
+    Math.floor(Math.min((canvas.width - 4) / cols, (canvas.height - 4) / rows))
   );
   const w = cols * cellSize;
   const h = rows * cellSize;
-  const startX = Math.round(Math.max(0, (nextCanvas.width - w) / 2) - minX * cellSize);
-  const startY = Math.round(Math.max(0, (nextCanvas.height - h) / 2) - minY * cellSize);
+  const startX = Math.round(Math.max(0, (canvas.width - w) / 2) - minX * cellSize);
+  const startY = Math.round(Math.max(0, (canvas.height - h) / 2) - minY * cellSize);
 
-  nextCtx.fillStyle = color;
+  ctx.save();
+  if (dimmed) ctx.globalAlpha = 0.55;
+  ctx.fillStyle = color;
   for (let y = 0; y < shape.length; y++) {
     for (let x = 0; x < shape[y].length; x++) {
       if (!shape[y][x]) continue;
-      nextCtx.fillRect(
+      ctx.fillRect(
         startX + x * cellSize + 1,
         startY + y * cellSize + 1,
         cellSize - 2,
@@ -2049,6 +2054,15 @@ function renderNextPiece(nextEntry) {
       );
     }
   }
+  ctx.restore();
+}
+
+function syncHoldSlotUi() {
+  const locked = Boolean(engine.holdUsed);
+  $('btn-hold-slot')?.classList.toggle('is-locked', locked);
+  document
+    .querySelector('.pad-btn[data-action="hold"]')
+    ?.classList.toggle('is-locked', locked);
 }
 
 function renderOpponentBoard() {
@@ -2325,7 +2339,9 @@ function renderBoard() {
     }
   }
 
-  renderNextPiece(engine.getNextPiece());
+  renderMiniPiecePreview(nextCanvas, nextCtx, engine.getNextPiece(), false);
+  renderMiniPiecePreview(holdCanvas, holdCtx, engine.getHoldPiece(), engine.holdUsed);
+  syncHoldSlotUi();
   if (state.duel.active) {
     renderOpponentBoard();
   }
@@ -3047,6 +3063,27 @@ function performAction(action) {
       sfx.rotate();
       highlightGesture('rotate');
     }
+  } else if (action === 'hold') {
+    changed = engine.hold();
+    if (changed) {
+      state.softDropActive = false;
+      gestures.invalidateForNewPiece();
+      if (engine.current) {
+        state.visualPieceSeq = engine.pieceSeq;
+        state.visualPieceX = engine.current.x;
+      }
+      sfx.hold();
+      vibrate(10);
+      highlightGesture('hold');
+      if (engine.gameOver) {
+        if (state.duel.active) onDuelLocalTopOut();
+        else onSoloGameOver();
+        return true;
+      }
+      if (!state.duel.active) {
+        saveCurrentSession();
+      }
+    }
   } else if (action === 'drop') {
     if (engine.current) {
       state.visualPieceX = engine.current.x;
@@ -3515,9 +3552,20 @@ $('btn-sheet-confirm-action').addEventListener('click', () => {
 
 $('btn-settings-back').addEventListener('click', () => showScreen('home'));
 
-// Pause & Poster Overlay buttons
+// Pause & Hold Slot buttons
 $('btn-pause').addEventListener('pointerdown', (e) => e.stopPropagation());
 $('btn-pause').addEventListener('click', pauseGame);
+
+$('btn-hold-slot')?.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  performAction('hold');
+});
+$('btn-hold-slot')?.addEventListener('click', (e) => {
+  if (e.detail === 0) {
+    performAction('hold');
+  }
+});
 
 $('btn-poster-primary').addEventListener('click', () => {
   if (state.posterMode === 'pause') {
@@ -3790,6 +3838,8 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'ArrowDown' || e.code === 'KeyS') performAction('down');
   else if (e.code === 'ArrowUp' || e.code === 'KeyX' || e.code === 'KeyW') performAction('rotate');
   else if (e.code === 'KeyZ') performAction('rotate_ccw');
+  else if (e.code === 'KeyC' || e.code === 'ShiftLeft' || e.code === 'ShiftRight')
+    performAction('hold');
   else if (e.code === 'Space') performAction('drop');
 });
 
