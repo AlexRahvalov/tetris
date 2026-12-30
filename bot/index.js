@@ -18,7 +18,8 @@ export {
   buildPriorBotProfile,
   calibrateBotProfile,
   normalizeBotDifficulty,
-  resolveMmrBucket
+  resolveMmrBucket,
+  resolveMmrBucketMeta
 } from './calibration.js';
 
 export {

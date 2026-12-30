@@ -16,8 +16,12 @@ function clamp(v, minV, maxV) {
 
 /**
  * Real-time adaptive AI opponent running on an authentic TetrisEngine instance.
- * Features human-like once-per-piece drop decisions, natural pause variance,
- * skill-calibrated softmax mistakes, and optional live pacing balance in 'match' mode.
+ * Features:
+ * - Once-per-piece drop style decision (Hard Drop vs Soft Drop)
+ * - 9-0 Tetris well awareness + 2-piece lookahead (Current + Next) for 1010+ MMR
+ * - Purposeful tactical Hold (saving 'I' for Tetrises, rescuing from forced holes)
+ * - Context-dependent human mistakes (low on calm board, higher under speed/height/garbage pressure)
+ * - Natural adrenaline hand-speed scaling as gravity levels accelerate
  */
 export class TetrisBotPlayer {
   /**
@@ -38,7 +42,11 @@ export class TetrisBotPlayer {
     this.speedScale = Math.max(0.02, Number(options.speedScale) || 1);
     this.profile =
       options.profile ||
-      calibrateBotProfile(options.playerMmr ?? 1000, this.difficulty, options.learnedContext || null);
+      calibrateBotProfile(
+        options.playerMmr ?? 1000,
+        this.difficulty,
+        options.learnedContext || null
+      );
     this.botRng = createRng((this.seed ^ 0x9e3779b9) >>> 0);
 
     this.engine = new TetrisEngine({ seed: this.seed });
@@ -49,6 +57,7 @@ export class TetrisBotPlayer {
     this.currentWillHardDrop = false;
     this.currentWillSoftDropTail = false;
     this.currentStepMs = this.profile.stepMs;
+    this.currentSoftStepMs = 110;
     this.actionCooldownMs = this.profile.thinkMs * this.speedScale;
   }
 
@@ -80,63 +89,157 @@ export class TetrisBotPlayer {
     }
     const lead = this.engine.score - this.humanScore;
     if (lead > 400) {
-      // Bot is pulling ahead -> gently relax tempo up to +20% and Hard Drop less aggressively
-      const t = clamp((lead - 400) / 1400, 0, 1);
+      // Bot is pulling ahead -> gently relax tempo up to +20%
+      const t = clamp((lead - 400) / 1500, 0, 1);
       return {
         delayMult: 1 + t * 0.2,
-        hardDropMult: 1 - t * 0.35
+        hardDropMult: 1 - t * 0.34
       };
     }
     if (lead < -500) {
-      // Human is pulling ahead -> bot focuses slightly up to -12%
-      const t = clamp((-lead - 500) / 1600, 0, 1);
+      // Human is pulling ahead -> bot focuses up to -15%
+      const t = clamp((-lead - 500) / 1800, 0, 1);
       return {
-        delayMult: 1 - t * 0.12,
+        delayMult: 1 - t * 0.15,
         hardDropMult: 1 + t * 0.15
       };
     }
     return { delayMult: 1.0, hardDropMult: 1.0 };
   }
 
-  _choosePlacementForType(type, startY = 0) {
-    const candidates = enumerateLegalPlacements(this.engine.board, type, startY);
-    if (candidates.length === 0) {
-      return { bestScore: -1e6, bestRot: 0, bestX: 3 };
+  _getLevelSpeedMultipliers() {
+    const lvl = Math.min(13, Math.max(0, this.engine.level || 0));
+    const skill = clamp(Number(this.profile.skill) || 0.35, 0, 1);
+    // Humans accelerate decision & finger speed as gravity speeds up (stronger for higher-MMR players)
+    const thinkScale = clamp(1 - lvl * (0.019 + skill * 0.025), 0.46, 1.0);
+    const stepScale = clamp(1 - lvl * (0.011 + skill * 0.018), 0.55, 1.0);
+    return { thinkScale, stepScale };
+  }
+
+  _computeContextualMistakeRate(pieceType, maxHeight) {
+    const base = clamp(Number(this.profile.mistakeRate) ?? 0.12, 0.008, 0.48);
+    const lvl = this.engine.level || 0;
+    const pendingGarbage = this.engine.getPendingGarbageCount();
+
+    let mult = 1.0;
+    if (maxHeight <= 6 && lvl <= 2 && pendingGarbage === 0) {
+      // Calm low board at slow speed: humans rarely make unforced errors
+      mult = 0.42;
+    } else if (maxHeight <= 9 && lvl <= 4 && pendingGarbage === 0) {
+      mult = 0.78;
+    } else {
+      if (maxHeight >= 11) {
+        mult *= 1.12 + Math.min(0.48, (maxHeight - 10) * 0.08);
+      }
+      if (lvl >= 5) {
+        mult *= 1 + Math.min(0.55, (lvl - 4) * 0.075);
+      }
     }
 
-    const scored = candidates.map((c) => {
-      const rawScore = scorePlacementFeatures(
+    if (pieceType === 'S' || pieceType === 'Z') {
+      mult *= 1.18;
+    }
+    if (pendingGarbage >= 3) {
+      mult *= 1.22;
+    }
+
+    return clamp(base * mult, 0.006, 0.52);
+  }
+
+  _bestSinglePlyScore(board, type) {
+    const nextCandidates = enumerateLegalPlacements(board, type, 0);
+    if (nextCandidates.length === 0) return -40;
+    let best = -Infinity;
+    for (const c of nextCandidates) {
+      const s = scorePlacementFeatures(
         c.features,
         this.profile.weights,
         this.rules,
         this.profile.wellAwareness
       );
-      // Small tie-breaking jitter so equal-value columns look natural
-      const tieJitter = (this.botRng() - 0.5) * 2 * (this.profile.noiseRange || 0.25);
+      if (s > best) best = s;
+    }
+    return best;
+  }
+
+  _choosePlacementForType(type, startY = 0, nextType = null, maxHeight = 0) {
+    const branches =
+      nextType && (this.profile.lookaheadBranches || 0) > 0
+        ? this.profile.lookaheadBranches
+        : 0;
+
+    const candidates = enumerateLegalPlacements(this.engine.board, type, startY, {
+      includeBoard: branches > 0
+    });
+    if (candidates.length === 0) {
+      return { bestScore: -1e6, bestRot: 0, bestX: 3, features: null };
+    }
+
+    const scored = candidates.map((c) => {
+      const onePly = scorePlacementFeatures(
+        c.features,
+        this.profile.weights,
+        this.rules,
+        this.profile.wellAwareness
+      );
+      const tieJitter = (this.botRng() - 0.5) * 2 * (this.profile.noiseRange || 0.25) * 0.35;
       return {
         rot: c.rot,
         x: c.x,
-        rawScore,
-        score: rawScore + tieJitter
+        features: c.features,
+        afterBoard: c.afterBoard,
+        onePly,
+        rawScore: onePly,
+        score: onePly + tieJitter
       };
     });
 
-    scored.sort((a, b) => b.score - a.score);
+    // Sort by 1-ply score first so 2-piece lookahead only expands the top K promising branches (< 0.4ms)
+    scored.sort((a, b) => b.onePly - a.onePly);
 
-    // Human mistake sampling: occasionally choose from Top-2..5 placements via softmax
-    const mistakeRate = this.profile.mistakeRate ?? 0.08;
+    if (branches > 0 && nextType) {
+      const topCount = Math.min(branches, scored.length);
+      for (let i = 0; i < topCount; i++) {
+        const item = scored[i];
+        if (item.afterBoard) {
+          const nextBest = this._bestSinglePlyScore(item.afterBoard, nextType);
+          item.rawScore = item.onePly + 0.58 * nextBest;
+          const tieJitter = (this.botRng() - 0.5) * 2 * (this.profile.noiseRange || 0.25) * 0.3;
+          item.score = item.rawScore + tieJitter;
+        }
+      }
+      // Keep non-expanded branches comparable on the same scale by shifting them by top branch's future baseline
+      if (topCount < scored.length && scored[0].afterBoard) {
+        const baselineFuture = (scored[0].rawScore - scored[0].onePly) * 0.85;
+        for (let i = topCount; i < scored.length; i++) {
+          scored[i].rawScore += baselineFuture;
+          scored[i].score += baselineFuture;
+        }
+      }
+      scored.sort((a, b) => b.score - a.score);
+    }
+
+    // Context-dependent human mistake sampling via Softmax over Top-4 candidates
+    const mistakeRate = this._computeContextualMistakeRate(type, maxHeight);
     if (scored.length > 1 && this.botRng() < mistakeRate) {
-      const pool = scored.slice(0, Math.min(5, scored.length));
-      const temp = Math.max(0.5, this.profile.temperature || 2.0);
+      const pool = scored.slice(0, Math.min(4, scored.length));
+      const temp = Math.max(0.55, this.profile.temperature || 2.0);
       const topScore = pool[0].rawScore;
-      const weights = pool.map((item) => Math.exp(clamp((item.rawScore - topScore) / temp, -12, 0)));
+      const weights = pool.map((item) =>
+        Math.exp(clamp((item.rawScore - topScore) / temp, -12, 0))
+      );
       let totalW = 0;
       for (const w of weights) totalW += w;
       let r = this.botRng() * totalW;
       for (let i = 0; i < pool.length; i++) {
         r -= weights[i];
         if (r <= 0) {
-          return { bestScore: pool[i].rawScore, bestRot: pool[i].rot, bestX: pool[i].x };
+          return {
+            bestScore: pool[i].rawScore,
+            bestRot: pool[i].rot,
+            bestX: pool[i].x,
+            features: pool[i].features
+          };
         }
       }
     }
@@ -144,49 +247,117 @@ export class TetrisBotPlayer {
     return {
       bestScore: scored[0].rawScore,
       bestRot: scored[0].rot,
-      bestX: scored[0].x
+      bestX: scored[0].x,
+      features: scored[0].features
     };
+  }
+
+  _shouldSwapWithHold(cur, primary, boardHoles, maxHeight) {
+    if (!this.engine.canHold()) return false;
+    const heldEntry = this.engine.getHoldPiece();
+    const nextEntry = this.engine.getNextPiece();
+    const altEntry = heldEntry || nextEntry;
+    if (!altEntry || altEntry.type === cur.type) return false;
+
+    const effMmr = this.profile.effectiveMmr ?? this.profile.botMmr ?? 1000;
+    const skill = clamp(Number(this.profile.skill) || 0.35, 0, 1);
+
+    // 1. Pull saved 'I' out of Hold immediately when a 3/4-line clear or danger rescue is ready!
+    if (heldEntry && heldEntry.type === 'I' && effMmr >= 960) {
+      const iPlan = this._choosePlacementForType('I', 0, nextEntry?.type || null, maxHeight);
+      if (
+        (iPlan.features?.linesCleared >= 3 && iPlan.bestScore > primary.bestScore + 1.5) ||
+        (maxHeight >= 13 && iPlan.bestScore > primary.bestScore + 2.5)
+      ) {
+        return true;
+      }
+      // Keep 'I' safely reserved in Hold until the well is ready!
+      return false;
+    }
+
+    // 2. Save 'I' into empty/non-I Hold pocket if current board isn't ready for a 3/4-line clear yet
+    if (
+      cur.type === 'I' &&
+      effMmr >= 980 &&
+      maxHeight <= 10 &&
+      (primary.features?.linesCleared || 0) < 3 &&
+      this.botRng() < clamp(0.35 + skill * 0.55, 0.35, 0.92)
+    ) {
+      const futureLook = heldEntry ? nextEntry?.type || null : null;
+      const altPlan = this._choosePlacementForType(altEntry.type, 0, futureLook, maxHeight);
+      if (altPlan.features && altPlan.features.holes <= boardHoles) {
+        return true;
+      }
+    }
+
+    // 3. Hole-Rescue Hold: active piece forces a new hole -> check Hold pocket purposefully
+    const createsNewHole = primary.features && primary.features.holes > boardHoles;
+    if (createsNewHole && effMmr >= 880 && this.botRng() < clamp(0.38 + skill * 0.58, 0.38, 0.96)) {
+      const futureLook = heldEntry ? nextEntry?.type || null : null;
+      const altPlan = this._choosePlacementForType(altEntry.type, 0, futureLook, maxHeight);
+      if (altPlan.bestScore > primary.bestScore + 1.6) {
+        return true;
+      }
+    }
+
+    // 4. Opportunistic upgrade at player's natural Hold frequency
+    const holdRate = (this.profile.holdRate ?? 0.16) * 0.45;
+    if (effMmr >= 950 && this.botRng() < holdRate) {
+      const futureLook = heldEntry ? nextEntry?.type || null : null;
+      const altPlan = this._choosePlacementForType(altEntry.type, 0, futureLook, maxHeight);
+      if (altPlan.bestScore > primary.bestScore + 3.6) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   _planForCurrentPiece() {
     const cur = this.engine.current;
     if (!cur || this.engine.gameOver) return;
 
-    const primary = this._choosePlacementForType(cur.type, cur.y);
+    const { holes: boardHoles, maxHeight } = countBoardHoles(this.engine.board);
+    const nextEntry = this.engine.getNextPiece();
+    const primary = this._choosePlacementForType(
+      cur.type,
+      cur.y,
+      nextEntry?.type || null,
+      maxHeight
+    );
 
-    // Tactical Hold check scaled by learned/calibrated holdRate
-    const holdRate = this.profile.holdRate ?? 0.35;
-    if (this.engine.canHold() && this.botRng() < holdRate) {
-      const altEntry = this.engine.getHoldPiece() || this.engine.getNextPiece();
-      if (altEntry && altEntry.type !== cur.type) {
-        const altPlan = this._choosePlacementForType(altEntry.type, 0);
-        if (altPlan.bestScore > primary.bestScore + 2.8) {
-          if (this.engine.hold() && this.engine.current && !this.engine.gameOver) {
-            const postHold = this._choosePlacementForType(
-              this.engine.current.type,
-              this.engine.current.y
-            );
-            this._commitPiecePlan(this.engine.current.type, postHold);
-            return;
-          }
-        }
+    if (this._shouldSwapWithHold(cur, primary, boardHoles, maxHeight)) {
+      if (this.engine.hold() && this.engine.current && !this.engine.gameOver) {
+        const postNext = this.engine.getNextPiece();
+        const postHold = this._choosePlacementForType(
+          this.engine.current.type,
+          this.engine.current.y,
+          postNext?.type || null,
+          maxHeight
+        );
+        this._commitPiecePlan(this.engine.current.type, postHold, maxHeight);
+        return;
       }
     }
 
-    this._commitPiecePlan(cur.type, primary);
+    this._commitPiecePlan(cur.type, primary, maxHeight);
   }
 
-  _commitPiecePlan(pieceType, plan) {
+  _commitPiecePlan(pieceType, plan, precomputedMaxHeight = null) {
     this.plannedPieceSeq = this.engine.pieceSeq;
     this.targetRot = plan.bestRot;
     this.targetX = plan.bestX;
 
-    const { maxHeight } = countBoardHoles(this.engine.board);
+    const maxHeight =
+      precomputedMaxHeight !== null
+        ? precomputedMaxHeight
+        : countBoardHoles(this.engine.board).maxHeight;
     const { delayMult, hardDropMult } = this._getLivePacingModifiers();
+    const { thinkScale, stepScale } = this._getLevelSpeedMultipliers();
 
-    // Decide drop style ONCE per piece (fixes per-tick Hard Drop score inflation!)
+    // Decide drop style ONCE per piece (eliminating per-tick Hard Drop score inflation)
     const baseHd = this.profile.hardDropRate ?? this.profile.hardDropChance ?? 0.35;
-    const effectiveHdRate = clamp(baseHd * hardDropMult, 0.04, 0.96);
+    const effectiveHdRate = clamp(baseHd * hardDropMult, 0.04, 0.97);
     this.currentWillHardDrop = this.botRng() < effectiveHdRate;
     this.currentWillSoftDropTail =
       !this.currentWillHardDrop && this.botRng() < (this.profile.softDropRate ?? 0.45);
@@ -194,14 +365,18 @@ export class TetrisBotPlayer {
     // Natural human per-piece timing variance (±22%) + extra pause on S/Z or high danger stack
     const humanJitter = 0.78 + this.botRng() * 0.44;
     const complexityPause =
-      (pieceType === 'S' || pieceType === 'Z' ? 1.14 : 1.0) * (maxHeight >= 13 ? 1.12 : 1.0);
+      (pieceType === 'S' || pieceType === 'Z' ? 1.14 : 1.0) * (maxHeight >= 13 ? 1.1 : 1.0);
 
-    const pieceThinkMs = this.profile.thinkMs * humanJitter * complexityPause * delayMult;
-    this.currentStepMs = Math.max(55, this.profile.stepMs * (0.86 + this.botRng() * 0.28) * delayMult);
-    // Human soft-drop drag cadence when guiding a non-hard-dropped piece onto the stack (~75..145ms/row)
+    const pieceThinkMs =
+      this.profile.thinkMs * thinkScale * humanJitter * complexityPause * delayMult;
+    this.currentStepMs = Math.max(
+      48,
+      this.profile.stepMs * stepScale * (0.86 + this.botRng() * 0.28) * delayMult
+    );
+    // Human soft-drop drag cadence when guiding a non-hard-dropped piece onto the stack (~65..140ms/row)
     this.currentSoftStepMs = Math.max(
-      42,
-      Math.round((145 - this.profile.skill * 75) * delayMult)
+      38,
+      Math.round((142 - this.profile.skill * 75) * stepScale * delayMult)
     );
     this.actionCooldownMs = pieceThinkMs * this.speedScale;
   }
@@ -281,7 +456,6 @@ export class TetrisBotPlayer {
       // Non-Hard-Drop piece: guide down via human-paced Soft Drop (+1 pt/cell instead of +2 ceiling Hard Drop)
       if (this.engine.softDropStep()) {
         changed = true;
-        // Replace step cooldown with smooth soft-drop drag interval
         this.actionCooldownMs += (this.currentSoftStepMs - this.currentStepMs) * this.speedScale;
         if (this.actionCooldownMs < 8 * this.speedScale) {
           this.actionCooldownMs = 8 * this.speedScale;
@@ -289,7 +463,7 @@ export class TetrisBotPlayer {
         continue;
       }
 
-      // Grounded on stack: let natural lock delay (or Scaled lock tick) finish locking cleanly
+      // Grounded on stack: let natural lock delay (or scaled lock tick) finish locking cleanly
       const lockRes = this.engine.tick(Math.max(120, dtMs / this.speedScale));
       if (lockRes.locked) {
         changed = true;

@@ -19,14 +19,18 @@ export const MMR_BUCKETS = Object.freeze([
   { id: 'master', label: 'Мастер (1350+)', minMmr: 1350, maxMmr: 9999, centerMmr: 1450 }
 ]);
 
-export function resolveMmrBucket(mmr = 1000) {
+export function resolveMmrBucketMeta(mmr = 1000) {
   const clean = Math.max(0, Math.round(Number(mmr) || 1000));
   for (const b of MMR_BUCKETS) {
     if (clean >= b.minMmr && clean <= b.maxMmr) {
-      return b.id;
+      return b;
     }
   }
-  return 'intermediate';
+  return MMR_BUCKETS[1];
+}
+
+export function resolveMmrBucket(mmr = 1000) {
+  return resolveMmrBucketMeta(mmr).id;
 }
 
 function clamp(v, minV, maxV) {
@@ -92,6 +96,7 @@ export function buildPriorBotProfile(targetMmr, tier, shownMmr = targetMmr) {
     temperature,
     noiseRange,
     wellAwareness,
+    lookaheadBranches: clamped >= 1320 ? 7 : clamped >= 1120 ? 5 : clamped >= 1010 ? 3 : 0,
     learnedAlpha: 0,
     sampleGames: 0,
     winrateOffsetMmr: 0,
@@ -120,63 +125,101 @@ export function calibrateBotProfile(
   // Layer 3: Winrate auto-tuning applies ONLY in 'match' («Мой уровень») mode
   const winrateOffsetMmr =
     tier === BOT_DIFFICULTIES.MATCH && Number.isFinite(Number(learnedContext?.winrateOffsetMmr))
-      ? clamp(Math.round(Number(learnedContext.winrateOffsetMmr)), -160, 160)
+      ? clamp(Math.round(Number(learnedContext.winrateOffsetMmr)), -190, 190)
       : 0;
 
   const effectiveMmr = clamp(shownMmr + winrateOffsetMmr, 650, 1800);
-  const prior = buildPriorBotProfile(effectiveMmr, tier, shownMmr);
+  const targetPrior = buildPriorBotProfile(effectiveMmr, tier, shownMmr);
 
-  if (!learnedContext || !(learnedContext.sampleGames > 0)) {
+  const hasLocalOrWarmData =
+    learnedContext &&
+    ((learnedContext.sampleGames || 0) > 0 || (learnedContext.warmAlpha || 0) > 0);
+
+  if (!hasLocalOrWarmData) {
     return {
-      ...prior,
-      winrateOffsetMmr
+      ...targetPrior,
+      winrateOffsetMmr,
+      warmBorrowed: false
     };
   }
 
   const sampleGames = Math.max(0, Math.floor(Number(learnedContext.sampleGames) || 0));
-  // Smooth Bayesian confidence: 0 games -> 0%, 18 games -> 50%, 90+ games -> 83-85% real player behavior
-  const alpha = clamp(sampleGames / (sampleGames + 18), 0, 0.85);
+  const localAlpha = clamp(sampleGames / (sampleGames + 18), 0, 0.85);
+  const warmAlpha = clamp(Number(learnedContext.warmAlpha) || 0, 0, 0.45);
+  const alpha = Math.max(localAlpha, warmAlpha);
+  const warmBorrowed = localAlpha < warmAlpha;
   const beh = learnedContext.behavior || null;
 
-  let thinkMs = prior.thinkMs;
-  let stepMs = prior.stepMs;
-  let hardDropRate = prior.hardDropRate;
-  let softDropRate = prior.softDropRate;
-  let holdRate = prior.holdRate;
-  let mistakeRate = prior.mistakeRate;
+  // Anchor telemetry at the bucket's center MMR, THEN project skill ratios to effectiveMmr
+  // so player MMR differences and winrateOffsetMmr NEVER get muted by high learnedAlpha!
+  const anchorMmr = clamp(
+    Math.round(Number(learnedContext.anchorMmr) || resolveMmrBucketMeta(shownMmr).centerMmr),
+    650,
+    1800
+  );
+  const anchorPrior = buildPriorBotProfile(anchorMmr, tier, anchorMmr);
+
+  let thinkMs = targetPrior.thinkMs;
+  let stepMs = targetPrior.stepMs;
+  let hardDropRate = targetPrior.hardDropRate;
+  let softDropRate = targetPrior.softDropRate;
+  let holdRate = targetPrior.holdRate;
+  let mistakeRate = targetPrior.mistakeRate;
+  let wellAwareness = targetPrior.wellAwareness;
 
   if (beh) {
+    if (Number.isFinite(beh.tetrisRate)) {
+      // Blend prior wellAwareness with real players' demonstrated Tetris frequency (e.g. 0.32 -> ~0.80 awareness)
+      const obsAwareness = clamp(beh.tetrisRate * 2.4, 0.1, 1.15);
+      wellAwareness = Number(
+        clamp(lerp(targetPrior.wellAwareness, obsAwareness, alpha * 0.75), 0.1, 1.2).toFixed(2)
+      );
+    }
     if (Number.isFinite(beh.thinkMs)) {
-      thinkMs = Math.round(clamp(lerp(prior.thinkMs, beh.thinkMs, alpha), 125, 950));
+      const anchorThink = lerp(anchorPrior.thinkMs, beh.thinkMs, alpha);
+      const thinkRatio = targetPrior.thinkMs / Math.max(1, anchorPrior.thinkMs);
+      thinkMs = Math.round(clamp(anchorThink * thinkRatio, 120, 950));
     }
     if (Number.isFinite(beh.stepMs)) {
-      stepMs = Math.round(clamp(lerp(prior.stepMs, beh.stepMs, alpha), 70, 380));
+      const anchorStep = lerp(anchorPrior.stepMs, beh.stepMs, alpha);
+      const stepRatio = targetPrior.stepMs / Math.max(1, anchorPrior.stepMs);
+      stepMs = Math.round(clamp(anchorStep * stepRatio, 68, 380));
     }
     if (Number.isFinite(beh.hardDropRate)) {
-      hardDropRate = Number(
-        clamp(lerp(prior.hardDropRate, beh.hardDropRate, alpha), 0.04, 0.96).toFixed(3)
-      );
+      const anchorHd = lerp(anchorPrior.hardDropRate, beh.hardDropRate, alpha);
+      const hdDelta = (targetPrior.hardDropRate - anchorPrior.hardDropRate) * 0.7;
+      hardDropRate = Number(clamp(anchorHd + hdDelta, 0.04, 0.97).toFixed(3));
     }
     if (Number.isFinite(beh.softDropRate)) {
-      softDropRate = Number(
-        clamp(lerp(prior.softDropRate, beh.softDropRate, alpha), 0.1, 0.95).toFixed(3)
-      );
+      const anchorSoft = lerp(anchorPrior.softDropRate, beh.softDropRate, alpha);
+      const softDelta = (targetPrior.softDropRate - anchorPrior.softDropRate) * 0.6;
+      softDropRate = Number(clamp(anchorSoft + softDelta, 0.04, 0.95).toFixed(3));
     }
     if (Number.isFinite(beh.holdRate)) {
-      holdRate = Number(clamp(lerp(prior.holdRate, beh.holdRate, alpha), 0.02, 0.96).toFixed(3));
+      const anchorHold = lerp(anchorPrior.holdRate, beh.holdRate, alpha);
+      const holdDelta = (targetPrior.holdRate - anchorPrior.holdRate) * 0.65;
+      holdRate = Number(clamp(anchorHold + holdDelta, 0.03, 0.96).toFixed(3));
     }
     if (Number.isFinite(beh.mistakeRate)) {
-      mistakeRate = Number(
-        clamp(lerp(prior.mistakeRate, beh.mistakeRate, alpha * 0.8), 0.01, 0.45).toFixed(3)
-      );
+      const anchorErr = lerp(anchorPrior.mistakeRate, beh.mistakeRate, alpha * 0.85);
+      const errRatio = targetPrior.mistakeRate / Math.max(0.015, anchorPrior.mistakeRate);
+      mistakeRate = Number(clamp(anchorErr * errRatio, 0.01, 0.45).toFixed(3));
     }
   }
 
-  // Blend heuristic weights with imitation-learned weights
+  // Blend heuristic weights with imitation-learned weights (local or warm-transferred)
   const blendedWeights = { ...DEFAULT_HEURISTIC_WEIGHTS };
   if (learnedContext.weights) {
     const cleanLearned = sanitizeWeights(learnedContext.weights);
-    const weightAlpha = clamp((learnedContext.sampleMoves || 0) / ((learnedContext.sampleMoves || 0) + 120), 0, 0.85);
+    const localWeightAlpha = clamp(
+      (learnedContext.sampleMoves || 0) / ((learnedContext.sampleMoves || 0) + 120),
+      0,
+      0.85
+    );
+    const weightAlpha = Math.max(
+      localWeightAlpha,
+      clamp(Number(learnedContext.warmWeightAlpha) || 0, 0, 0.5)
+    );
     for (const key of WEIGHT_KEYS) {
       blendedWeights[key] = Number(
         lerp(DEFAULT_HEURISTIC_WEIGHTS[key], cleanLearned[key], weightAlpha).toFixed(4)
@@ -184,8 +227,12 @@ export function calibrateBotProfile(
     }
   }
 
+  // Lookahead depth: 2-piece (Current + Next) lookahead unlocks progressively above 1010 effective MMR
+  const lookaheadBranches =
+    effectiveMmr >= 1320 ? 7 : effectiveMmr >= 1120 ? 5 : effectiveMmr >= 1010 ? 3 : 0;
+
   return {
-    ...prior,
+    ...targetPrior,
     thinkMs,
     stepMs,
     hardDropRate,
@@ -193,7 +240,10 @@ export function calibrateBotProfile(
     softDropRate,
     holdRate,
     mistakeRate,
+    wellAwareness,
+    lookaheadBranches,
     learnedAlpha: Number(alpha.toFixed(3)),
+    warmBorrowed,
     sampleGames,
     winrateOffsetMmr,
     weights: blendedWeights

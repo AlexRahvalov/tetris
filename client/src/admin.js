@@ -85,6 +85,10 @@ function renderSparklineSvg(points, { color = 'var(--blue-ink)', minHint = null,
 }
 
 export function createAdminPanel({ rootEl, net, onBack, showToast }) {
+  rootEl.innerHTML = '<div class="admin-scroll"><div class="admin-shell"></div></div>';
+  const scrollEl = rootEl.querySelector('.admin-scroll');
+  const shellEl = rootEl.querySelector('.admin-shell');
+
   const ui = {
     tab: 'players', // 'players' | 'bot'
     loading: false,
@@ -95,8 +99,7 @@ export function createAdminPanel({ rootEl, net, onBack, showToast }) {
     editingUserId: null,
     selectedBucket: 'intermediate',
     armedConfirmKey: null,
-    armedTimer: null,
-    pollTimer: null
+    armedTimer: null
   };
 
   function armTwoStepConfirm(key) {
@@ -115,22 +118,11 @@ export function createAdminPanel({ rootEl, net, onBack, showToast }) {
     return false;
   }
 
-  async function refresh(silent = false) {
+  async function refresh() {
     if (ui.loading) return;
-    // Do not overwrite active text inputs during background auto-poll
-    if (
-      silent &&
-      rootEl.contains(document.activeElement) &&
-      (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'SELECT')
-    ) {
-      return;
-    }
-
     ui.loading = true;
-    if (!silent) {
-      ui.error = '';
-      render();
-    }
+    ui.error = '';
+    render();
     try {
       const overview = await net.fetchAdminOverview();
       ui.data = overview;
@@ -149,20 +141,6 @@ export function createAdminPanel({ rootEl, net, onBack, showToast }) {
       ui.loading = false;
       render();
     }
-  }
-
-  function startAutoPoll() {
-    stopAutoPoll();
-    ui.pollTimer = setInterval(() => {
-      if (rootEl.classList.contains('active')) {
-        refresh(true);
-      }
-    }, 10_000);
-  }
-
-  function stopAutoPoll() {
-    clearInterval(ui.pollTimer);
-    ui.pollTimer = null;
   }
 
   function getFilteredUsers() {
@@ -471,7 +449,7 @@ export function createAdminPanel({ rootEl, net, onBack, showToast }) {
           <strong>Сенсор (телефон):</strong>
           ${
             rawTouch
-              ? `${rawTouch.games} парт. · темп ${(rawTouch.avgPieceMs / 1000).toFixed(2)}с/ход · пауза ${rawTouch.thinkMs}мс · сброс ${Math.round(rawTouch.hardDropRate * 100)}%`
+              ? `${rawTouch.games} парт. · темп ${(rawTouch.avgPieceMs / 1000).toFixed(2)}с/ход · пауза ${rawTouch.thinkMs}мс · сброс ${Math.round(rawTouch.hardDropRate * 100)}% · Тетрисы ${Math.round((rawTouch.tetrisRate || 0) * 100)}%`
               : 'пока нет партий'
           }
         </span>
@@ -479,10 +457,53 @@ export function createAdminPanel({ rootEl, net, onBack, showToast }) {
           <strong>Клавиатура (ПК):</strong>
           ${
             rawKbd
-              ? `${rawKbd.games} парт. · темп ${(rawKbd.avgPieceMs / 1000).toFixed(2)}с/ход · пауза ${rawKbd.thinkMs}мс · сброс ${Math.round(rawKbd.hardDropRate * 100)}%`
+              ? `${rawKbd.games} парт. · темп ${(rawKbd.avgPieceMs / 1000).toFixed(2)}с/ход · пауза ${rawKbd.thinkMs}мс · сброс ${Math.round(rawKbd.hardDropRate * 100)}% · Тетрисы ${Math.round((rawKbd.tetrisRate || 0) * 100)}%`
               : 'пока нет партий'
           }
         </span>
+        <span class="admin-pill">
+          <strong>Прогноз бота:</strong>
+          ${
+            curBucket.lookaheadBranches > 0
+              ? `2 фигуры (Текущая + Далее · ${curBucket.lookaheadBranches} ветвей)`
+              : '1 фигура (новичок)'
+          }
+          ${curBucket.warmBorrowed ? ' · <span class="admin-badge is-admin">ТЁПЛЫЙ СТАРТ</span>' : ''}
+        </span>
+      </div>
+    `;
+
+    const diffsMeta = [
+      { key: 'easy', title: 'Лёгкий · 800 MMR' },
+      { key: 'match', title: 'Мой уровень (автобаланс)' },
+      { key: 'master', title: 'Мастер · 1450 MMR' }
+    ];
+    const duelsByDiff = bot.duelsByDifficulty || {};
+    const duelsByDiffHtml = `
+      <div class="admin-compare-grid">
+        ${diffsMeta
+          .map(({ key, title }) => {
+            const d = duelsByDiff[key] || { games: 0, humanWins: 0, botWins: 0, draws: 0, humanWinRate: null, avgHumanScore: null, avgBotScore: null };
+            const scoreAvgText =
+              d.avgHumanScore !== null && d.avgBotScore !== null
+                ? `Ср. счёт: Игрок ${d.avgHumanScore} · Бот ${d.avgBotScore}`
+                : `Матчей сыграно: ${d.games}`;
+            return `
+              <div class="admin-metric-box">
+                <span class="admin-metric-name">${escapeHtml(title)}</span>
+                <div class="admin-metric-vals">
+                  <span>Люди ${d.humanWins} : ${d.botWins} Бот</span>
+                  ${
+                    d.humanWinRate !== null
+                      ? `<span class="admin-delta is-up">${d.humanWinRate}% побед</span>`
+                      : ''
+                  }
+                </div>
+                <span class="admin-metric-prior">${escapeHtml(scoreAvgText)}</span>
+              </div>
+            `;
+          })
+          .join('')}
       </div>
     `;
 
@@ -501,7 +522,7 @@ export function createAdminPanel({ rootEl, net, onBack, showToast }) {
         : '<p class="admin-empty-note">Событий обучения пока нет</p>';
 
     const winBalanceText =
-      bot.totalBotDuels > 0
+      (bot.totalHumanWins || 0) + (bot.totalBotWins || 0) > 0
         ? `${bot.totalHumanWins} : ${bot.totalBotWins}`
         : '0 : 0';
 
@@ -523,15 +544,22 @@ export function createAdminPanel({ rootEl, net, onBack, showToast }) {
           <span class="admin-kpi-meta">Обучение тактики поля</span>
         </div>
         <div class="admin-kpi-card">
-          <span class="admin-kpi-label">Счёт Люди : Бот</span>
+          <span class="admin-kpi-label">«Мой уровень» (Люди : Бот)</span>
           <div class="admin-kpi-num is-green">${winBalanceText}</div>
           <span class="admin-kpi-meta">${
             bot.overallHumanWinRate !== null
-              ? `Побед игроков: ${bot.overallHumanWinRate}% (цель ~50%)`
-              : 'Режим «Мой уровень»'
+              ? `Побед игроков: ${bot.overallHumanWinRate}% · Всего боёв: ${bot.totalBotDuels}`
+              : `Всего боёв с ботом: ${bot.totalBotDuels || 0}`
           }</span>
         </div>
       </div>
+
+      <section class="admin-card">
+        <div class="admin-card-head">
+          <h3 class="admin-card-title"><span class="group-square sq-red"></span>Дуэли с ботом по уровням сложности</h3>
+        </div>
+        ${duelsByDiffHtml}
+      </section>
 
       <section class="admin-card">
         <div class="admin-card-head">
@@ -676,8 +704,9 @@ export function createAdminPanel({ rootEl, net, onBack, showToast }) {
     `;
   }
 
-  function render() {
-    if (!rootEl) return;
+  function render({ resetScroll = false } = {}) {
+    if (!shellEl || !scrollEl) return;
+    const prevScrollTop = resetScroll ? 0 : scrollEl.scrollTop;
 
     const bodyHtml = ui.error
       ? `<div class="admin-card"><p class="admin-empty-note">${escapeHtml(ui.error)}</p></div>`
@@ -687,49 +716,47 @@ export function createAdminPanel({ rootEl, net, onBack, showToast }) {
           ? renderBotTab()
           : renderPlayersTab();
 
-    rootEl.innerHTML = `
-      <div class="admin-scroll">
-        <div class="admin-shell">
-          <header class="admin-header">
-            <div class="admin-title-group">
-              <span class="admin-kicker"><span class="group-square sq-red"></span>ВЕБ-УПРАВЛЕНИЕ СЕРВЕРОМ</span>
-              <h1 class="admin-title">Админ-панель</h1>
-            </div>
-            <div class="admin-header-actions">
-              <button type="button" class="admin-btn" data-adm-act="refresh" ${ui.loading ? 'disabled' : ''}>
-                ${ui.loading ? 'Обновление...' : '↻ Обновить'}
-              </button>
-              <button type="button" class="admin-btn is-primary" data-adm-act="back">
-                ← В игру
-              </button>
-            </div>
-          </header>
-
-          <nav class="admin-tabs" role="tablist" aria-label="Разделы админ-панели">
-            <button
-              type="button"
-              role="tab"
-              aria-selected="${ui.tab === 'players'}"
-              class="admin-tab-btn ${ui.tab === 'players' ? 'active' : ''}"
-              data-adm-tab="players"
-            >
-              Игроки и онлайн
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected="${ui.tab === 'bot'}"
-              class="admin-tab-btn ${ui.tab === 'bot' ? 'active' : ''}"
-              data-adm-tab="bot"
-            >
-              Развитие бота
-            </button>
-          </nav>
-
-          ${bodyHtml}
+    shellEl.innerHTML = `
+      <header class="admin-header">
+        <div class="admin-title-group">
+          <span class="admin-kicker"><span class="group-square sq-red"></span>ВЕБ-УПРАВЛЕНИЕ СЕРВЕРОМ</span>
+          <h1 class="admin-title">Админ-панель</h1>
         </div>
-      </div>
+        <div class="admin-header-actions">
+          <button type="button" class="admin-btn" data-adm-act="refresh" ${ui.loading ? 'disabled' : ''}>
+            ${ui.loading ? 'Обновление...' : '↻ Обновить'}
+          </button>
+          <button type="button" class="admin-btn is-primary" data-adm-act="back">
+            ← В игру
+          </button>
+        </div>
+      </header>
+
+      <nav class="admin-tabs" role="tablist" aria-label="Разделы админ-панели">
+        <button
+          type="button"
+          role="tab"
+          aria-selected="${ui.tab === 'players'}"
+          class="admin-tab-btn ${ui.tab === 'players' ? 'active' : ''}"
+          data-adm-tab="players"
+        >
+          Игроки и онлайн
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected="${ui.tab === 'bot'}"
+          class="admin-tab-btn ${ui.tab === 'bot' ? 'active' : ''}"
+          data-adm-tab="bot"
+        >
+          Развитие бота
+        </button>
+      </nav>
+
+      ${bodyHtml}
     `;
+
+    scrollEl.scrollTop = prevScrollTop;
   }
 
   rootEl.addEventListener('input', (e) => {
@@ -761,7 +788,7 @@ export function createAdminPanel({ rootEl, net, onBack, showToast }) {
     if (tabBtn) {
       ui.tab = tabBtn.dataset.admTab;
       ui.armedConfirmKey = null;
-      render();
+      render({ resetScroll: true });
       return;
     }
 
@@ -876,11 +903,11 @@ export function createAdminPanel({ rootEl, net, onBack, showToast }) {
 
   return {
     open() {
-      startAutoPoll();
-      refresh(false);
+      refresh();
     },
     close() {
-      stopAutoPoll();
+      clearTimeout(ui.armedTimer);
+      ui.armedConfirmKey = null;
     }
   };
 }

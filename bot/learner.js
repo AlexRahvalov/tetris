@@ -29,6 +29,8 @@ export function updateBehavioralStats(prevStats, telemetry) {
   const obsHoldRate = clamp(Number(telemetry.holdRate) || 0, 0, 1);
   const obsHolesRate = clamp(Number(telemetry.holesCreatedRate) || 0, 0, 1.5);
   const obsTetrisRate = clamp(Number(telemetry.tetrisRate) || 0, 0, 1);
+  const obsScore = clamp(Math.round(Number(telemetry.score) || 0), 0, 5_000_000);
+  const obsLines = clamp(Math.round(Number(telemetry.lines) || 0), 0, 10_000);
   // Map human hole-creation rate (0..0.45 holes/piece) to equivalent bot mistakeRate
   const obsMistakeRate = clamp(obsHolesRate * 0.85, 0.015, 0.44);
 
@@ -48,12 +50,16 @@ export function updateBehavioralStats(prevStats, telemetry) {
       holdRate: Number(obsHoldRate.toFixed(4)),
       holesCreatedRate: Number(obsHolesRate.toFixed(4)),
       tetrisRate: Number(obsTetrisRate.toFixed(4)),
-      mistakeRate: Number(obsMistakeRate.toFixed(4))
+      mistakeRate: Number(obsMistakeRate.toFixed(4)),
+      avgScore: obsScore,
+      avgLines: obsLines
     };
   }
 
-  // Adaptive EMA step: fast early convergence, smooth stability as sample count grows
-  const eta = Math.max(0.06, Math.min(0.4, 1.6 / (nextGames + 2)));
+  // Piece-weighted adaptive EMA: short 10-piece restarts barely nudge stats, full 80+ piece matches carry full weight
+  const pieceWeight = clamp(pieces / 75, 0.18, 1.25);
+  const baseEta = clamp(1.6 / (nextGames + 2), 0.05, 0.42);
+  const eta = clamp(baseEta * pieceWeight, 0.015, 0.48);
   const ema = (oldVal, newVal) => oldVal + eta * (newVal - oldVal);
 
   return {
@@ -69,7 +75,9 @@ export function updateBehavioralStats(prevStats, telemetry) {
       ema(prevStats.holesCreatedRate ?? obsHolesRate, obsHolesRate).toFixed(4)
     ),
     tetrisRate: Number(ema(prevStats.tetrisRate ?? obsTetrisRate, obsTetrisRate).toFixed(4)),
-    mistakeRate: Number(ema(prevStats.mistakeRate ?? obsMistakeRate, obsMistakeRate).toFixed(4))
+    mistakeRate: Number(ema(prevStats.mistakeRate ?? obsMistakeRate, obsMistakeRate).toFixed(4)),
+    avgScore: Math.round(ema(prevStats.avgScore ?? obsScore, obsScore)),
+    avgLines: Number(ema(prevStats.avgLines ?? obsLines, obsLines).toFixed(1))
   };
 }
 
@@ -198,8 +206,8 @@ export function computeWinrateSkillOffset(botWins = 0, humanWins = 0) {
   const total = bWins + hWins;
   if (total === 0) return 0;
 
-  // Laplace-smoothed Bayesian winrate with prior 4:4 (50%)
-  const smoothedBotWinRate = (bWins + 4) / (total + 8);
-  const rawOffset = Math.round((0.5 - smoothedBotWinRate) * 460);
-  return clamp(rawOffset, -160, 160);
+  // Laplace-smoothed Bayesian winrate with prior 3:3 (50%)
+  const smoothedBotWinRate = (bWins + 3) / (total + 6);
+  const rawOffset = Math.round((0.5 - smoothedBotWinRate) * 520);
+  return clamp(rawOffset, -190, 190);
 }

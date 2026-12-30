@@ -459,6 +459,7 @@ async function openWebAdminPanel() {
     showToast('Доступ разрешён только администратору');
     return;
   }
+  $('open-app-banner')?.classList.add('hidden');
   showScreen('admin');
   try {
     if (!Capacitor.isNativePlatform() && window.location.pathname !== '/admin') {

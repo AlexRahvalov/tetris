@@ -1123,7 +1123,9 @@ export class Matchmaker {
             playerMmr: humanSlot.mmr || 1000,
             difficulty: room.botDifficulty || 'match',
             botWon: winnerUserId === botSlot.userId,
-            draw: winnerUserId === null
+            draw: winnerUserId === null,
+            botScore: botSlot.score,
+            humanScore: humanSlot.score
           });
         } catch {
           // ignore learning store error

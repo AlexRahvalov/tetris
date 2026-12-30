@@ -2,6 +2,7 @@ import { computeMaxPlausibleScore } from '../shared/tetris-core.js';
 import {
   DEFAULT_HEURISTIC_WEIGHTS,
   WEIGHT_BOUNDS,
+  WEIGHT_KEYS,
   sanitizeWeights
 } from './features.js';
 import {
@@ -20,6 +21,7 @@ import {
 import { MIN_TELEMETRY_PIECES } from './telemetry.js';
 
 const MAX_EVENTS_PER_BUCKET = 240;
+const DIFF_KEYS = [BOT_DIFFICULTIES.EASY, BOT_DIFFICULTIES.MATCH, BOT_DIFFICULTIES.MASTER];
 
 function safeJsonParse(raw, fallback) {
   if (!raw || typeof raw !== 'string') return fallback;
@@ -34,83 +36,158 @@ function getBucketMeta(bucketId) {
   return MMR_BUCKETS.find((b) => b.id === bucketId) || MMR_BUCKETS[1];
 }
 
+function createEmptyTierDuelStats() {
+  return {
+    botWins: 0,
+    humanWins: 0,
+    draws: 0,
+    totalBotScore: 0,
+    totalHumanScore: 0,
+    scoredGames: 0
+  };
+}
+
+function normalizeDuelStatsMap(raw, legacyMatchBotWins = 0, legacyMatchHumanWins = 0) {
+  const out = {};
+  for (const k of DIFF_KEYS) {
+    const src = raw?.[k] || {};
+    out[k] = {
+      botWins: Math.max(0, Math.floor(Number(src.botWins) || 0)),
+      humanWins: Math.max(0, Math.floor(Number(src.humanWins) || 0)),
+      draws: Math.max(0, Math.floor(Number(src.draws) || 0)),
+      totalBotScore: Math.max(0, Math.floor(Number(src.totalBotScore) || 0)),
+      totalHumanScore: Math.max(0, Math.floor(Number(src.totalHumanScore) || 0)),
+      scoredGames: Math.max(0, Math.floor(Number(src.scoredGames) || 0))
+    };
+  }
+  // Preserve pre-existing match win/loss counts when upgrading from v0.3.1-dev.1..3
+  if (
+    out.match.botWins === 0 &&
+    out.match.humanWins === 0 &&
+    (legacyMatchBotWins > 0 || legacyMatchHumanWins > 0)
+  ) {
+    out.match.botWins = legacyMatchBotWins;
+    out.match.humanWins = legacyMatchHumanWins;
+  }
+  return out;
+}
+
+function summarizeTierDuelStats(tierObj) {
+  const botWins = tierObj?.botWins || 0;
+  const humanWins = tierObj?.humanWins || 0;
+  const draws = tierObj?.draws || 0;
+  const games = botWins + humanWins + draws;
+  const decisive = botWins + humanWins;
+  const scored = tierObj?.scoredGames || 0;
+  return {
+    games,
+    botWins,
+    humanWins,
+    draws,
+    humanWinRate: decisive > 0 ? Math.round((humanWins / decisive) * 100) : null,
+    avgHumanScore: scored > 0 ? Math.round((tierObj.totalHumanScore || 0) / scored) : null,
+    avgBotScore: scored > 0 ? Math.round((tierObj.totalBotScore || 0) / scored) : null
+  };
+}
+
 /**
  * SQLite persistence, evolution timeline & continuous self-learning store for the standalone `bot/` module.
  */
 export function createBotRepository(db) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS bot_bucket_profiles (
-      bucket TEXT PRIMARY KEY,
-      sample_games INTEGER NOT NULL DEFAULT 0,
-      sample_pieces INTEGER NOT NULL DEFAULT 0,
-      sample_moves INTEGER NOT NULL DEFAULT 0,
-      bot_wins INTEGER NOT NULL DEFAULT 0,
-      human_wins INTEGER NOT NULL DEFAULT 0,
-      behavior_json TEXT NOT NULL DEFAULT '{}',
-      weights_json TEXT NOT NULL DEFAULT '{}',
-      updated_at INTEGER NOT NULL DEFAULT 0
-    );
+  let canWrite = true;
 
-    CREATE TABLE IF NOT EXISTS bot_learning_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      bucket TEXT NOT NULL,
-      event_type TEXT NOT NULL,
-      input_method TEXT,
-      sample_games INTEGER NOT NULL DEFAULT 0,
-      sample_pieces INTEGER NOT NULL DEFAULT 0,
-      sample_moves INTEGER NOT NULL DEFAULT 0,
-      bot_wins INTEGER NOT NULL DEFAULT 0,
-      human_wins INTEGER NOT NULL DEFAULT 0,
-      winrate_offset_mmr INTEGER NOT NULL DEFAULT 0,
-      learned_alpha REAL NOT NULL DEFAULT 0,
-      think_ms INTEGER NOT NULL DEFAULT 0,
-      step_ms INTEGER NOT NULL DEFAULT 0,
-      hard_drop_rate REAL NOT NULL DEFAULT 0,
-      mistake_rate REAL NOT NULL DEFAULT 0,
-      weights_json TEXT NOT NULL DEFAULT '{}',
-      note TEXT,
-      created_at INTEGER NOT NULL DEFAULT 0
-    );
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS bot_bucket_profiles (
+        bucket TEXT PRIMARY KEY,
+        sample_games INTEGER NOT NULL DEFAULT 0,
+        sample_pieces INTEGER NOT NULL DEFAULT 0,
+        sample_moves INTEGER NOT NULL DEFAULT 0,
+        bot_wins INTEGER NOT NULL DEFAULT 0,
+        human_wins INTEGER NOT NULL DEFAULT 0,
+        behavior_json TEXT NOT NULL DEFAULT '{}',
+        weights_json TEXT NOT NULL DEFAULT '{}',
+        duel_stats_json TEXT NOT NULL DEFAULT '{}',
+        updated_at INTEGER NOT NULL DEFAULT 0
+      );
 
-    CREATE INDEX IF NOT EXISTS idx_bot_events_bucket ON bot_learning_events(bucket, id DESC);
-  `);
+      CREATE TABLE IF NOT EXISTS bot_learning_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        bucket TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        input_method TEXT,
+        sample_games INTEGER NOT NULL DEFAULT 0,
+        sample_pieces INTEGER NOT NULL DEFAULT 0,
+        sample_moves INTEGER NOT NULL DEFAULT 0,
+        bot_wins INTEGER NOT NULL DEFAULT 0,
+        human_wins INTEGER NOT NULL DEFAULT 0,
+        winrate_offset_mmr INTEGER NOT NULL DEFAULT 0,
+        learned_alpha REAL NOT NULL DEFAULT 0,
+        think_ms INTEGER NOT NULL DEFAULT 0,
+        step_ms INTEGER NOT NULL DEFAULT 0,
+        hard_drop_rate REAL NOT NULL DEFAULT 0,
+        mistake_rate REAL NOT NULL DEFAULT 0,
+        weights_json TEXT NOT NULL DEFAULT '{}',
+        note TEXT,
+        created_at INTEGER NOT NULL DEFAULT 0
+      );
 
-  const upsertStmt = db.prepare(`
-    INSERT INTO bot_bucket_profiles (
-      bucket, sample_games, sample_pieces, sample_moves,
-      bot_wins, human_wins, behavior_json, weights_json, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(bucket) DO UPDATE SET
-      sample_games = excluded.sample_games,
-      sample_pieces = excluded.sample_pieces,
-      sample_moves = excluded.sample_moves,
-      bot_wins = excluded.bot_wins,
-      human_wins = excluded.human_wins,
-      behavior_json = excluded.behavior_json,
-      weights_json = excluded.weights_json,
-      updated_at = excluded.updated_at
-  `);
+      CREATE INDEX IF NOT EXISTS idx_bot_events_bucket ON bot_learning_events(bucket, id DESC);
+    `);
 
-  const insertEventStmt = db.prepare(`
-    INSERT INTO bot_learning_events (
-      bucket, event_type, input_method,
-      sample_games, sample_pieces, sample_moves,
-      bot_wins, human_wins, winrate_offset_mmr, learned_alpha,
-      think_ms, step_ms, hard_drop_rate, mistake_rate,
-      weights_json, note, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
+    const cols = db.prepare('PRAGMA table_info(bot_bucket_profiles)').all();
+    if (!cols.some((c) => c.name === 'duel_stats_json')) {
+      db.exec(
+        "ALTER TABLE bot_bucket_profiles ADD COLUMN duel_stats_json TEXT NOT NULL DEFAULT '{}';"
+      );
+    }
+  } catch {
+    canWrite = false;
+  }
 
-  const pruneBucketEventsStmt = db.prepare(`
-    DELETE FROM bot_learning_events
-    WHERE bucket = ?
-      AND id NOT IN (
-        SELECT id FROM bot_learning_events
+  const upsertStmt = canWrite
+    ? db.prepare(`
+        INSERT INTO bot_bucket_profiles (
+          bucket, sample_games, sample_pieces, sample_moves,
+          bot_wins, human_wins, behavior_json, weights_json, duel_stats_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(bucket) DO UPDATE SET
+          sample_games = excluded.sample_games,
+          sample_pieces = excluded.sample_pieces,
+          sample_moves = excluded.sample_moves,
+          bot_wins = excluded.bot_wins,
+          human_wins = excluded.human_wins,
+          behavior_json = excluded.behavior_json,
+          weights_json = excluded.weights_json,
+          duel_stats_json = excluded.duel_stats_json,
+          updated_at = excluded.updated_at
+      `)
+    : null;
+
+  const insertEventStmt = canWrite
+    ? db.prepare(`
+        INSERT INTO bot_learning_events (
+          bucket, event_type, input_method,
+          sample_games, sample_pieces, sample_moves,
+          bot_wins, human_wins, winrate_offset_mmr, learned_alpha,
+          think_ms, step_ms, hard_drop_rate, mistake_rate,
+          weights_json, note, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+    : null;
+
+  const pruneBucketEventsStmt = canWrite
+    ? db.prepare(`
+        DELETE FROM bot_learning_events
         WHERE bucket = ?
-        ORDER BY id DESC
-        LIMIT ?
-      )
-  `);
+          AND id NOT IN (
+            SELECT id FROM bot_learning_events
+            WHERE bucket = ?
+            ORDER BY id DESC
+            LIMIT ?
+          )
+      `)
+    : null;
 
   const selectBucketStmt = db.prepare('SELECT * FROM bot_bucket_profiles WHERE bucket = ?');
   const selectAllStmt = db.prepare('SELECT * FROM bot_bucket_profiles');
@@ -127,6 +204,7 @@ export function createBotRepository(db) {
         humanWins: 0,
         behavior: { overall: null, touch: null, keyboard: null },
         weights: { ...DEFAULT_HEURISTIC_WEIGHTS },
+        duelStats: normalizeDuelStatsMap(null, 0, 0),
         updatedAt: 0
       };
     }
@@ -135,25 +213,34 @@ export function createBotRepository(db) {
     const parsedWeights = sanitizeWeights(
       safeJsonParse(row.weights_json, DEFAULT_HEURISTIC_WEIGHTS)
     );
+    const botWins = Number(row.bot_wins) || 0;
+    const humanWins = Number(row.human_wins) || 0;
+    const parsedDuels = normalizeDuelStatsMap(
+      safeJsonParse(row.duel_stats_json, {}),
+      botWins,
+      humanWins
+    );
 
     return {
       bucket: row.bucket,
       sampleGames: Number(row.sample_games) || 0,
       samplePieces: Number(row.sample_pieces) || 0,
       sampleMoves: Number(row.sample_moves) || 0,
-      botWins: Number(row.bot_wins) || 0,
-      humanWins: Number(row.human_wins) || 0,
+      botWins,
+      humanWins,
       behavior: {
         overall: parsedBeh?.overall || null,
         touch: parsedBeh?.touch || null,
         keyboard: parsedBeh?.keyboard || null
       },
       weights: parsedWeights,
+      duelStats: parsedDuels,
       updatedAt: Number(row.updated_at) || 0
     };
   }
 
   function writeBucketState(state, now = Date.now()) {
+    if (!upsertStmt) return;
     state.updatedAt = now;
     upsertStmt.run(
       state.bucket,
@@ -164,32 +251,201 @@ export function createBotRepository(db) {
       state.humanWins,
       JSON.stringify(state.behavior),
       JSON.stringify(state.weights),
+      JSON.stringify(state.duelStats || normalizeDuelStatsMap(null, state.botWins, state.humanWins)),
       now
     );
   }
 
-  function buildCalibratedForState(state, inputMethod = null) {
+  /**
+   * Computes a global warm prior across all populated buckets so neighboring cold buckets
+   * inherit real mobile drop habits & tactical weights without a cliff at 1150 / 1350 MMR.
+   */
+  function buildGlobalWarmPrior(inputMethod = null) {
+    let totalGames = 0;
+    let totalPieces = 0;
+    let totalMoves = 0;
+    let weightedAnchorMmr = 0;
+
+    const behAccum = {
+      thinkMs: 0,
+      stepMs: 0,
+      hardDropRate: 0,
+      softDropRate: 0,
+      holdRate: 0,
+      mistakeRate: 0,
+      tetrisRate: 0
+    };
+    let behWeightSum = 0;
+
+    const weightAccum = {};
+    for (const k of WEIGHT_KEYS) weightAccum[k] = 0;
+    let moveWeightSum = 0;
+
+    for (const meta of MMR_BUCKETS) {
+      const st = readBucketState(meta.id);
+      if (st.sampleGames <= 0 && st.sampleMoves <= 0) continue;
+
+      totalGames += st.sampleGames;
+      totalPieces += st.samplePieces;
+      totalMoves += st.sampleMoves;
+
+      const beh =
+        (inputMethod === 'keyboard' || inputMethod === 'touch') &&
+        st.behavior[inputMethod]?.games >= 2
+          ? st.behavior[inputMethod]
+          : st.behavior.overall;
+
+      if (beh && st.samplePieces > 0) {
+        const w = st.samplePieces;
+        behWeightSum += w;
+        weightedAnchorMmr += w * meta.centerMmr;
+        behAccum.thinkMs += w * (beh.thinkMs || 600);
+        behAccum.stepMs += w * (beh.stepMs || 235);
+        behAccum.hardDropRate += w * (beh.hardDropRate ?? 0.45);
+        behAccum.softDropRate += w * (beh.softDropRate ?? 0.35);
+        behAccum.holdRate += w * (beh.holdRate ?? 0.15);
+        behAccum.mistakeRate += w * (beh.mistakeRate ?? 0.16);
+        behAccum.tetrisRate += w * (beh.tetrisRate ?? 0.15);
+      }
+
+      if (st.sampleMoves > 0) {
+        const mw = st.sampleMoves;
+        moveWeightSum += mw;
+        for (const k of WEIGHT_KEYS) {
+          weightAccum[k] += mw * st.weights[k];
+        }
+      }
+    }
+
+    if (behWeightSum <= 0 && moveWeightSum <= 0) {
+      return null;
+    }
+
+    const warmBehavior =
+      behWeightSum > 0
+        ? {
+            thinkMs: Math.round(behAccum.thinkMs / behWeightSum),
+            stepMs: Math.round(behAccum.stepMs / behWeightSum),
+            hardDropRate: Number((behAccum.hardDropRate / behWeightSum).toFixed(4)),
+            softDropRate: Number((behAccum.softDropRate / behWeightSum).toFixed(4)),
+            holdRate: Number((behAccum.holdRate / behWeightSum).toFixed(4)),
+            mistakeRate: Number((behAccum.mistakeRate / behWeightSum).toFixed(4)),
+            tetrisRate: Number((behAccum.tetrisRate / behWeightSum).toFixed(4))
+          }
+        : null;
+
+    const warmWeights = { ...DEFAULT_HEURISTIC_WEIGHTS };
+    if (moveWeightSum > 0) {
+      for (const k of WEIGHT_KEYS) {
+        warmWeights[k] = Number((weightAccum[k] / moveWeightSum).toFixed(5));
+      }
+    }
+
+    return {
+      totalGames,
+      totalPieces,
+      totalMoves,
+      anchorMmr: behWeightSum > 0 ? Math.round(weightedAnchorMmr / behWeightSum) : 1020,
+      warmAlpha: Math.max(0, Math.min(0.42, totalGames / (totalGames + 40))),
+      warmWeightAlpha: Math.max(0, Math.min(0.48, totalMoves / (totalMoves + 240))),
+      behavior: warmBehavior,
+      weights: warmWeights
+    };
+  }
+
+  function buildContextForState(state, tier, inputMethod = null) {
     const meta = getBucketMeta(state.bucket);
-    const preferredBeh =
+    const localBeh =
       (inputMethod === 'keyboard' || inputMethod === 'touch') &&
       state.behavior[inputMethod]?.games >= 3
         ? state.behavior[inputMethod]
         : state.behavior.overall;
-    const winrateOffsetMmr = computeWinrateSkillOffset(state.botWins, state.humanWins);
-    return calibrateBotProfile(meta.centerMmr, BOT_DIFFICULTIES.MATCH, {
+
+    const winrateOffsetMmr =
+      tier === BOT_DIFFICULTIES.MATCH
+        ? computeWinrateSkillOffset(state.botWins, state.humanWins)
+        : 0;
+
+    // If local bucket is cold (< 10 games), borrow warm prior from neighboring/global human games
+    if (state.sampleGames < 10) {
+      const globalWarm = buildGlobalWarmPrior(inputMethod);
+      if (globalWarm && globalWarm.totalGames > state.sampleGames) {
+        const localShare = state.sampleGames / 10;
+        const blendedBeh =
+          localBeh && globalWarm.behavior
+            ? {
+                thinkMs: Math.round(
+                  globalWarm.behavior.thinkMs * (1 - localShare) + localBeh.thinkMs * localShare
+                ),
+                stepMs: Math.round(
+                  globalWarm.behavior.stepMs * (1 - localShare) + localBeh.stepMs * localShare
+                ),
+                hardDropRate:
+                  globalWarm.behavior.hardDropRate * (1 - localShare) +
+                  localBeh.hardDropRate * localShare,
+                softDropRate:
+                  globalWarm.behavior.softDropRate * (1 - localShare) +
+                  localBeh.softDropRate * localShare,
+                holdRate:
+                  globalWarm.behavior.holdRate * (1 - localShare) + localBeh.holdRate * localShare,
+                mistakeRate:
+                  globalWarm.behavior.mistakeRate * (1 - localShare) +
+                  localBeh.mistakeRate * localShare,
+                tetrisRate:
+                  (globalWarm.behavior.tetrisRate ?? 0.15) * (1 - localShare) +
+                  (localBeh.tetrisRate ?? 0.15) * localShare
+              }
+            : localBeh || globalWarm.behavior;
+
+        const blendedAnchor = Math.round(
+          globalWarm.anchorMmr * (1 - localShare) + meta.centerMmr * localShare
+        );
+        const useWeights = state.sampleMoves >= 40 ? state.weights : globalWarm.weights;
+
+        return {
+          bucket: state.bucket,
+          anchorMmr: blendedAnchor,
+          sampleGames: state.sampleGames,
+          samplePieces: state.samplePieces,
+          sampleMoves: state.sampleMoves,
+          warmAlpha: globalWarm.warmAlpha,
+          warmWeightAlpha: globalWarm.warmWeightAlpha,
+          botWins: state.botWins,
+          humanWins: state.humanWins,
+          winrateOffsetMmr,
+          behavior: blendedBeh,
+          weights: useWeights
+        };
+      }
+    }
+
+    return {
       bucket: state.bucket,
+      anchorMmr: meta.centerMmr,
       sampleGames: state.sampleGames,
       samplePieces: state.samplePieces,
       sampleMoves: state.sampleMoves,
+      warmAlpha: 0,
+      warmWeightAlpha: 0,
       botWins: state.botWins,
       humanWins: state.humanWins,
       winrateOffsetMmr,
-      behavior: preferredBeh,
+      behavior: localBeh,
       weights: state.weights
-    });
+    };
   }
 
-  function appendEvolutionEvent(state, { eventType, inputMethod = null, note = '', createdAt = Date.now() }) {
+  function buildCalibratedForState(state, inputMethod = null) {
+    const meta = getBucketMeta(state.bucket);
+    const ctx = buildContextForState(state, BOT_DIFFICULTIES.MATCH, inputMethod);
+    return calibrateBotProfile(meta.centerMmr, BOT_DIFFICULTIES.MATCH, ctx);
+  }
+
+  function appendEvolutionEvent(
+    state,
+    { eventType, inputMethod = null, note = '', createdAt = Date.now() }
+  ) {
+    if (!insertEventStmt || !pruneBucketEventsStmt) return;
     const calibrated = buildCalibratedForState(state, inputMethod);
     insertEventStmt.run(
       state.bucket,
@@ -214,39 +470,44 @@ export function createBotRepository(db) {
   }
 
   // Seed baseline & current snapshot for any pre-existing bucket rows upgraded from earlier schema
-  for (const row of selectAllStmt.all()) {
-    const cnt = db
-      .prepare('SELECT COUNT(*) AS cnt FROM bot_learning_events WHERE bucket = ?')
-      .get(row.bucket);
-    if ((cnt?.cnt || 0) === 0 && ((row.sample_games || 0) > 0 || (row.bot_wins || 0) + (row.human_wins || 0) > 0)) {
-      const meta = getBucketMeta(row.bucket);
-      const prior = buildPriorBotProfile(meta.centerMmr, BOT_DIFFICULTIES.MATCH, meta.centerMmr);
-      const baseTs = Math.max(1, (Number(row.updated_at) || Date.now()) - 3600_000);
-      insertEventStmt.run(
-        row.bucket,
-        'baseline',
-        null,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        prior.thinkMs,
-        prior.stepMs,
-        prior.hardDropRate,
-        prior.mistakeRate,
-        JSON.stringify(DEFAULT_HEURISTIC_WEIGHTS),
-        'Стартовая базовая калибровка',
-        baseTs
-      );
-      const curState = readBucketState(row.bucket);
-      appendEvolutionEvent(curState, {
-        eventType: 'snapshot',
-        note: `Накоплено ${curState.sampleGames} парт. (${curState.samplePieces} фиг.)`,
-        createdAt: curState.updatedAt || Date.now()
-      });
+  if (canWrite) {
+    for (const row of selectAllStmt.all()) {
+      const cnt = db
+        .prepare('SELECT COUNT(*) AS cnt FROM bot_learning_events WHERE bucket = ?')
+        .get(row.bucket);
+      if (
+        (cnt?.cnt || 0) === 0 &&
+        ((row.sample_games || 0) > 0 || (row.bot_wins || 0) + (row.human_wins || 0) > 0)
+      ) {
+        const meta = getBucketMeta(row.bucket);
+        const prior = buildPriorBotProfile(meta.centerMmr, BOT_DIFFICULTIES.MATCH, meta.centerMmr);
+        const baseTs = Math.max(1, (Number(row.updated_at) || Date.now()) - 3600_000);
+        insertEventStmt.run(
+          row.bucket,
+          'baseline',
+          null,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          prior.thinkMs,
+          prior.stepMs,
+          prior.hardDropRate,
+          prior.mistakeRate,
+          JSON.stringify(DEFAULT_HEURISTIC_WEIGHTS),
+          'Стартовая базовая калибровка',
+          baseTs
+        );
+        const curState = readBucketState(row.bucket);
+        appendEvolutionEvent(curState, {
+          eventType: 'snapshot',
+          note: `Накоплено ${curState.sampleGames} парт. (${curState.samplePieces} фиг.)`,
+          createdAt: curState.updatedAt || Date.now()
+        });
+      }
     }
   }
 
@@ -274,7 +535,7 @@ export function createBotRepository(db) {
     const inputKey = payload.inputMethod === 'keyboard' ? 'keyboard' : 'touch';
     const now = Date.now();
 
-    if (isFirstEver) {
+    if (isFirstEver && insertEventStmt) {
       const meta = getBucketMeta(bucketId);
       const prior = buildPriorBotProfile(meta.centerMmr, BOT_DIFFICULTIES.MATCH, meta.centerMmr);
       insertEventStmt.run(
@@ -311,6 +572,29 @@ export function createBotRepository(db) {
     state.sampleMoves += fitRes.acceptedSamples;
 
     writeBucketState(state, now);
+
+    // Performance-aware tactical routing: high-skill runs (55+ / 80+ lines) also share tactical board weights with upper tiers!
+    if (fitRes.acceptedSamples > 0 && Array.isArray(payload.samples) && payload.samples.length > 0) {
+      const targetUpperBuckets = [];
+      if ((lines >= 55 || score >= 45_000) && bucketId !== 'advanced' && bucketId !== 'master') {
+        targetUpperBuckets.push('advanced');
+      }
+      if ((lines >= 80 || score >= 75_000) && bucketId !== 'master') {
+        targetUpperBuckets.push('master');
+      }
+      for (const upperId of targetUpperBuckets) {
+        const upperState = readBucketState(upperId);
+        const upperFit = fitWeightsFromMoveSamples(upperState.weights, payload.samples, {
+          rules: payload.rules,
+          lines,
+          learningRate: 0.035
+        });
+        upperState.weights = upperFit.weights;
+        upperState.sampleMoves += upperFit.acceptedSamples;
+        writeBucketState(upperState, now);
+      }
+    }
+
     const modeLabel =
       payload.mode === 'ranked'
         ? 'Рейтинг 1×1'
@@ -336,35 +620,76 @@ export function createBotRepository(db) {
   }
 
   /**
-   * Records a finished Bot vs Human match outcome so 'match' («Мой уровень») auto-calibrates toward 50% winrate.
+   * Records a finished Bot vs Human match outcome across all difficulties,
+   * while auto-calibrating 'match' («Мой уровень») toward 50% winrate.
    */
   function recordBotMatchOutcome({
     playerMmr = 1000,
     difficulty = 'match',
     botWon = false,
-    draw = false
+    draw = false,
+    botScore = null,
+    humanScore = null
   }) {
     const tier = normalizeBotDifficulty(difficulty);
-    if (tier !== BOT_DIFFICULTIES.MATCH || draw) return null;
+    const targetMmr =
+      tier === BOT_DIFFICULTIES.EASY
+        ? 800
+        : tier === BOT_DIFFICULTIES.MASTER
+          ? 1450
+          : Number(playerMmr) || 1000;
 
-    const bucketId = resolveMmrBucket(playerMmr);
+    const bucketId = resolveMmrBucket(targetMmr);
     const state = readBucketState(bucketId);
-    if (botWon) state.botWins += 1;
-    else state.humanWins += 1;
+    if (!state.duelStats) {
+      state.duelStats = normalizeDuelStatsMap(null, state.botWins, state.humanWins);
+    }
+
+    const tierStats = state.duelStats[tier] || createEmptyTierDuelStats();
+    if (draw) tierStats.draws += 1;
+    else if (botWon) tierStats.botWins += 1;
+    else tierStats.humanWins += 1;
+
+    if (Number.isFinite(Number(botScore)) && Number.isFinite(Number(humanScore))) {
+      tierStats.totalBotScore += Math.max(0, Math.floor(Number(botScore)));
+      tierStats.totalHumanScore += Math.max(0, Math.floor(Number(humanScore)));
+      tierStats.scoredGames += 1;
+    }
+    state.duelStats[tier] = tierStats;
+
+    // Only 'match' («Мой уровень») shifts winrateOffsetMmr
+    if (tier === BOT_DIFFICULTIES.MATCH && !draw) {
+      if (botWon) state.botWins += 1;
+      else state.humanWins += 1;
+    }
 
     const now = Date.now();
     writeBucketState(state, now);
     const offset = computeWinrateSkillOffset(state.botWins, state.humanWins);
+    const tierLabel =
+      tier === BOT_DIFFICULTIES.EASY
+        ? 'Лёгкий'
+        : tier === BOT_DIFFICULTIES.MASTER
+          ? 'Мастер'
+          : 'Мой уровень';
+    const scoreNote =
+      Number.isFinite(Number(humanScore)) && Number.isFinite(Number(botScore))
+        ? ` (${Math.floor(Number(humanScore))} : ${Math.floor(Number(botScore))})`
+        : '';
+    const outcomeLabel = draw ? 'Ничья' : botWon ? 'Победа бота' : 'Победа игрока';
+
     appendEvolutionEvent(state, {
-      eventType: botWon ? 'bot_win' : 'human_win',
-      note: `${botWon ? 'Победа бота' : 'Победа игрока'} · счёт ${state.humanWins}:${state.botWins} (поправка ${offset >= 0 ? '+' : ''}${offset} MMR)`,
+      eventType: draw ? 'duel_draw' : botWon ? 'bot_win' : 'human_win',
+      note: `[${tierLabel}] ${outcomeLabel}${scoreNote} · баланс ${state.humanWins}:${state.botWins} (${offset >= 0 ? '+' : ''}${offset} MMR)`,
       createdAt: now
     });
 
     return {
       bucket: bucketId,
+      difficulty: tier,
       botWins: state.botWins,
       humanWins: state.humanWins,
+      duelStats: summarizeTierDuelStats(tierStats),
       winrateOffsetMmr: offset
     };
   }
@@ -383,29 +708,7 @@ export function createBotRepository(db) {
 
     const bucketId = resolveMmrBucket(targetMmr);
     const state = readBucketState(bucketId);
-
-    const preferredBeh =
-      (inputMethod === 'keyboard' || inputMethod === 'touch') &&
-      state.behavior[inputMethod]?.games >= 3
-        ? state.behavior[inputMethod]
-        : state.behavior.overall;
-
-    const winrateOffsetMmr =
-      tier === BOT_DIFFICULTIES.MATCH
-        ? computeWinrateSkillOffset(state.botWins, state.humanWins)
-        : 0;
-
-    return {
-      bucket: bucketId,
-      sampleGames: state.sampleGames,
-      samplePieces: state.samplePieces,
-      sampleMoves: state.sampleMoves,
-      botWins: state.botWins,
-      humanWins: state.humanWins,
-      winrateOffsetMmr,
-      behavior: preferredBeh,
-      weights: state.weights
-    };
+    return buildContextForState(state, tier, inputMethod);
   }
 
   function getCalibratedProfile({
@@ -428,17 +731,25 @@ export function createBotRepository(db) {
       totalGamesLearned += state.sampleGames;
       totalPiecesLearned += state.samplePieces;
       totalMoveSamples += state.sampleMoves;
-      totalBotDuels += state.botWins + state.humanWins;
 
-      const duels = state.botWins + state.humanWins;
+      let bucketDuels = 0;
+      for (const k of DIFF_KEYS) {
+        const ds = state.duelStats[k];
+        bucketDuels += (ds?.botWins || 0) + (ds?.humanWins || 0) + (ds?.draws || 0);
+      }
+      totalBotDuels += bucketDuels;
+
+      const matchDecisive = state.botWins + state.humanWins;
       return {
         id: meta.id,
         label: meta.label,
         sampleGames: state.sampleGames,
         samplePieces: state.samplePieces,
         sampleMoves: state.sampleMoves,
-        botDuels: duels,
-        humanWinRate: duels > 0 ? Math.round((state.humanWins / duels) * 100) : null,
+        botDuels: bucketDuels,
+        matchDuels: matchDecisive,
+        humanWinRate:
+          matchDecisive > 0 ? Math.round((state.humanWins / matchDecisive) * 100) : null,
         winrateOffsetMmr: computeWinrateSkillOffset(state.botWins, state.humanWins),
         behavior: state.behavior.overall
       };
@@ -454,22 +765,44 @@ export function createBotRepository(db) {
   }
 
   /**
-   * Returns full evolution observatory analytics for the Web Admin Panel (baseline vs learned + timeline charts).
+   * Returns full evolution observatory analytics for the Web Admin Panel (baseline vs learned + timeline charts + per-difficulty duels).
    */
   function getDetailedEvolution() {
     let totalGamesLearned = 0;
     let totalPiecesLearned = 0;
     let totalMoveSamples = 0;
-    let totalBotWins = 0;
-    let totalHumanWins = 0;
+    let totalMatchBotWins = 0;
+    let totalMatchHumanWins = 0;
+
+    const globalTiers = {
+      easy: createEmptyTierDuelStats(),
+      match: createEmptyTierDuelStats(),
+      master: createEmptyTierDuelStats()
+    };
 
     const buckets = MMR_BUCKETS.map((meta) => {
       const state = readBucketState(meta.id);
       totalGamesLearned += state.sampleGames;
       totalPiecesLearned += state.samplePieces;
       totalMoveSamples += state.sampleMoves;
-      totalBotWins += state.botWins;
-      totalHumanWins += state.humanWins;
+      totalMatchBotWins += state.botWins;
+      totalMatchHumanWins += state.humanWins;
+
+      const bucketDuelsByDiff = {};
+      let bucketTotalDuels = 0;
+      for (const k of DIFF_KEYS) {
+        const src = state.duelStats[k] || createEmptyTierDuelStats();
+        globalTiers[k].botWins += src.botWins;
+        globalTiers[k].humanWins += src.humanWins;
+        globalTiers[k].draws += src.draws;
+        globalTiers[k].totalBotScore += src.totalBotScore;
+        globalTiers[k].totalHumanScore += src.totalHumanScore;
+        globalTiers[k].scoredGames += src.scoredGames;
+
+        const sum = summarizeTierDuelStats(src);
+        bucketDuelsByDiff[k] = sum;
+        bucketTotalDuels += sum.games;
+      }
 
       const priorProfile = buildPriorBotProfile(
         meta.centerMmr,
@@ -477,23 +810,33 @@ export function createBotRepository(db) {
         meta.centerMmr
       );
       const calibratedProfile = buildCalibratedForState(state, null);
-      const duels = state.botWins + state.humanWins;
+      const matchDecisive = state.botWins + state.humanWins;
+      const localWeightAlpha = Math.max(
+        0,
+        Math.min(0.85, state.sampleMoves / (state.sampleMoves + 120))
+      );
+      const ctx = buildContextForState(state, BOT_DIFFICULTIES.MATCH, null);
       const weightAlpha = Number(
-        Math.max(0, Math.min(0.85, state.sampleMoves / (state.sampleMoves + 120))).toFixed(3)
+        Math.max(localWeightAlpha, ctx.warmWeightAlpha || 0).toFixed(3)
       );
 
-      const historyRows = db
-        .prepare(
-          `SELECT id, event_type, input_method, sample_games, sample_pieces, sample_moves,
-                  bot_wins, human_wins, winrate_offset_mmr, learned_alpha,
-                  think_ms, step_ms, hard_drop_rate, mistake_rate, note, created_at
-           FROM bot_learning_events
-           WHERE bucket = ?
-           ORDER BY id DESC
-           LIMIT 80`
-        )
-        .all(meta.id)
-        .reverse();
+      let historyRows = [];
+      try {
+        historyRows = db
+          .prepare(
+            `SELECT id, event_type, input_method, sample_games, sample_pieces, sample_moves,
+                    bot_wins, human_wins, winrate_offset_mmr, learned_alpha,
+                    think_ms, step_ms, hard_drop_rate, mistake_rate, note, created_at
+             FROM bot_learning_events
+             WHERE bucket = ?
+             ORDER BY id DESC
+             LIMIT 80`
+          )
+          .all(meta.id)
+          .reverse();
+      } catch {
+        historyRows = [];
+      }
 
       const history = historyRows.map((ev) => {
         const evDuels = (ev.bot_wins || 0) + (ev.human_wins || 0);
@@ -527,11 +870,16 @@ export function createBotRepository(db) {
         sampleMoves: state.sampleMoves,
         botWins: state.botWins,
         humanWins: state.humanWins,
-        botDuels: duels,
-        humanWinRate: duels > 0 ? Math.round((state.humanWins / duels) * 100) : null,
+        botDuels: bucketTotalDuels,
+        matchDuels: matchDecisive,
+        duelsByDifficulty: bucketDuelsByDiff,
+        humanWinRate:
+          matchDecisive > 0 ? Math.round((state.humanWins / matchDecisive) * 100) : null,
         winrateOffsetMmr: calibratedProfile.winrateOffsetMmr,
         learnedAlpha: calibratedProfile.learnedAlpha,
+        warmBorrowed: Boolean(calibratedProfile.warmBorrowed),
         weightAlpha,
+        lookaheadBranches: calibratedProfile.lookaheadBranches || 0,
         updatedAt: state.updatedAt,
         prior: {
           thinkMs: priorProfile.thinkMs,
@@ -557,44 +905,62 @@ export function createBotRepository(db) {
       };
     });
 
-    const recentEvents = db
-      .prepare(
-        `SELECT id, bucket, event_type, input_method, sample_games, sample_pieces,
-                bot_wins, human_wins, winrate_offset_mmr, learned_alpha,
-                think_ms, hard_drop_rate, note, created_at
-         FROM bot_learning_events
-         ORDER BY id DESC
-         LIMIT 25`
-      )
-      .all()
-      .map((ev) => ({
-        id: ev.id,
-        bucket: ev.bucket,
-        bucketLabel: getBucketMeta(ev.bucket).label,
-        eventType: ev.event_type,
-        inputMethod: ev.input_method || null,
-        sampleGames: ev.sample_games,
-        samplePieces: ev.sample_pieces,
-        botWins: ev.bot_wins,
-        humanWins: ev.human_wins,
-        winrateOffsetMmr: ev.winrate_offset_mmr,
-        learnedAlpha: ev.learned_alpha,
-        thinkMs: ev.think_ms,
-        hardDropRate: ev.hard_drop_rate,
-        note: ev.note || '',
-        createdAt: ev.created_at
-      }));
+    let recentEvents = [];
+    try {
+      recentEvents = db
+        .prepare(
+          `SELECT id, bucket, event_type, input_method, sample_games, sample_pieces,
+                  bot_wins, human_wins, winrate_offset_mmr, learned_alpha,
+                  think_ms, hard_drop_rate, note, created_at
+           FROM bot_learning_events
+           ORDER BY id DESC
+           LIMIT 30`
+        )
+        .all()
+        .map((ev) => ({
+          id: ev.id,
+          bucket: ev.bucket,
+          bucketLabel: getBucketMeta(ev.bucket).label,
+          eventType: ev.event_type,
+          inputMethod: ev.input_method || null,
+          sampleGames: ev.sample_games,
+          samplePieces: ev.sample_pieces,
+          botWins: ev.bot_wins,
+          humanWins: ev.human_wins,
+          winrateOffsetMmr: ev.winrate_offset_mmr,
+          learnedAlpha: ev.learned_alpha,
+          thinkMs: ev.think_ms,
+          hardDropRate: ev.hard_drop_rate,
+          note: ev.note || '',
+          createdAt: ev.created_at
+        }));
+    } catch {
+      recentEvents = [];
+    }
 
-    const totalBotDuels = totalBotWins + totalHumanWins;
+    const duelsByDifficulty = {
+      easy: summarizeTierDuelStats(globalTiers.easy),
+      match: summarizeTierDuelStats(globalTiers.match),
+      master: summarizeTierDuelStats(globalTiers.master)
+    };
+    const totalBotDuels =
+      duelsByDifficulty.easy.games +
+      duelsByDifficulty.match.games +
+      duelsByDifficulty.master.games;
+    const matchDecisiveTotal = totalMatchBotWins + totalMatchHumanWins;
+
     return {
       totalGamesLearned,
       totalPiecesLearned,
       totalMoveSamples,
       totalBotDuels,
-      totalBotWins,
-      totalHumanWins,
+      totalBotWins: totalMatchBotWins,
+      totalHumanWins: totalMatchHumanWins,
       overallHumanWinRate:
-        totalBotDuels > 0 ? Math.round((totalHumanWins / totalBotDuels) * 100) : null,
+        matchDecisiveTotal > 0
+          ? Math.round((totalMatchHumanWins / matchDecisiveTotal) * 100)
+          : null,
+      duelsByDifficulty,
       defaultWeights: { ...DEFAULT_HEURISTIC_WEIGHTS },
       weightBounds: { ...WEIGHT_BOUNDS },
       buckets,
@@ -606,6 +972,7 @@ export function createBotRepository(db) {
    * Resets learned bot profile(s) back to clean baseline priors.
    */
   function resetLearning(bucketId = null) {
+    if (!canWrite) throw new Error('База открыта только для чтения');
     if (bucketId && bucketId !== 'all' && MMR_BUCKETS.some((b) => b.id === bucketId)) {
       db.prepare('DELETE FROM bot_bucket_profiles WHERE bucket = ?').run(bucketId);
       db.prepare('DELETE FROM bot_learning_events WHERE bucket = ?').run(bucketId);

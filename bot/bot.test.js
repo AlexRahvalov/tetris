@@ -369,3 +369,116 @@ test('SQLite bot repository blends player telemetry by MMR bucket & input method
   assert.equal(afterReset.totalGamesLearned, 0);
   assert.equal(afterReset.recentEvents.length, 0);
 });
+
+test('9-0 well discipline, 2-piece lookahead, and tactical Hold pull saved I-piece to score 4-line Tetrises', () => {
+  const bot = new TetrisBotPlayer({
+    seed: 202701,
+    playerMmr: 1250,
+    difficulty: BOT_DIFFICULTIES.MATCH,
+    rules: 'race'
+  });
+
+  // Set up a 3-row 9-0 stack (cols 0..8 filled on rows 17..19, col 9 open well)
+  bot.engine.board = createEmptyBoard();
+  for (let y = 17; y < 20; y++) {
+    for (let x = 0; x < 9; x++) {
+      bot.engine.board[y][x] = 'J';
+    }
+  }
+  // Give the bot an 'O' piece -> must NOT plug column 9 well!
+  const oPlan = bot._choosePlacementForType('O', 0, 'T', 3);
+  assert.ok(oPlan.bestX < 8, `Expected O piece to stay out of right well col 9, got x=${oPlan.bestX}`);
+
+  // Now fill 4 rows (16..19 in cols 0..8), put 'I' in Hold and 'T' as active piece -> bot must pull 'I' from Hold!
+  for (let x = 0; x < 9; x++) {
+    bot.engine.board[16][x] = 'L';
+  }
+  bot.engine.holdPiece = { type: 'I', rot: 0 };
+  bot.engine.holdUsed = false;
+  bot.engine.current = {
+    type: 'T',
+    rot: 0,
+    spawnRot: 0,
+    x: 3,
+    y: 0,
+    matrix: [
+      [0, 1, 0],
+      [1, 1, 1],
+      [0, 0, 0]
+    ]
+  };
+  bot._planForCurrentPiece();
+  assert.equal(bot.engine.current.type, 'I', 'Expected bot to swap saved I out of Hold for ready 4-line Tetris');
+});
+
+test('contextual mistakes, adrenaline hand-speed, cross-bucket warm transfer, and per-difficulty duel stats work accurately', () => {
+  const bot = new TetrisBotPlayer({
+    seed: 88,
+    playerMmr: 1050,
+    difficulty: BOT_DIFFICULTIES.MATCH,
+    rules: 'attack'
+  });
+
+  // Calm low board at Level 0 has much lower mistake rate than high stack at Level 8 under garbage pressure
+  bot.engine.level = 0;
+  const calmErr = bot._computeContextualMistakeRate('O', 3);
+  const lv0Speed = bot._getLevelSpeedMultipliers();
+  assert.equal(lv0Speed.thinkScale, 1.0);
+
+  bot.engine.level = 8;
+  bot.engine.enqueueGarbage(4, 2);
+  const pressureErr = bot._computeContextualMistakeRate('Z', 13);
+  const lv8Speed = bot._getLevelSpeedMultipliers();
+  assert.ok(pressureErr > calmErr * 2.5, `Expected pressureErr (${pressureErr}) > 2.5x calmErr (${calmErr})`);
+  assert.ok(lv8Speed.thinkScale < 0.78, `Expected faster hand reaction at Level 8, got ${lv8Speed.thinkScale}`);
+
+  // Cross-bucket warm transfer & unmuted MMR projection
+  const db = new DatabaseSync(':memory:');
+  const repo = createBotRepository(db);
+  for (let i = 0; i < 30; i++) {
+    repo.ingestTelemetry({
+      userMmr: 1010,
+      payload: {
+        mode: 'solo',
+        rules: 'race',
+        inputMethod: 'touch',
+        piecesPlaced: 120,
+        score: 52000,
+        lines: 62,
+        avgPieceMs: 2150,
+        avgThinkMs: 720,
+        avgActionsPerPiece: 4.0,
+        hardDropRate: 0.92,
+        softDropRate: 0.05,
+        holdRate: 0.12,
+        holesCreatedRate: 0.16,
+        tetrisRate: 0.32,
+        samples: [{ b: Array(20).fill(0), p: 'T', r: 0, x: 3 }]
+      }
+    });
+  }
+
+  // MMR 1140 vs MMR 960 within the exact same heavily trained bucket must still differ noticeably in speed!
+  const p960 = repo.getCalibratedProfile({ playerMmr: 960, difficulty: 'match', inputMethod: 'touch' });
+  const p1140 = repo.getCalibratedProfile({ playerMmr: 1140, difficulty: 'match', inputMethod: 'touch' });
+  assert.ok(p960.thinkMs > p1140.thinkMs + 50, `Expected 960 MMR (${p960.thinkMs}ms) slower than 1140 MMR (${p1140.thinkMs}ms)`);
+
+  // Cold 'advanced' bucket (1220 MMR, 0 local games) inherits warm mobile Hard Drop habit + upper-tier move samples
+  const p1220 = repo.getCalibratedProfile({ playerMmr: 1220, difficulty: 'match', inputMethod: 'touch' });
+  assert.equal(p1220.warmBorrowed, true);
+  assert.ok(p1220.hardDropRate > 0.6, `Expected warm-transferred hardDropRate > 0.6, got ${p1220.hardDropRate}`);
+
+  // Record duels across all 3 difficulties ('easy', 'match', 'master') -> easy/master tracked without skewing match winrateOffsetMmr!
+  repo.recordBotMatchOutcome({ playerMmr: 1000, difficulty: 'easy', botWon: false, humanScore: 12000, botScore: 5000 });
+  repo.recordBotMatchOutcome({ playerMmr: 1000, difficulty: 'master', botWon: true, humanScore: 18000, botScore: 65000 });
+  const evo = repo.getDetailedEvolution();
+  assert.equal(evo.duelsByDifficulty.easy.games, 1);
+  assert.equal(evo.duelsByDifficulty.easy.avgHumanScore, 12000);
+  assert.equal(evo.duelsByDifficulty.master.games, 1);
+  assert.equal(evo.duelsByDifficulty.master.avgBotScore, 65000);
+  assert.equal(evo.duelsByDifficulty.match.games, 0);
+  assert.equal(
+    repo.getCalibratedProfile({ playerMmr: 1000, difficulty: 'match' }).winrateOffsetMmr,
+    0
+  );
+});
