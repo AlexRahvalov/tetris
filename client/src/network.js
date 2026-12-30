@@ -342,6 +342,49 @@ export class NetworkClient {
     });
   }
 
+  // --- Web Admin Panel Endpoints ---
+  async fetchAdminOverview() {
+    return this.requestJson('/api/admin/overview');
+  }
+
+  async adminUpdateUser(userId, patch) {
+    return this.requestJson(`/api/admin/users/${encodeURIComponent(userId)}`, {
+      method: 'PATCH',
+      body: patch
+    });
+  }
+
+  async adminResetUserCompetitive(userId) {
+    return this.requestJson(`/api/admin/users/${encodeURIComponent(userId)}/reset-competitive`, {
+      method: 'POST'
+    });
+  }
+
+  async adminResetUserRecord(userId) {
+    return this.requestJson(`/api/admin/users/${encodeURIComponent(userId)}/reset-record`, {
+      method: 'POST'
+    });
+  }
+
+  async adminDeleteUser(userId) {
+    return this.requestJson(`/api/admin/users/${encodeURIComponent(userId)}`, {
+      method: 'DELETE'
+    });
+  }
+
+  async adminResetAllCompetitive() {
+    return this.requestJson('/api/admin/reset-all-competitive', {
+      method: 'POST'
+    });
+  }
+
+  async adminResetBotLearning(bucket = null) {
+    return this.requestJson('/api/admin/bot/reset', {
+      method: 'POST',
+      body: { bucket }
+    });
+  }
+
   // --- Real-Time WebSocket ---
   getWsUrl() {
     const wsOrigin = this.baseOrigin.replace(/^http/i, 'ws');

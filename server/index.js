@@ -58,7 +58,11 @@ export function createAppServer(options = {}) {
     )
   );
 
-  const store = options.store || createDatabase(options.dbPath);
+  const store =
+    options.store ||
+    createDatabase(options.dbPath, {
+      adminTelegramIds: options.adminTelegramIds
+    });
   const matchmaker = new Matchmaker({
     store,
     reconnectGraceMs: options.reconnectGraceMs ?? 15000,
@@ -82,6 +86,21 @@ export function createAppServer(options = {}) {
     const user = store.getUserByToken(extractBearer(req));
     if (!user) {
       res.status(401).json({ error: 'Требуется вход через Telegram' });
+      return null;
+    }
+    if (user.is_banned) {
+      res.status(403).json({ error: 'Аккаунт заблокирован администратором' });
+      return null;
+    }
+    return user;
+  }
+
+  function requireAdmin(req, res) {
+    const user = requireUser(req, res);
+    if (!user) return null;
+    const pub = store.publicUser(user);
+    if (!pub?.isAdmin) {
+      res.status(403).json({ error: 'Доступ разрешён только администратору' });
       return null;
     }
     return user;
@@ -383,6 +402,95 @@ export function createAppServer(options = {}) {
     }
   });
 
+  // --- Admin Panel Management & Bot Observatory API ---
+  app.get('/api/admin/overview', (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const dbOverview = store.getAdminOverviewData();
+    res.json({
+      ...dbOverview,
+      live: matchmaker.getLiveSnapshot(),
+      bot: store.bot.getDetailedEvolution()
+    });
+  });
+
+  app.patch('/api/admin/users/:id', (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    try {
+      const targetId = Math.floor(Number(req.params.id) || 0);
+      const updated = store.adminUpdateUser(targetId, req.body || {}, admin.id);
+      if (req.body?.isBanned === true) {
+        matchmaker.kickUser(targetId, 'Ваш аккаунт заблокирован администратором');
+      }
+      res.json({ user: updated });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'Ошибка обновления игрока' });
+    }
+  });
+
+  app.post('/api/admin/users/:id/reset-competitive', (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    try {
+      const targetId = Math.floor(Number(req.params.id) || 0);
+      const result = store.adminResetUserCompetitive(targetId);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'Ошибка сброса рейтинга игрока' });
+    }
+  });
+
+  app.post('/api/admin/users/:id/reset-record', (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    try {
+      const targetId = Math.floor(Number(req.params.id) || 0);
+      const user = store.adminResetUserRecord(targetId);
+      res.json({ user });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'Ошибка обнуления рекорда' });
+    }
+  });
+
+  app.delete('/api/admin/users/:id', (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    try {
+      const targetId = Math.floor(Number(req.params.id) || 0);
+      matchmaker.kickUser(targetId, 'Аккаунт удалён администратором');
+      const result = store.adminDeleteUser(targetId, admin.id);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'Ошибка удаления игрока' });
+    }
+  });
+
+  app.post('/api/admin/reset-all-competitive', (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    try {
+      const result = store.adminResetAllCompetitive();
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'Ошибка глобального сброса сезона' });
+    }
+  });
+
+  app.post('/api/admin/bot/reset', (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    try {
+      const result = store.bot.resetLearning(req.body?.bucket || null);
+      res.json({
+        ...result,
+        bot: store.bot.getDetailedEvolution()
+      });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'Ошибка сброса обучения бота' });
+    }
+  });
+
   // --- Serve Built Web Client ---
   const clientDist = path.resolve(__dirname, '../client/dist');
   if (fs.existsSync(clientDist)) {
@@ -407,6 +515,11 @@ export function createAppServer(options = {}) {
     if (!dbUser) {
       ws.send(JSON.stringify({ type: 'error', message: 'Нужна авторизация через Telegram' }));
       ws.close(4001, 'Unauthorized');
+      return;
+    }
+    if (dbUser.is_banned) {
+      ws.send(JSON.stringify({ type: 'error', message: 'Аккаунт заблокирован администратором' }));
+      ws.close(4003, 'Banned');
       return;
     }
 

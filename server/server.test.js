@@ -1098,3 +1098,133 @@ test('POST /api/bot/telemetry and GET /api/bot/status ingest real human move tel
     await srv.close();
   }
 });
+
+test('Web Admin Panel API (/api/admin/*) enforces admin auth, manages players/bans/resets, kicks live WS, and exposes bot evolution', async () => {
+  const srv = await startTestServer({ adminTelegramIds: '777001' });
+  try {
+    const adminUser = srv.store.upsertTelegramUser({
+      id: '777001',
+      username: 'owner_admin',
+      first_name: 'Админ'
+    });
+    const player2 = srv.store.upsertTelegramUser({
+      id: '777002',
+      username: 'regular_p2',
+      first_name: 'Обычный'
+    });
+    const player3 = srv.store.upsertTelegramUser({
+      id: '777003',
+      first_name: 'Удаляемый'
+    });
+
+    assert.equal(srv.store.publicUser(adminUser).isAdmin, true);
+    assert.equal(srv.store.publicUser(player2).isAdmin, false);
+
+    const adminToken = srv.store.createSession(adminUser.id);
+    const p2Token = srv.store.createSession(player2.id);
+
+    srv.store.submitBestRecord(player2.id, { score: 4200, level: 2, lines: 22 });
+    srv.store.recordDuelMatch({
+      kind: 'ranked',
+      p1: { userId: adminUser.id, score: 1500, lines: 10, level: 1 },
+      p2: { userId: player2.id, score: 1100, lines: 8, level: 0 },
+      winnerUserId: adminUser.id
+    });
+
+    // Regular player must receive 403 Forbidden on admin endpoints
+    const forbiddenResp = await fetch(`${srv.baseUrl}/api/admin/overview`, {
+      headers: { Authorization: `Bearer ${p2Token}` }
+    });
+    assert.equal(forbiddenResp.status, 403);
+
+    // Connect player2 on live WebSocket -> admin overview must report onlineCount = 1
+    const c2 = connectWsClient(srv.wsUrl, p2Token);
+    await c2.waitFor('connected');
+
+    const overviewResp = await fetch(`${srv.baseUrl}/api/admin/overview`, {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(overviewResp.status, 200);
+    const overview = await overviewResp.json();
+    assert.equal(overview.stats.totalUsers, 3);
+    assert.equal(overview.live.onlineCount, 1);
+    assert.deepEqual(overview.live.onlineUserIds, [player2.id]);
+    assert.equal(Array.isArray(overview.bot.buckets), true);
+
+    // Admin updates player2 nickname and MMR
+    const patchResp = await fetch(`${srv.baseUrl}/api/admin/users/${player2.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`
+      },
+      body: JSON.stringify({ nickname: 'ProGamer', mmr: 1320 })
+    });
+    assert.equal(patchResp.status, 200);
+    const patched = await patchResp.json();
+    assert.equal(patched.user.displayName, 'ProGamer');
+    assert.equal(patched.user.mmr, 1320);
+
+    // Owner/self protection: admin cannot ban themselves
+    const selfBan = await fetch(`${srv.baseUrl}/api/admin/users/${adminUser.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`
+      },
+      body: JSON.stringify({ isBanned: true })
+    });
+    assert.equal(selfBan.status, 400);
+
+    // Admin bans player2 -> WS kicked immediately, sessions revoked, hidden from leaderboards
+    const closePromise = once(c2.ws, 'close');
+    const banResp = await fetch(`${srv.baseUrl}/api/admin/users/${player2.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`
+      },
+      body: JSON.stringify({ isBanned: true })
+    });
+    assert.equal(banResp.status, 200);
+    await closePromise;
+
+    const recBoard = srv.store.getRecordsLeaderboard(10);
+    assert.equal(recBoard.top.some((r) => r.id === player2.id), false);
+
+    // Reset player2 record, unban, reset all competitive season, delete player3, and reset bot learning
+    const resetRecResp = await fetch(`${srv.baseUrl}/api/admin/users/${player2.id}/reset-record`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(resetRecResp.status, 200);
+    assert.equal((await resetRecResp.json()).user.bestScore, 0);
+
+    const resetAllResp = await fetch(`${srv.baseUrl}/api/admin/reset-all-competitive`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(resetAllResp.status, 200);
+    assert.equal(srv.store.getUserById(adminUser.id).mmr, 1000);
+
+    const delResp = await fetch(`${srv.baseUrl}/api/admin/users/${player3.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(delResp.status, 200);
+    assert.equal(srv.store.getUserById(player3.id), null);
+
+    const botResetResp = await fetch(`${srv.baseUrl}/api/admin/bot/reset`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`
+      },
+      body: JSON.stringify({ bucket: 'all' })
+    });
+    assert.equal(botResetResp.status, 200);
+    assert.equal((await botResetResp.json()).bot.totalGamesLearned, 0);
+  } finally {
+    await srv.close();
+  }
+});

@@ -47,7 +47,8 @@ export function sanitizeWeights(raw) {
   for (const key of WEIGHT_KEYS) {
     const fallback = DEFAULT_HEURISTIC_WEIGHTS[key];
     const [minV, maxV] = WEIGHT_BOUNDS[key];
-    const val = Number(raw?.[key]);
+    const rawVal = raw?.[key];
+    const val = rawVal === null || rawVal === undefined || rawVal === '' ? NaN : Number(rawVal);
     out[key] = Number.isFinite(val) ? Math.max(minV, Math.min(maxV, val)) : fallback;
   }
   return out;

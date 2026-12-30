@@ -325,4 +325,47 @@ test('SQLite bot repository blends player telemetry by MMR bucket & input method
   const summary = repo.getLearningSummary();
   assert.equal(summary.totalGamesLearned, 26);
   assert.equal(summary.totalBotDuels, 11);
+
+  // Regression check: ingesting move samples without explicit l2Reg preserves finite, uncorrupted weights
+  const sampleRes = repo.ingestTelemetry({
+    userMmr: 1015,
+    payload: {
+      mode: 'solo',
+      rules: 'race',
+      inputMethod: 'touch',
+      piecesPlaced: 12,
+      score: 640,
+      lines: 4,
+      avgPieceMs: 2100,
+      avgThinkMs: 740,
+      avgActionsPerPiece: 3.5,
+      hardDropRate: 0.9,
+      softDropRate: 0.05,
+      holdRate: 0.05,
+      holesCreatedRate: 0.16,
+      tetrisRate: 0.15,
+      samples: [{ b: Array(20).fill(0), p: 'T', r: 0, x: 3 }]
+    }
+  });
+  assert.equal(sampleRes.ok, true);
+  const afterMoves = repo.getCalibratedProfile({
+    playerMmr: 1015,
+    difficulty: BOT_DIFFICULTIES.MATCH,
+    inputMethod: 'touch'
+  });
+  assert.ok(afterMoves.weights.holes < -7.0, `Expected holes weight < -7.0, got ${afterMoves.weights.holes}`);
+  assert.ok(afterMoves.weights.tetris > 12.0, `Expected tetris weight > 12.0, got ${afterMoves.weights.tetris}`);
+
+  // Detailed evolution observatory returns timeline events, prior vs calibrated metrics, and supports bucket reset
+  const detailed = repo.getDetailedEvolution();
+  assert.equal(detailed.totalGamesLearned, 27);
+  const inter = detailed.buckets.find((b) => b.id === 'intermediate');
+  assert.ok(inter);
+  assert.ok(inter.history.length >= 4);
+  assert.ok(detailed.recentEvents.length >= 4);
+
+  repo.resetLearning('intermediate');
+  const afterReset = repo.getDetailedEvolution();
+  assert.equal(afterReset.totalGamesLearned, 0);
+  assert.equal(afterReset.recentEvents.length, 0);
 });

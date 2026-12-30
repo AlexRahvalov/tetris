@@ -283,6 +283,11 @@
               <span class="arrow" aria-hidden="true">→</span>
             </button>
           </div>
+
+          <button id="btn-home-admin" class="action-row action-sm hidden">
+            <span>Админ-панель (игроки и ИИ-бот)</span>
+            <span class="arrow" aria-hidden="true">→</span>
+          </button>
         </div>
 
         <button id="btn-home-play" class="slab-btn slab-blue">
@@ -868,6 +873,28 @@
                     </span>
                   </button>
 
+                  <button id="btn-open-admin" type="button" class="value-row hidden">
+                    <span class="row-copy">
+                      <span class="row-title">Админ-панель</span>
+                      <span class="row-note">Управление игроками и эволюция бота</span>
+                    </span>
+                    <span class="value-row-right is-action">
+                      <span>Открыть</span>
+                      <svg
+                        aria-hidden="true"
+                        width="20"
+                        height="16"
+                        viewBox="0 0 20 16"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2.2"
+                        class="icon-shrink"
+                      >
+                        <path d="M0 8h18M11.5 1.5 18 8l-6.5 6.5" />
+                      </svg>
+                    </span>
+                  </button>
+
                   <div class="value-row is-static">
                     <span class="row-copy">
                       <span class="row-title">Версия</span>
@@ -943,6 +970,9 @@
           </div>
         </div>
       </section>
+
+      <!-- WEB ADMIN PANEL SCREEN (Lazy-loaded for admins on web) -->
+      <section id="screen-admin" class="screen" aria-label="Админ-панель"></section>
 
       <!-- REUSABLE BOTTOM SHEETS (Nickname / Updates / Confirm Clear & Logout) -->
       <div id="sheet-root" class="sheet-root hidden" aria-hidden="true">

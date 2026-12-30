@@ -118,8 +118,10 @@ export function fitWeightsFromMoveSamples(currentWeights, moveSamples, options =
   // Weight higher-quality games slightly stronger than quick accidental top-outs
   const lines = Math.max(0, Number(options.lines) || 0);
   const qualityFactor = clamp(0.55 + Math.min(1, lines / 25) * 0.65, 0.5, 1.2);
-  const baseLr = clamp(Number(options.learningRate) || 0.045, 0.005, 0.2) * qualityFactor;
-  const l2Reg = clamp(Number(options.l2Reg) ?? 0.012, 0, 0.1);
+  const rawLr = Number(options.learningRate);
+  const baseLr = clamp(Number.isFinite(rawLr) ? rawLr : 0.045, 0.005, 0.2) * qualityFactor;
+  const rawReg = Number(options.l2Reg);
+  const l2Reg = clamp(Number.isFinite(rawReg) ? rawReg : 0.012, 0, 0.1);
   const cappedSamples = moveSamples.slice(0, 32);
 
   let acceptedSamples = 0;

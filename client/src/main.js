@@ -383,6 +383,7 @@ const state = {
   batteryIgnoring: true,
   appLinksEnabled: true,
   pendingInviteRoom: null,
+  pendingAdminRoute: false,
   pendingWsAction: null,
   authProvider: null, // 'telegram' | 'vibe'
   authCode: null,
@@ -439,8 +440,49 @@ const screens = {
   home: $('screen-home'),
   game: $('screen-game'),
   leaders: $('screen-leaders'),
-  settings: $('screen-settings')
+  settings: $('screen-settings'),
+  admin: $('screen-admin')
 };
+
+let adminPanelController = null;
+
+function canUseWebAdminPanel() {
+  return !Capacitor.isNativePlatform() && Boolean(net.user?.isAdmin);
+}
+
+async function openWebAdminPanel() {
+  if (!canUseWebAdminPanel()) {
+    showToast('Доступ разрешён только администратору');
+    return;
+  }
+  showScreen('admin');
+  try {
+    if (!Capacitor.isNativePlatform() && window.location.pathname !== '/admin') {
+      window.history.replaceState({}, '', '/admin');
+    }
+  } catch {
+    // ignore
+  }
+  if (!adminPanelController) {
+    const mod = await import('./admin.js');
+    adminPanelController = mod.createAdminPanel({
+      rootEl: screens.admin,
+      net,
+      showToast,
+      onBack: () => {
+        try {
+          if (!Capacitor.isNativePlatform() && window.location.pathname === '/admin') {
+            window.history.replaceState({}, '', '/');
+          }
+        } catch {
+          // ignore
+        }
+        showScreen('home');
+      }
+    });
+  }
+  adminPanelController.open();
+}
 
 const boardCanvas = $('canvas-board');
 const boardCtx = boardCanvas.getContext('2d');
@@ -615,7 +657,10 @@ function showScreen(name) {
     closeBottomSheet(false);
   }
   for (const [key, el] of Object.entries(screens)) {
-    el.classList.toggle('active', key === name);
+    if (el) el.classList.toggle('active', key === name);
+  }
+  if (name !== 'admin' && adminPanelController) {
+    adminPanelController.close();
   }
   if (name === 'auth') {
     // Service selection screen stays clean until player taps Telegram or Vibe
@@ -963,6 +1008,8 @@ function renderHomeSummary() {
     $('btn-home-new').classList.add('hidden');
     $('btn-home-play-text').textContent = 'Одиночная игра';
   }
+
+  $('btn-home-admin')?.classList.toggle('hidden', !canUseWebAdminPanel());
 }
 
 net.onAuthChange((user) => {
@@ -978,6 +1025,10 @@ net.onAuthChange((user) => {
     renderHomeSummary();
   } else if (screens.settings.classList.contains('active')) {
     renderSettings();
+  }
+  if (state.pendingAdminRoute && canUseWebAdminPanel()) {
+    state.pendingAdminRoute = false;
+    openWebAdminPanel();
   }
 });
 
@@ -1334,6 +1385,7 @@ function renderSettings() {
   if (verEl && typeof __APP_VERSION__ !== 'undefined') {
     verEl.textContent = `v${__APP_VERSION__}`;
   }
+  $('btn-open-admin')?.classList.toggle('hidden', !canUseWebAdminPanel());
 
   // Group: Сброс и выход
   const hasRecords = loadLeaderboard().length > 0;
@@ -2946,6 +2998,9 @@ function launchGameLoop() {
 
 // --- Solo Start / Resume ---
 function startSoloGame() {
+  if (telemetry.active) {
+    flushGameTelemetry(Math.max(1000, Date.now() - state.gameStartedAt));
+  }
   gestures.reset();
   state.duel.active = false;
   applyGameLayoutMode(false);
@@ -3158,6 +3213,9 @@ function requestDuelForfeitOrConfirm() {
   }
   clearTimeout(state.duel.leaveConfirmTimer);
   state.duel.leaveConfirmArmed = false;
+  if (telemetry.active) {
+    flushGameTelemetry(Math.max(1000, Date.now() - state.gameStartedAt));
+  }
   net.sendWs({ type: 'leave_room' });
   state.duel.active = false;
   stopGameLoop();
@@ -3975,6 +4033,8 @@ $('btn-toggle-ghost').addEventListener('click', () => {
 });
 
 $('btn-open-updates').addEventListener('click', () => openBottomSheet('updates'));
+$('btn-open-admin')?.addEventListener('click', () => openWebAdminPanel());
+$('btn-home-admin')?.addEventListener('click', () => openWebAdminPanel());
 
 $('sheet-backdrop').addEventListener('click', () => closeBottomSheet(true));
 document.querySelectorAll('[data-close-sheet]').forEach((btn) => {
@@ -4118,6 +4178,9 @@ $('btn-poster-secondary').addEventListener('click', () => {
 });
 
 $('btn-poster-home').addEventListener('click', () => {
+  if (telemetry.active) {
+    flushGameTelemetry(Math.max(1000, Date.now() - state.gameStartedAt));
+  }
   if (state.duel.active) {
     net.sendWs({ type: 'leave_room' });
     state.duel.active = false;
@@ -4581,6 +4644,19 @@ async function bootstrap() {
   if (verEl && typeof __APP_VERSION__ !== 'undefined') {
     verEl.textContent = `v${__APP_VERSION__}`;
   }
+  $('btn-open-admin')?.classList.toggle('hidden', !canUseWebAdminPanel());
+
+  // Check direct /admin route on web version
+  try {
+    if (
+      !Capacitor.isNativePlatform() &&
+      (/^\/admin(?:\/|$)/i.test(window.location.pathname) || window.location.hash === '#admin')
+    ) {
+      state.pendingAdminRoute = true;
+    }
+  } catch {
+    // ignore
+  }
 
   // Check invite room code (?room=1234 or Telegram/Vibe start_param=room_1234)
   let browserInviteRoom = null;
@@ -4678,10 +4754,21 @@ async function bootstrap() {
     renderHomeSummary();
     showScreen('home');
     syncLocalBestWithServer();
-    net.refreshMe().catch(() => {});
+    net
+      .refreshMe()
+      .then(() => {
+        if (state.pendingAdminRoute && canUseWebAdminPanel()) {
+          state.pendingAdminRoute = false;
+          openWebAdminPanel();
+        }
+      })
+      .catch(() => {});
     net.connectWs();
 
-    if (state.pendingInviteRoom) {
+    if (state.pendingAdminRoute && canUseWebAdminPanel()) {
+      state.pendingAdminRoute = false;
+      openWebAdminPanel();
+    } else if (state.pendingInviteRoom) {
       const code = state.pendingInviteRoom;
       state.pendingInviteRoom = null;
       openJoinRoomLobby(code);

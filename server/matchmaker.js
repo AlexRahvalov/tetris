@@ -40,6 +40,7 @@ export class Matchmaker {
     this.rooms = new Map(); // code -> Room
     this.userRoom = new Map(); // userId -> roomCode
     this.rankedQueue = []; // [{ client, enqueuedAt }]
+    this.clients = new Set(); // active WS clients
 
     this.queueTimer = setInterval(() => this.tryMatchRankedQueue(), 1000);
     this.queueTimer.unref?.();
@@ -67,6 +68,7 @@ export class Matchmaker {
   }
 
   onClientConnected(client) {
+    this.clients.add(client);
     // Refresh latest user snapshot from DB
     const fresh = this.store.publicUser(this.store.getUserById(client.user.id));
     if (fresh) client.user = fresh;
@@ -960,6 +962,7 @@ export class Matchmaker {
   }
 
   onClientDisconnected(client) {
+    this.clients.delete(client);
     this.leaveRankedQueue(client);
     const found = this._findSlots(client);
     if (!found) return;
@@ -1028,6 +1031,76 @@ export class Matchmaker {
     if (room.players.length === 0 || room.players.every((p) => p.isBot)) {
       this._destroyRoom(room);
     }
+  }
+
+  getLiveSnapshot() {
+    const onlineUsersMap = new Map();
+    for (const c of this.clients) {
+      if (c.ws?.readyState === 1 && c.user?.id) {
+        onlineUsersMap.set(c.user.id, {
+          id: c.user.id,
+          displayName: c.user.displayName,
+          mmr: c.user.mmr,
+          roomCode: c.roomCode || this.userRoom.get(c.user.id) || null
+        });
+      }
+    }
+
+    const activeRooms = [];
+    for (const room of this.rooms.values()) {
+      activeRooms.push({
+        code: room.code,
+        kind: room.kind,
+        rules: room.rules,
+        status: room.status,
+        botDifficulty: room.kind === 'bot' ? room.botDifficulty : null,
+        players: room.players.map((p) => ({
+          userId: p.userId,
+          isBot: Boolean(p.isBot),
+          displayName: p.displayName,
+          mmr: p.mmr,
+          score: p.score,
+          lines: p.lines,
+          toppedOut: Boolean(p.toppedOut),
+          disconnected: Boolean(p.disconnected)
+        }))
+      });
+    }
+
+    return {
+      onlineCount: onlineUsersMap.size,
+      onlineUserIds: [...onlineUsersMap.keys()],
+      onlineUsers: [...onlineUsersMap.values()],
+      queuedCount: this.rankedQueue.length,
+      queuedUsers: this.rankedQueue.map((q) => ({
+        id: q.client.user.id,
+        displayName: q.client.user.displayName,
+        mmr: q.client.user.mmr,
+        rules: q.rules,
+        waitSec: Math.max(0, Math.round((this.now() - q.enqueuedAt) / 1000))
+      })),
+      activeRooms
+    };
+  }
+
+  kickUser(targetUserId, reason = 'Аккаунт отключён администратором') {
+    const uid = Number(targetUserId);
+    let kicked = 0;
+    for (const c of [...this.clients]) {
+      if (c.user?.id === uid) {
+        this.leaveRankedQueue(c);
+        this.leaveRoom(c, false);
+        this.clients.delete(c);
+        sendJson(c.ws, { type: 'error', message: reason });
+        try {
+          c.ws.close(4003, 'Blocked');
+        } catch {
+          // ignore
+        }
+        kicked++;
+      }
+    }
+    return kicked;
   }
 
   _destroyRoom(room) {
