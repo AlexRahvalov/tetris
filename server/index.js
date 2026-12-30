@@ -547,6 +547,9 @@ export function createAppServer(options = {}) {
         case 'start_bot_duel':
           matchmaker.startBotDuel(client, msg.rules, msg.difficulty, msg.inputMethod);
           break;
+        case 'resume_bot_duel':
+          matchmaker.resumeOrphanBotDuel(client, msg);
+          break;
         case 'cancel_queue':
           matchmaker.leaveRankedQueue(client);
           ws.send(JSON.stringify({ type: 'queue_cancelled' }));
@@ -573,7 +576,7 @@ export function createAppServer(options = {}) {
           matchmaker.handleGameOver(client, msg);
           break;
         case 'rematch':
-          matchmaker.handleRematch(client);
+          matchmaker.handleRematch(client, msg);
           break;
         case 'ping':
           ws.send(JSON.stringify({ type: 'pong', t: msg.t }));

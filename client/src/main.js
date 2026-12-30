@@ -425,8 +425,12 @@ const state = {
     rematchSent: false,
     rematchOffered: false,
     opponentLeftAfterEnd: false,
+    resumedOnCurrentSocket: true,
+    series: { you: 0, opponent: 0 },
     lastSyncAt: 0,
     syncTimer: null,
+    topOutFallbackTimer: null,
+    orphanCheckTimer: null,
     leaveConfirmArmed: false,
     leaveConfirmTimer: null
   }
@@ -2875,7 +2879,8 @@ function updateDuelBoardOverlay() {
     overlay.classList.remove('hidden');
   } else if (state.duel.waitingForOpponent) {
     $('duel-overlay-num').textContent = String(engine.score);
-    $('duel-overlay-text').textContent = 'ЖДЁМ СОПЕРНИКА...';
+    $('duel-overlay-text').textContent =
+      state.duel.kind === 'bot' ? 'БОТ ДОИГРЫВАЕТ...' : 'ЖДЁМ СОПЕРНИКА...';
     overlay.classList.remove('hidden');
   } else {
     overlay.classList.add('hidden');
@@ -3045,6 +3050,8 @@ function startDuelMatch(msg) {
   gestures.reset();
 
   clearTimeout(state.duel.syncTimer);
+  clearTimeout(state.duel.topOutFallbackTimer);
+  clearTimeout(state.duel.orphanCheckTimer);
   clearTimeout(state.duel.leaveConfirmTimer);
 
   const countdownMs = Math.max(0, Number(msg.countdownMs) || 0);
@@ -3066,8 +3073,12 @@ function startDuelMatch(msg) {
     rematchSent: false,
     rematchOffered: false,
     opponentLeftAfterEnd: false,
+    resumedOnCurrentSocket: true,
+    series: msg.series ? { ...msg.series } : { you: 0, opponent: 0 },
     lastSyncAt: 0,
     syncTimer: null,
+    topOutFallbackTimer: null,
+    orphanCheckTimer: null,
     leaveConfirmArmed: false,
     leaveConfirmTimer: null
   };
@@ -3090,21 +3101,59 @@ function startDuelMatch(msg) {
   sendDuelState(true);
 }
 
+function armDuelTopOutSafetyFallback(delayMs = 4200) {
+  clearTimeout(state.duel.topOutFallbackTimer);
+  state.duel.topOutFallbackTimer = setTimeout(() => {
+    state.duel.topOutFallbackTimer = null;
+    if (!state.duel.active || state.posterMode === 'duel_end') return;
+    // If server connection is offline/dropped and no match_end arrived, synthesize local result menu
+    const isAttack = state.duel.rules === 'attack';
+    const youWon = isAttack ? false : engine.score > state.duel.opponentScore;
+    const draw = !isAttack && engine.score === state.duel.opponentScore;
+    onDuelMatchEnd({
+      kind: state.duel.kind,
+      rules: state.duel.rules,
+      reason: isAttack ? 'knockout' : 'both_topped_out',
+      youWon,
+      draw,
+      yourScore: engine.score,
+      yourLines: engine.lines,
+      yourLevel: engine.level,
+      opponentScore: state.duel.opponentScore,
+      opponentLines: state.duel.opponentLines,
+      opponentLevel: state.duel.opponentLevel,
+      mmrDelta: 0,
+      series: state.duel.series || { you: 0, opponent: 0 }
+    });
+  }, delayMs);
+}
+
 function onDuelLocalTopOut() {
   sfx.gameOver();
   vibrate(35);
   state.softDropActive = false;
   gestures.reset();
+  keyboardController.reset();
 
   const durationMs = Math.max(1000, Date.now() - state.gameStartedAt);
   flushGameTelemetry(durationMs);
   recordAndSyncScore(durationMs);
 
+  // Immediately show waiting overlay and arm safety fallback so player is never left without a result menu
+  state.duel.waitingForOpponent = true;
+  updateDuelBoardOverlay();
+  armDuelTopOutSafetyFallback(4200);
+
   net.sendWs({
     type: 'game_over',
+    kind: state.duel.kind,
+    rules: state.duel.rules,
     score: engine.score,
     lines: engine.lines,
     level: engine.level,
+    opponentScore: state.duel.opponentScore,
+    opponentLines: state.duel.opponentLines,
+    opponentLevel: state.duel.opponentLevel,
     board: engine.serializeBoardCompact()
   });
 }
@@ -3134,8 +3183,15 @@ function describeDuelReason(msg) {
 
 function onDuelMatchEnd(msg) {
   clearTimeout(state.duel.syncTimer);
+  clearTimeout(state.duel.topOutFallbackTimer);
+  clearTimeout(state.duel.orphanCheckTimer);
   clearTimeout(state.duel.leaveConfirmTimer);
+  state.duel.topOutFallbackTimer = null;
   state.duel.waitingForOpponent = false;
+  state.duel.resumedOnCurrentSocket = true;
+  if (msg.series) {
+    state.duel.series = { ...msg.series };
+  }
   stopGameLoop();
 
   if (msg.youWon) {
@@ -3212,6 +3268,8 @@ function requestDuelForfeitOrConfirm() {
     return;
   }
   clearTimeout(state.duel.leaveConfirmTimer);
+  clearTimeout(state.duel.topOutFallbackTimer);
+  clearTimeout(state.duel.orphanCheckTimer);
   state.duel.leaveConfirmArmed = false;
   if (telemetry.active) {
     flushGameTelemetry(Math.max(1000, Date.now() - state.gameStartedAt));
@@ -3234,6 +3292,69 @@ net.onEvent((msg) => {
       if (state.pendingWsAction) {
         net.sendWs(state.pendingWsAction);
         state.pendingWsAction = null;
+      }
+      break;
+
+    case 'ws_close':
+      if (state.duel.active) {
+        state.duel.resumedOnCurrentSocket = false;
+      }
+      break;
+
+    case 'connected':
+      if (state.duel.active && state.posterMode !== 'duel_end') {
+        clearTimeout(state.duel.orphanCheckTimer);
+        state.duel.orphanCheckTimer = setTimeout(() => {
+          if (!state.duel.active || state.duel.resumedOnCurrentSocket || state.posterMode === 'duel_end') {
+            return;
+          }
+          // Server reconnected without match_resume (e.g. server restarted mid-duel)
+          if (engine.gameOver) {
+            net.sendWs({
+              type: 'game_over',
+              kind: state.duel.kind,
+              rules: state.duel.rules,
+              score: engine.score,
+              lines: engine.lines,
+              level: engine.level,
+              opponentScore: state.duel.opponentScore,
+              opponentLines: state.duel.opponentLines,
+              opponentLevel: state.duel.opponentLevel,
+              board: engine.serializeBoardCompact()
+            });
+          } else if (state.duel.kind === 'bot') {
+            net.sendWs({
+              type: 'resume_bot_duel',
+              seed: state.duel.seed,
+              rules: state.duel.rules,
+              difficulty: state.selectedBotDifficulty,
+              inputMethod: state.lastInputMethod,
+              yourScore: engine.score,
+              yourLines: engine.lines,
+              botScore: state.duel.opponentScore,
+              botLines: state.duel.opponentLines,
+              botBoard: state.duel.opponentBoard,
+              series: state.duel.series
+            });
+          } else {
+            // Human duel room lost on server restart -> end cleanly and preserve player's score
+            onDuelMatchEnd({
+              kind: state.duel.kind,
+              rules: state.duel.rules,
+              reason: 'both_topped_out',
+              youWon: engine.score > state.duel.opponentScore,
+              draw: engine.score === state.duel.opponentScore,
+              yourScore: engine.score,
+              yourLines: engine.lines,
+              yourLevel: engine.level,
+              opponentScore: state.duel.opponentScore,
+              opponentLines: state.duel.opponentLines,
+              opponentLevel: state.duel.opponentLevel,
+              mmrDelta: 0,
+              series: state.duel.series || { you: 0, opponent: 0 }
+            });
+          }
+        }, 160);
       }
       break;
 
@@ -3292,7 +3413,10 @@ net.onEvent((msg) => {
       break;
 
     case 'match_resume':
-      if (state.duel.active && state.duel.code === msg.code) {
+      state.duel.resumedOnCurrentSocket = true;
+      clearTimeout(state.duel.orphanCheckTimer);
+      if (state.duel.active && (state.duel.code === msg.code || msg.kind === 'bot')) {
+        state.duel.code = msg.code;
         // Socket reconnected smoothly mid-duel; push our live state immediately!
         if (msg.opponent) {
           state.duel.opponentScore = msg.opponent.score || 0;
@@ -3319,6 +3443,10 @@ net.onEvent((msg) => {
       if (Array.isArray(msg.board)) {
         state.duel.opponentBoard = msg.board;
       }
+      if (engine.gameOver && state.duel.topOutFallbackTimer) {
+        // Opponent is actively playing out their remaining turn -> postpone offline fallback
+        armDuelTopOutSafetyFallback(6000);
+      }
       updateHud();
       break;
 
@@ -3344,6 +3472,9 @@ net.onEvent((msg) => {
     case 'waiting_for_opponent':
       if (!state.duel.active) break;
       state.duel.waitingForOpponent = true;
+      if (state.duel.topOutFallbackTimer) {
+        armDuelTopOutSafetyFallback(12000);
+      }
       updateDuelBoardOverlay();
       break;
 
@@ -4147,7 +4278,13 @@ $('btn-poster-primary').addEventListener('click', () => {
       $('btn-poster-primary').disabled = true;
       $('btn-poster-primary-text').textContent =
         state.duel.kind === 'bot' ? 'Запускаем реванш...' : 'Ожидаем соперника...';
-      net.sendWs({ type: 'rematch' });
+      net.sendWs({
+        type: 'rematch',
+        kind: state.duel.kind,
+        rules: state.duel.rules,
+        difficulty: state.selectedBotDifficulty,
+        inputMethod: state.lastInputMethod
+      });
     } else {
       net.sendWs({ type: 'leave_room' });
       state.duel.active = false;
@@ -4182,6 +4319,8 @@ $('btn-poster-home').addEventListener('click', () => {
     flushGameTelemetry(Math.max(1000, Date.now() - state.gameStartedAt));
   }
   if (state.duel.active) {
+    clearTimeout(state.duel.topOutFallbackTimer);
+    clearTimeout(state.duel.orphanCheckTimer);
     net.sendWs({ type: 'leave_room' });
     state.duel.active = false;
     applyGameLayoutMode(false);
@@ -4517,6 +4656,8 @@ function handleIncomingDeepLink(rawUrl) {
   }
 
   if (state.duel.active) {
+    clearTimeout(state.duel.topOutFallbackTimer);
+    clearTimeout(state.duel.orphanCheckTimer);
     net.sendWs({ type: 'leave_room' });
     state.duel.active = false;
     stopGameLoop();

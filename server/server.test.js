@@ -1228,3 +1228,69 @@ test('Web Admin Panel API (/api/admin/*) enforces admin auth, manages players/ba
     await srv.close();
   }
 });
+
+test('Bot Duel resilience: recovers orphan bot after server restart, never drops game_over without room, and fast-forwards race chase', async () => {
+  const srv = await startTestServer({ botSpeedScale: 0.25 });
+  try {
+    const u1 = srv.store.upsertTelegramUser({ id: '995', first_name: 'Артём' });
+    const t1 = srv.store.createSession(u1.id);
+
+    const c1 = connectWsClient(srv.wsUrl, t1);
+    await c1.waitFor('connected');
+
+    // 1. Orphan game_over (room vanished on server restart): must ALWAYS reply with match_end and save personal best!
+    c1.send({
+      type: 'game_over',
+      kind: 'bot',
+      rules: 'race',
+      score: 3575,
+      lines: 15,
+      level: 1,
+      opponentScore: 640,
+      opponentLines: 4,
+      opponentLevel: 0
+    });
+    const orphanEnd = await c1.waitFor('match_end');
+    assert.equal(orphanEnd.youWon, true);
+    assert.equal(orphanEnd.yourScore, 3575);
+    assert.equal(orphanEnd.opponentScore, 640);
+    assert.equal(orphanEnd.user.bestScore, 3575);
+
+    // 2. Orphan rematch (room vanished): starts fresh bot duel seamlessly
+    c1.send({ type: 'rematch', kind: 'bot', rules: 'race', difficulty: 'match' });
+    const freshStart = await c1.waitFor('match_start');
+    assert.equal(freshStart.kind, 'bot');
+    c1.send({ type: 'leave_room' });
+    await c1.waitFor('match_end');
+
+    // 3. Mid-match server restart recovery: resume_bot_duel reconstructs live bot from 640 pts and keeps ticking!
+    c1.send({
+      type: 'resume_bot_duel',
+      seed: 123456,
+      rules: 'race',
+      difficulty: 'match',
+      yourScore: 1800,
+      yourLines: 10,
+      botScore: 640,
+      botLines: 4,
+      botBoard: Array(20).fill('..........'),
+      series: { you: 1, opponent: 0 }
+    });
+    const resumed = await c1.waitFor('match_resume');
+    assert.equal(resumed.kind, 'bot');
+    assert.equal(resumed.opponent.score, 640);
+
+    const progressed = await c1.waitFor((m) => m.type === 'opponent_state' && m.score > 640, 2500);
+    assert.ok(progressed.score > 640);
+
+    // 4. Human tops out ahead in Score Race (3575 vs ~650): 18x bot fast-forward resolves match_end rapidly!
+    c1.send({ type: 'game_over', kind: 'bot', rules: 'race', score: 3575, lines: 15, level: 1 });
+    const raceEnd = await c1.waitFor('match_end', 4000);
+    assert.equal(raceEnd.kind, 'bot');
+    assert.equal(raceEnd.yourScore, 3575);
+
+    c1.ws.close();
+  } finally {
+    await srv.close();
+  }
+});
