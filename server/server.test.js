@@ -811,3 +811,90 @@ test('GET /api/users/:id/profile returns ranks, winrate, and last 5 1v1 matches 
     await srv.close();
   }
 });
+
+test('Attack mode WS duel: validates garbage attacks against cleared lines and awards knockout victory', async () => {
+  const srv = await startTestServer();
+  try {
+    const u1 = srv.store.upsertTelegramUser({ id: '801', first_name: 'Атака1' });
+    const u2 = srv.store.upsertTelegramUser({ id: '802', first_name: 'Атака2' });
+    const t1 = srv.store.createSession(u1.id);
+    const t2 = srv.store.createSession(u2.id);
+
+    const c1 = connectWsClient(srv.wsUrl, t1);
+    const c2 = connectWsClient(srv.wsUrl, t2);
+    await Promise.all([c1.waitFor('connected'), c2.waitFor('connected')]);
+
+    c1.send({ type: 'create_room', rules: 'attack' });
+    const created = await c1.waitFor('room_created');
+    assert.equal(created.rules, 'attack');
+
+    c2.send({ type: 'join_room', code: created.code });
+    const [s1, s2] = await Promise.all([c1.waitFor('match_start'), c2.waitFor('match_start')]);
+    assert.equal(s1.rules, 'attack');
+    assert.equal(s2.rules, 'attack');
+
+    // Spoofed attack without clearing lines must be blocked by server anti-cheat!
+    c1.send({ type: 'attack', lines: 4 });
+
+    // Legitimate 4-line clear -> sends 4 garbage rows to opponent with valid hole 0..9
+    c1.send({ type: 'state', score: 1230, lines: 4, level: 0, board: [] });
+    await c2.waitFor('opponent_state');
+    c1.send({ type: 'attack', lines: 4 });
+    const garbageMsg = await c2.waitFor('garbage');
+    assert.equal(garbageMsg.lines, 4);
+    assert.ok(garbageMsg.hole >= 0 && garbageMsg.hole < 10);
+
+    // Even if Player 2 had slightly higher score (1300 > 1230), topping out in Attack mode is an immediate Knockout win for Player 1!
+    c2.send({ type: 'game_over', score: 1300, lines: 6, level: 0, board: [] });
+    const [end1, end2] = await Promise.all([c1.waitFor('match_end'), c2.waitFor('match_end')]);
+    assert.equal(end1.reason, 'knockout');
+    assert.equal(end1.youWon, true);
+    assert.equal(end2.youWon, false);
+
+    c1.ws.close();
+    c2.ws.close();
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Adaptive Bot Duel (start_bot_duel) streams live bot moves, preserves MMR, updates personal best, and supports instant rematch', async () => {
+  const srv = await startTestServer({ botSpeedScale: 0.04 });
+  try {
+    const u1 = srv.store.upsertTelegramUser({ id: '901', first_name: 'Игрок' });
+    const t1 = srv.store.createSession(u1.id);
+
+    const c1 = connectWsClient(srv.wsUrl, t1);
+    await c1.waitFor('connected');
+
+    c1.send({ type: 'start_bot_duel', rules: 'attack' });
+    const startMsg = await c1.waitFor('match_start');
+    assert.equal(startMsg.kind, 'bot');
+    assert.equal(startMsg.rules, 'attack');
+    assert.equal(startMsg.opponent.isBot, true);
+    assert.match(startMsg.opponent.displayName, /Бот · 1000 MMR/);
+
+    // Wait for live bot move updates over WebSocket
+    const botState = await c1.waitFor((m) => m.type === 'opponent_state' && m.score > 0, 2500);
+    assert.ok(botState.score > 0);
+    assert.equal(botState.board.length, 20);
+
+    // Human achieves a personal best (1400 pts, 8 lines) and tops out -> bot wins by knockout, MMR unchanged (1000), bestScore saved!
+    c1.send({ type: 'game_over', score: 1400, lines: 8, level: 0, board: [] });
+    const endMsg = await c1.waitFor('match_end');
+    assert.equal(endMsg.kind, 'bot');
+    assert.equal(endMsg.mmrDelta, 0);
+    assert.equal(endMsg.user.mmr, 1000);
+    assert.equal(endMsg.user.bestScore, 1400);
+
+    // Instant rematch with bot
+    c1.send({ type: 'rematch' });
+    const rematchStart = await c1.waitFor('match_start');
+    assert.equal(rematchStart.kind, 'bot');
+    assert.equal(rematchStart.series.opponent, 1);
+
+    c1.ws.close();
+  } finally {
+    await srv.close();
+  }
+});

@@ -314,9 +314,11 @@
               <div class="duel-head-row">
                 <span class="duel-role-badge badge-blue">ВЫ</span>
                 <span id="duel-your-name" class="duel-player-name">Синий</span>
+                <span id="duel-rules-badge" class="duel-rules-badge">ГОНКА</span>
               </div>
               <div class="duel-score-line">
                 <span id="duel-your-score" class="big-number duel-head-score">0</span>
+                <span id="duel-garbage-pill" class="duel-garbage-pill hidden">+0</span>
                 <span id="duel-target-pill" class="duel-target-pill hidden">ЦЕЛЬ 0</span>
               </div>
             </div>
@@ -797,7 +799,7 @@
                       <span class="row-title">Версия</span>
                     </span>
                     <span class="value-row-right">
-                      <span id="app-version">v0.3.0-dev.2</span>
+                      <span id="app-version">v0.3.0-dev.3</span>
                     </span>
                   </div>
                 </div>
@@ -1033,6 +1035,42 @@
           <p id="lobby-sub" class="sheet-sub-copy"></p>
 
           <div class="sheet-body lobby-sheet-body">
+            <!-- Duel Rules Segmented Selector: Score Race vs Garbage Attack -->
+            <div id="lobby-rules-wrap" class="lobby-rules-box">
+              <div class="seg-header">
+                <span id="lbl-lobby-rules" class="seg-title">Режим дуэли</span>
+                <span id="lobby-rules-tech" class="seg-tech">По очкам</span>
+              </div>
+              <div
+                id="seg-duel-rules"
+                class="seg-grid seg-grid-2"
+                role="radiogroup"
+                aria-labelledby="lbl-lobby-rules"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  class="seg-btn active"
+                  aria-checked="true"
+                  data-duel-rules="race"
+                >
+                  Гонка на очки
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  class="seg-btn"
+                  aria-checked="false"
+                  data-duel-rules="attack"
+                >
+                  Атака
+                </button>
+              </div>
+              <p id="lobby-rules-note" class="seg-note">
+                Побеждает тот, кто наберёт больше очков
+              </p>
+            </div>
+
             <!-- Queue Timer / Copyable 4-digit Room PIN Card -->
             <div id="lobby-big-display-wrap" class="lobby-display-card">
               <div class="lobby-display-top">

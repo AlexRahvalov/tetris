@@ -860,6 +860,32 @@ html.is-vibe-miniapp #app {
   white-space: nowrap;
 }
 
+.duel-rules-badge {
+  padding: 1px 5px;
+  border: 1.5px solid var(--ink);
+  background: var(--field);
+  color: var(--ink);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.duel-rules-badge.is-attack {
+  border-color: var(--piece-z);
+  background: var(--piece-z);
+  color: #ffffff;
+}
+
+.duel-garbage-pill {
+  padding: 2px 5px;
+  background: var(--piece-z);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
 .duel-opp-status {
   font-size: 10px;
   font-weight: 800;
@@ -1543,6 +1569,10 @@ html.is-vibe-miniapp #app {
   gap: 6px;
 }
 
+.seg-grid.seg-grid-2 {
+  grid-template-columns: repeat(2, 1fr);
+}
+
 .seg-btn {
   height: 48px;
   display: flex;
@@ -2157,6 +2187,11 @@ button.value-row:disabled {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.lobby-rules-box {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
 }
 
 .lobby-display-card {

@@ -4,6 +4,7 @@ import { Browser } from '@capacitor/browser';
 import {
   BOARD_WIDTH,
   BOARD_HEIGHT,
+  GARBAGE_CELL,
   PIECE_COLORS,
   TetrisEngine,
   getRotatedShape
@@ -145,7 +146,8 @@ const THEME_OPTIONS = [
         S: '#22a958',
         Z: '#eb3b2d',
         J: '#3a66ff',
-        L: '#f7861e'
+        L: '#f7861e',
+        G: '#63636e'
       }
     }
   },
@@ -168,7 +170,8 @@ const THEME_OPTIONS = [
         S: '#24b35d',
         Z: '#f03e30',
         J: '#426eff',
-        L: '#fa8b23'
+        L: '#fa8b23',
+        G: '#545460'
       }
     }
   }
@@ -345,7 +348,9 @@ const state = {
   cachedRecordsBoard: null,
   cachedRankedBoard: null,
   posterMode: null, // 'pause' | 'over' | 'duel_end'
-  lobbyMode: null, // 'search' | 'room_host' | 'room_join' | 'room_wait_peer' | 'nickname'
+  lobbyMode: null, // 'search' | 'room_host' | 'room_join' | 'room_wait_peer'
+  selectedDuelRules: 'race', // 'race' | 'attack'
+  botOfferPromoted: false,
   searchStartedAt: 0,
   searchTimer: null,
   hostedRoomCode: null,
@@ -376,7 +381,8 @@ const state = {
   hintTimer: null,
   duel: {
     active: false,
-    kind: null, // 'ranked' | 'room'
+    kind: null, // 'ranked' | 'room' | 'bot'
+    rules: 'race', // 'race' | 'attack'
     code: null,
     seed: 0,
     countdownEndAt: 0,
@@ -1430,7 +1436,9 @@ function renderPlayerProfileData(profile) {
         const deltaSign = m.mmrDelta > 0 ? '+' : '';
         const deltaLabel = isRanked
           ? `${deltaSign}${m.mmrDelta} MMR`
-          : 'ПРИВАТНАЯ КОМНАТА';
+          : m.kind === 'bot'
+            ? 'С БОТОМ'
+            : 'ПРИВАТНАЯ КОМНАТА';
         const dateStr = m.createdAt ? formatRecordDate(m.createdAt) : '';
         return `
           <li class="profile-match-item ${outcomeCls}">
@@ -1537,23 +1545,60 @@ function formatSearchClock(elapsedMs) {
   return `${mm}:${ss}`;
 }
 
+function renderLobbyRulesSelector(visible, activeRules = state.selectedDuelRules) {
+  const wrap = $('lobby-rules-wrap');
+  if (!wrap) return;
+  wrap.classList.toggle('hidden', !visible);
+  const clean = activeRules === 'attack' ? 'attack' : 'race';
+  state.selectedDuelRules = clean;
+
+  document.querySelectorAll('#seg-duel-rules .seg-btn').forEach((btn) => {
+    const isSel = btn.dataset.duelRules === clean;
+    btn.classList.toggle('active', isSel);
+    btn.setAttribute('aria-checked', String(isSel));
+    btn.setAttribute('tabindex', isSel ? '0' : '-1');
+  });
+
+  if ($('lobby-rules-tech')) {
+    $('lobby-rules-tech').textContent = clean === 'attack' ? 'Мусорные ряды' : 'По очкам';
+  }
+  if ($('lobby-rules-note')) {
+    $('lobby-rules-note').textContent =
+      clean === 'attack'
+        ? '2 / 3 / 4 линии отправляют 1 / 2 / 4 мусорных ряда сопернику (победа нокаутом)'
+        : 'Побеждает тот, кто наберёт больше очков (гонка до обгона)';
+  }
+}
+
 function getSearchWindowHint(elapsedMs) {
   const sec = elapsedMs / 1000;
   if (sec < 5) return 'Коридор поиска: ±75 MMR (равный рейтинг)';
   if (sec < 12) return 'Коридор поиска расширен до ±175 MMR';
-  if (sec < 20) return 'Широкий коридор поиска: ±350 MMR';
-  return 'Подбираем ближайшего свободного игрока в очереди';
+  if (sec < 15) return 'Широкий коридор поиска: ±350 MMR';
+  return 'Ожидание > 15 сек: начните бой с адаптивным ботом вашего уровня или ждите игрока!';
+}
+
+function launchBotDuelFromLobby() {
+  const rules = state.selectedDuelRules;
+  cleanupLobbyState(true);
+  net.sendWs({ type: 'cancel_queue' });
+  closeBottomSheet(false, { silentLobby: true });
+  sendWsWhenReady({ type: 'start_bot_duel', rules });
 }
 
 function openRankedSearchLobby() {
   cleanupLobbyState(false);
   state.lobbyMode = 'search';
+  state.botOfferPromoted = false;
   state.searchStartedAt = Date.now();
+  const userMmr = net.user?.mmr ?? 1000;
 
   setLobbySquareColor('sq-red');
   $('lobby-badge').textContent = 'РЕЙТИНГОВЫЙ МАТЧ 1×1';
   $('lobby-title').textContent = 'Поиск соперника';
-  $('lobby-sub').textContent = `${net.user?.displayName || 'Вы'} · Рейтинг ${net.user?.mmr ?? 1000} MMR`;
+  $('lobby-sub').textContent = `${net.user?.displayName || 'Вы'} · Рейтинг ${userMmr} MMR`;
+
+  renderLobbyRulesSelector(true, state.selectedDuelRules);
 
   $('lobby-big-display-wrap').classList.remove('hidden');
   setLobbyCopyCardInteractive(false);
@@ -1565,7 +1610,8 @@ function openRankedSearchLobby() {
   $('lobby-hint').textContent = getSearchWindowHint(0);
 
   $('btn-lobby-primary').classList.add('hidden');
-  $('btn-lobby-secondary').classList.add('hidden');
+  $('btn-lobby-secondary').classList.remove('hidden');
+  $('btn-lobby-secondary-text').textContent = `Тренировка с ботом (~${userMmr} MMR)`;
   $('btn-lobby-cancel-text').textContent = 'Отменить поиск';
 
   openBottomSheet('lobby');
@@ -1575,20 +1621,29 @@ function openRankedSearchLobby() {
     const elapsed = Date.now() - state.searchStartedAt;
     $('lobby-big-display').textContent = formatSearchClock(elapsed);
     $('lobby-hint').textContent = getSearchWindowHint(elapsed);
+    if (elapsed >= 15000 && !state.botOfferPromoted && state.lobbyMode === 'search') {
+      state.botOfferPromoted = true;
+      $('btn-lobby-secondary').classList.add('hidden');
+      $('btn-lobby-primary').classList.remove('hidden');
+      $('btn-lobby-primary-text').textContent = `Сыграть с ботом (${userMmr} MMR)`;
+    }
   }, 500);
 
-  sendWsWhenReady({ type: 'find_ranked' });
+  sendWsWhenReady({ type: 'find_ranked', rules: state.selectedDuelRules });
 }
 
-function showHostedRoomPinState({ code, expiresAt, peerName = null }) {
+function showHostedRoomPinState({ code, rules, expiresAt, peerName = null }) {
   state.lobbyMode = 'room_host';
   state.hostedRoomCode = code;
   state.roomExpiresAt = Number(expiresAt) || Date.now() + 5 * 60 * 1000;
+  if (rules) state.selectedDuelRules = rules === 'attack' ? 'attack' : 'race';
 
   setLobbySquareColor('sq-blue');
   $('lobby-badge').textContent = 'ДРУЖЕСКАЯ ДУЭЛЬ · БЕЗ ИЗМЕНЕНИЯ MMR';
   $('lobby-title').textContent = 'Код комнаты';
   $('lobby-sub').textContent = 'Комната активна 5 минут — отправьте код или ссылку сопернику';
+
+  renderLobbyRulesSelector(true, state.selectedDuelRules);
 
   $('lobby-big-display-wrap').classList.remove('hidden');
   setLobbyCopyCardInteractive(true);
@@ -1614,15 +1669,18 @@ function showHostedRoomPinState({ code, expiresAt, peerName = null }) {
   startRoomCountdownTicker(statusText);
 }
 
-function showJoinedWaitingPeerState({ code, expiresAt, peerName }) {
+function showJoinedWaitingPeerState({ code, rules, expiresAt, peerName }) {
   state.lobbyMode = 'room_wait_peer';
   state.hostedRoomCode = code;
   state.roomExpiresAt = Number(expiresAt) || Date.now() + 5 * 60 * 1000;
+  const modeTitle = rules === 'attack' ? 'Режим: Атака' : 'Режим: Гонка на очки';
 
   setLobbySquareColor('sq-cyan');
-  $('lobby-badge').textContent = 'КОМНАТА НАЙДЕНА';
+  $('lobby-badge').textContent = `КОМНАТА НАЙДЕНА · ${modeTitle.toUpperCase()}`;
   $('lobby-title').textContent = 'Ожидание старта';
   $('lobby-sub').textContent = `Соперник (${peerName || 'Хост'}) сейчас вернётся в игру`;
+
+  renderLobbyRulesSelector(false);
 
   $('lobby-big-display-wrap').classList.remove('hidden');
   setLobbyCopyCardInteractive(false);
@@ -1654,6 +1712,8 @@ function openCreateRoomLobby() {
   $('lobby-title').textContent = 'Код комнаты';
   $('lobby-sub').textContent = 'Комната активна 5 минут — отправьте код или ссылку сопернику';
 
+  renderLobbyRulesSelector(true, state.selectedDuelRules);
+
   $('lobby-big-display-wrap').classList.remove('hidden');
   setLobbyCopyCardInteractive(false);
   $('lobby-pin-wrap').classList.add('hidden');
@@ -1670,7 +1730,7 @@ function openCreateRoomLobby() {
   $('btn-lobby-cancel-text').textContent = 'Закрыть комнату';
 
   openBottomSheet('lobby');
-  sendWsWhenReady({ type: 'create_room' });
+  sendWsWhenReady({ type: 'create_room', rules: state.selectedDuelRules });
 }
 
 function openJoinRoomLobby(prefillCode = '') {
@@ -1681,6 +1741,8 @@ function openJoinRoomLobby(prefillCode = '') {
   $('lobby-badge').textContent = 'ПОДКЛЮЧЕНИЕ К СОПЕРНИКУ';
   $('lobby-title').textContent = 'Вход по коду';
   $('lobby-sub').textContent = 'Введите 4-значный цифровой PIN-код комнаты';
+
+  renderLobbyRulesSelector(false);
 
   $('lobby-big-display-wrap').classList.add('hidden');
   setLobbyCopyCardInteractive(false);
@@ -1817,15 +1879,44 @@ $('room-pin-input').addEventListener('keydown', (e) => {
 
 $('lobby-big-display-wrap').addEventListener('click', copyHostedRoomPin);
 
+document.querySelectorAll('#seg-duel-rules .seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const nextRules = btn.dataset.duelRules === 'attack' ? 'attack' : 'race';
+    if (nextRules === state.selectedDuelRules) return;
+    renderLobbyRulesSelector(true, nextRules);
+    if (state.lobbyMode === 'search') {
+      state.searchStartedAt = Date.now();
+      state.botOfferPromoted = false;
+      const userMmr = net.user?.mmr ?? 1000;
+      $('lobby-big-display').textContent = '00:00';
+      $('lobby-hint').textContent = getSearchWindowHint(0);
+      $('btn-lobby-primary').classList.add('hidden');
+      $('btn-lobby-secondary').classList.remove('hidden');
+      $('btn-lobby-secondary-text').textContent = `Тренировка с ботом (~${userMmr} MMR)`;
+      sendWsWhenReady({ type: 'find_ranked', rules: nextRules });
+    } else if (state.lobbyMode === 'room_host' && state.hostedRoomCode) {
+      sendWsWhenReady({ type: 'set_room_rules', rules: nextRules });
+    }
+  });
+});
+
 $('btn-lobby-primary').addEventListener('click', () => {
-  if (state.lobbyMode === 'room_host' && state.hostedRoomCode) {
+  if (state.lobbyMode === 'search') {
+    launchBotDuelFromLobby();
+  } else if (state.lobbyMode === 'room_host' && state.hostedRoomCode) {
     shareRoomInvite(state.hostedRoomCode);
   } else if (state.lobbyMode === 'room_join') {
     submitRoomPinJoin();
   }
 });
 
-$('btn-lobby-secondary').addEventListener('click', copyHostedRoomPin);
+$('btn-lobby-secondary').addEventListener('click', () => {
+  if (state.lobbyMode === 'search') {
+    launchBotDuelFromLobby();
+  } else {
+    copyHostedRoomPin();
+  }
+});
 
 $('btn-lobby-cancel').addEventListener('click', () => closeLobbyOverlay(false));
 
@@ -1866,8 +1957,27 @@ function updateHud() {
     $('duel-your-score').textContent = String(engine.score);
     $('duel-opp-score').textContent = String(state.duel.opponentScore);
     $('duel-opp-status').textContent = state.duel.opponentStatus;
+
+    const rulesBadge = $('duel-rules-badge');
+    if (rulesBadge) {
+      const isAttack = state.duel.rules === 'attack';
+      rulesBadge.textContent = isAttack ? 'АТАКА' : 'ГОНКА';
+      rulesBadge.classList.toggle('is-attack', isAttack);
+    }
+
+    const garbagePill = $('duel-garbage-pill');
+    if (garbagePill) {
+      const pending = state.duel.rules === 'attack' ? engine.getPendingGarbageCount() : 0;
+      if (pending > 0) {
+        garbagePill.textContent = `⚠ +${pending}`;
+        garbagePill.classList.remove('hidden');
+      } else {
+        garbagePill.classList.add('hidden');
+      }
+    }
+
     const targetPill = $('duel-target-pill');
-    if (state.duel.targetScore !== null) {
+    if (state.duel.targetScore !== null && state.duel.rules === 'race') {
       targetPill.textContent = `ЦЕЛЬ ${state.duel.targetScore}`;
       targetPill.classList.remove('hidden');
     } else {
@@ -2165,6 +2275,22 @@ function renderBoard() {
     }
   }
 
+  // Incoming pending garbage meter along left edge of board (Attack mode)
+  if (state.duel.active && state.duel.rules === 'attack') {
+    const pending = engine.getPendingGarbageCount();
+    if (pending > 0) {
+      const capped = Math.min(BOARD_HEIGHT, pending);
+      const barColor = pending >= 4 ? palette.pieces.Z : palette.pieces.L;
+      boardCtx.save();
+      boardCtx.fillStyle = barColor;
+      for (let i = 0; i < capped; i++) {
+        const gy = (BOARD_HEIGHT - 1 - i) * cell + 2;
+        boardCtx.fillRect(1.5, gy, 4.5, Math.max(2, cell - 4));
+      }
+      boardCtx.restore();
+    }
+  }
+
   // Ghost + active piece
   if (engine.current && !engine.gameOver) {
     const { matrix, x: px, y: py, type } = engine.current;
@@ -2311,7 +2437,8 @@ function updateDuelBoardOverlay() {
   if (isDuelInCountdown()) {
     const secLeft = Math.max(1, Math.ceil((state.duel.countdownEndAt - performance.now()) / 1000));
     $('duel-overlay-num').textContent = String(secLeft);
-    $('duel-overlay-text').textContent = 'СИНХРОННЫЙ СТАРТ';
+    $('duel-overlay-text').textContent =
+      state.duel.rules === 'attack' ? 'АТАКА · МУСОРНЫЕ РЯДЫ' : 'ГОНКА НА ОЧКИ';
     overlay.classList.remove('hidden');
   } else if (state.duel.waitingForOpponent) {
     $('duel-overlay-num').textContent = String(engine.score);
@@ -2367,10 +2494,20 @@ function handleLockOutcome(res) {
   }
 
   if (state.duel.active) {
+    if (state.duel.rules === 'attack' && res.garbageInserted > 0 && !res.gameOver) {
+      sfx.garbage();
+      vibrate(20);
+    }
     if (res.gameOver) {
       onDuelLocalTopOut();
     } else {
       sendDuelState(true);
+      if (state.duel.rules === 'attack' && res.garbageSent > 0) {
+        net.sendWs({ type: 'attack', lines: res.garbageSent });
+        showToast(`АТАКА +${res.garbageSent}!`, 900);
+      } else if (state.duel.rules === 'attack' && res.garbageCancelled > 0) {
+        showToast(`ОТРАЖЕНО ${res.garbageCancelled}`, 850);
+      }
     }
     return;
   }
@@ -2440,6 +2577,7 @@ function startDuelMatch(msg) {
   state.duel = {
     active: true,
     kind: msg.kind,
+    rules: msg.rules === 'attack' ? 'attack' : 'race',
     code: msg.code,
     seed: msg.seed,
     countdownEndAt: performance.now() + countdownMs,
@@ -2491,6 +2629,11 @@ function onDuelLocalTopOut() {
 
 function describeDuelReason(msg) {
   if (msg.draw) return 'Оба игрока набрали одинаковое количество очков';
+  if (msg.reason === 'knockout') {
+    return msg.youWon
+      ? 'Нокаут! Соперник не выдержал атаки мусорными рядами'
+      : 'Нокаут: стакан переполнился в режиме «Атака»';
+  }
   if (msg.reason === 'forfeit') {
     return msg.youWon ? 'Соперник покинул матч' : 'Вы покинули матч';
   }
@@ -2535,13 +2678,17 @@ function onDuelMatchEnd(msg) {
     const sign = msg.mmrDelta > 0 ? '+' : '';
     const newMmr = msg.user?.mmr ?? net.user?.mmr ?? 1000;
     badge = `${sign}${msg.mmrDelta} MMR → ${newMmr} MMR`;
+  } else if (msg.kind === 'bot') {
+    const sYou = msg.series?.you ?? 0;
+    const sOpp = msg.series?.opponent ?? 0;
+    badge = `СЕРИЯ ${sYou} : ${sOpp} · ДУЭЛЬ С БОТОМ`;
   } else {
     const sYou = msg.series?.you ?? 0;
     const sOpp = msg.series?.opponent ?? 0;
     badge = `СЧЁТ СЕРИИ ${sYou} : ${sOpp} · БЕЗ MMR`;
   }
 
-  const isRoom = msg.kind === 'room';
+  const isRematchable = msg.kind === 'room' || msg.kind === 'bot';
   state.duel.rematchSent = false;
   state.duel.rematchOffered = false;
 
@@ -2560,9 +2707,9 @@ function onDuelMatchEnd(msg) {
       oppLevel: msg.opponentLevel,
       oppLines: msg.opponentLines
     },
-    primaryText: isRoom ? 'Реванш' : 'Новый бой 1×1',
+    primaryText: msg.kind === 'bot' ? 'Реванш с ботом' : isRematchable ? 'Реванш' : 'Новый бой 1×1',
     secondaryText: 'Лидерборд',
-    homeText: isRoom ? 'Выйти из комнаты' : 'На главный экран',
+    homeText: msg.kind === 'room' ? 'Выйти из комнаты' : 'На главный экран',
     mode: 'duel_end'
   });
 
@@ -2607,14 +2754,22 @@ net.onEvent((msg) => {
     case 'room_created':
       showHostedRoomPinState({
         code: msg.code,
+        rules: msg.rules,
         expiresAt: msg.expiresAt
       });
+      break;
+
+    case 'room_rules_updated':
+      if (state.lobbyMode === 'room_host' && state.hostedRoomCode === msg.code) {
+        renderLobbyRulesSelector(true, msg.rules);
+      }
       break;
 
     case 'room_resume':
       if (!state.duel.active) {
         showHostedRoomPinState({
           code: msg.code,
+          rules: msg.rules,
           expiresAt: msg.expiresAt,
           peerName: msg.peerName
         });
@@ -2624,6 +2779,7 @@ net.onEvent((msg) => {
     case 'room_waiting_peer':
       showJoinedWaitingPeerState({
         code: msg.code,
+        rules: msg.rules,
         expiresAt: msg.expiresAt,
         peerName: msg.peerName
       });
@@ -2678,6 +2834,16 @@ net.onEvent((msg) => {
         state.duel.opponentBoard = msg.board;
       }
       updateHud();
+      break;
+
+    case 'garbage':
+      if (!state.duel.active || state.duel.rules !== 'attack' || engine.gameOver) break;
+      if (engine.enqueueGarbage(msg.lines, msg.hole) > 0) {
+        sfx.garbage();
+        vibrate(18);
+        updateHud();
+        showToast(`⚠ ВХОДЯЩИЙ МУСОР +${msg.lines}`, 1100);
+      }
       break;
 
     case 'opponent_topped_out':
@@ -3357,11 +3523,12 @@ $('btn-poster-primary').addEventListener('click', () => {
   if (state.posterMode === 'pause') {
     resumeGame();
   } else if (state.posterMode === 'duel_end') {
-    if (state.duel.kind === 'room') {
+    if (state.duel.kind === 'room' || state.duel.kind === 'bot') {
       if (state.duel.rematchSent || state.duel.opponentLeftAfterEnd) return;
       state.duel.rematchSent = true;
       $('btn-poster-primary').disabled = true;
-      $('btn-poster-primary-text').textContent = 'Ожидаем соперника...';
+      $('btn-poster-primary-text').textContent =
+        state.duel.kind === 'bot' ? 'Запускаем реванш...' : 'Ожидаем соперника...';
       net.sendWs({ type: 'rematch' });
     } else {
       net.sendWs({ type: 'leave_room' });

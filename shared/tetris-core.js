@@ -2,6 +2,7 @@ export const BOARD_WIDTH = 10;
 export const BOARD_HEIGHT = 20;
 
 export const PIECE_TYPES = ['I', 'O', 'T', 'S', 'Z', 'J', 'L'];
+export const GARBAGE_CELL = 'G';
 
 export const PIECE_COLORS = {
   I: '#0a9fc4',
@@ -10,7 +11,8 @@ export const PIECE_COLORS = {
   S: '#178a45',
   Z: '#d9291c',
   J: '#1d3fd6',
-  L: '#f27a12'
+  L: '#f27a12',
+  G: '#8f8878'
 };
 
 // Piece matrices in spawn orientation (rotation 0)
@@ -77,11 +79,21 @@ const I_KICKS = {
 
 // Classic Nintendo line scoring: 40 / 100 / 300 / 1200 * (level + 1)
 // Guideline drop scoring: Soft Drop = +1 pt/cell, Hard Drop = +2 pts/cell
+// Guideline 1v1 garbage attack table: 1->0, 2->1, 3->2, 4->4 rows
 export const LINE_CLEAR_POINTS = [0, 40, 100, 300, 1200];
+export const GARBAGE_SENT_TABLE = [0, 0, 1, 2, 4];
+export const MAX_PENDING_GARBAGE = 16;
+export const MAX_GARBAGE_INSERT_PER_LOCK = 6;
 export const HARD_DROP_POINTS_PER_CELL = 2;
 export const LOCK_DELAY_MS = 450;
 export const MAX_LOCK_RESETS = 8;
 export const MAX_GROUNDED_MS = 1600;
+
+export function calculateGarbageSent(linesCleared) {
+  const ln = Math.max(0, Math.floor(Number(linesCleared) || 0));
+  if (ln <= 0) return 0;
+  return GARBAGE_SENT_TABLE[Math.min(4, ln)] || 0;
+}
 
 /**
  * Computes generous mathematical upper bound of legitimate score for a given number of cleared lines.
@@ -200,6 +212,7 @@ export class TetrisEngine {
     this.score = 0;
     this.lines = 0;
     this.level = 0;
+    this.pendingGarbage = [];
     this.gameOver = false;
     this.lastEvent = null;
 
@@ -305,6 +318,80 @@ export class TetrisEngine {
     return next ? { type: next.type, rot: next.rot } : null;
   }
 
+  getPendingGarbageCount() {
+    let total = 0;
+    for (const pkt of this.pendingGarbage) {
+      total += pkt.lines;
+    }
+    return total;
+  }
+
+  enqueueGarbage(lines, holeCol = null) {
+    const cleanLines = Math.max(0, Math.floor(Number(lines) || 0));
+    if (cleanLines <= 0 || this.gameOver) return 0;
+    const roomLeft = Math.max(0, MAX_PENDING_GARBAGE - this.getPendingGarbageCount());
+    const toAdd = Math.min(cleanLines, roomLeft);
+    if (toAdd <= 0) return 0;
+
+    const hole =
+      holeCol !== null && holeCol !== undefined && Number.isFinite(Number(holeCol))
+        ? Math.max(0, Math.min(BOARD_WIDTH - 1, Math.floor(Number(holeCol))))
+        : Math.floor(this.rng() * BOARD_WIDTH);
+    this.pendingGarbage.push({ lines: toAdd, hole });
+    return toAdd;
+  }
+
+  _cancelPendingGarbage(attackPower) {
+    let remaining = Math.max(0, Math.floor(Number(attackPower) || 0));
+    let cancelled = 0;
+    while (remaining > 0 && this.pendingGarbage.length > 0) {
+      const front = this.pendingGarbage[0];
+      const take = Math.min(remaining, front.lines);
+      front.lines -= take;
+      remaining -= take;
+      cancelled += take;
+      if (front.lines <= 0) {
+        this.pendingGarbage.shift();
+      }
+    }
+    return { cancelled, remaining };
+  }
+
+  _injectPendingGarbage(maxRows = MAX_GARBAGE_INSERT_PER_LOCK) {
+    let budget = Math.max(0, Math.floor(Number(maxRows) || 0));
+    const rowsToPush = [];
+    while (budget > 0 && this.pendingGarbage.length > 0) {
+      const front = this.pendingGarbage[0];
+      const take = Math.min(budget, front.lines);
+      for (let i = 0; i < take; i++) {
+        const row = Array(BOARD_WIDTH).fill(GARBAGE_CELL);
+        row[front.hole] = null;
+        rowsToPush.push(row);
+      }
+      front.lines -= take;
+      budget -= take;
+      if (front.lines <= 0) {
+        this.pendingGarbage.shift();
+      }
+    }
+
+    const inserted = rowsToPush.length;
+    if (inserted === 0) {
+      return { inserted: 0, pushedOutTop: false };
+    }
+
+    let pushedOutTop = false;
+    for (let y = 0; y < Math.min(inserted, BOARD_HEIGHT); y++) {
+      if (this.board[y].some((cell) => cell !== null)) {
+        pushedOutTop = true;
+        break;
+      }
+    }
+
+    this.board = [...this.board.slice(inserted), ...rowsToPush].slice(-BOARD_HEIGHT);
+    return { inserted, pushedOutTop };
+  }
+
   _collides(matrix, px, py) {
     for (let y = 0; y < matrix.length; y++) {
       for (let x = 0; x < matrix[y].length; x++) {
@@ -404,6 +491,10 @@ export class TetrisEngine {
         pointsGained: 0,
         clearedRows: [],
         rowDropOffsets: null,
+        garbageCancelled: 0,
+        garbageSent: 0,
+        garbageInserted: 0,
+        pendingGarbage: this.getPendingGarbageCount(),
         gameOver: this.gameOver
       };
     }
@@ -491,6 +582,10 @@ export class TetrisEngine {
         pointsGained: 0,
         clearedRows: [],
         rowDropOffsets: null,
+        garbageCancelled: 0,
+        garbageSent: 0,
+        garbageInserted: 0,
+        pendingGarbage: this.getPendingGarbageCount(),
         gameOver: this.gameOver
       };
     }
@@ -522,6 +617,10 @@ export class TetrisEngine {
         pointsGained: 0,
         clearedRows: [],
         rowDropOffsets: null,
+        garbageCancelled: 0,
+        garbageSent: 0,
+        garbageInserted: 0,
+        pendingGarbage: this.getPendingGarbageCount(),
         gameOver: true
       };
     }
@@ -556,22 +655,56 @@ export class TetrisEngine {
     }
 
     let pointsGained = 0;
+    let garbageCancelled = 0;
+    let garbageSent = 0;
+    let garbageInserted = 0;
+
     if (linesCleared > 0) {
       pointsGained = calculateLineScore(linesCleared, this.level);
       this.score += pointsGained;
       this.lines += linesCleared;
       this.level = Math.floor(this.lines / 10);
-      this.lastEvent = { type: 'clear', linesCleared, pointsGained, clearedRows };
+
+      const rawAttack = calculateGarbageSent(linesCleared);
+      if (rawAttack > 0) {
+        const cancelRes = this._cancelPendingGarbage(rawAttack);
+        garbageCancelled = cancelRes.cancelled;
+        garbageSent = cancelRes.remaining;
+      }
+      this.lastEvent = {
+        type: 'clear',
+        linesCleared,
+        pointsGained,
+        clearedRows,
+        garbageCancelled,
+        garbageSent
+      };
     } else {
-      this.lastEvent = { type: 'lock' };
+      if (this.pendingGarbage.length > 0) {
+        const inj = this._injectPendingGarbage(MAX_GARBAGE_INSERT_PER_LOCK);
+        garbageInserted = inj.inserted;
+        if (inj.pushedOutTop) {
+          this.gameOver = true;
+          this.lastEvent = { type: 'gameover' };
+        }
+      }
+      if (!this.gameOver) {
+        this.lastEvent = { type: 'lock', garbageInserted };
+      }
     }
 
-    this.spawnNext();
+    if (!this.gameOver) {
+      this.spawnNext();
+    }
     return {
       linesCleared,
       pointsGained,
       clearedRows,
       rowDropOffsets,
+      garbageCancelled,
+      garbageSent,
+      garbageInserted,
+      pendingGarbage: this.getPendingGarbageCount(),
       gameOver: this.gameOver
     };
   }
@@ -633,7 +766,11 @@ export class TetrisEngine {
     const cleanBoard = [];
     for (const row of snapshot.board) {
       if (!Array.isArray(row) || row.length !== BOARD_WIDTH) return false;
-      cleanBoard.push(row.map((cell) => (PIECE_TYPES.includes(cell) ? cell : null)));
+      cleanBoard.push(
+        row.map((cell) =>
+          PIECE_TYPES.includes(cell) || cell === GARBAGE_CELL ? cell : null
+        )
+      );
     }
 
     const cur = snapshot.current;

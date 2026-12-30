@@ -268,3 +268,62 @@ test('serializeSession and restoreSession preserve full active game state', () =
   assert.equal(b.current.rot, a.current.rot);
   assert.deepEqual(b.getNextPiece(), a.getNextPiece());
 });
+
+test('Attack mode garbage lines: 2/3/4 line clears send 1/2/4 rows, cancel incoming garbage, and inject 1-hole rows', async () => {
+  const { GARBAGE_CELL, calculateGarbageSent } = await import('./tetris-core.js');
+  const { TetrisBotPlayer } = await import('./bot-ai.js');
+
+  assert.equal(calculateGarbageSent(1), 0);
+  assert.equal(calculateGarbageSent(2), 1);
+  assert.equal(calculateGarbageSent(3), 2);
+  assert.equal(calculateGarbageSent(4), 4);
+
+  const engine = new TetrisEngine({ seed: 777 });
+  assert.equal(engine.enqueueGarbage(3, 4), 3);
+  assert.equal(engine.getPendingGarbageCount(), 3);
+
+  // Set up a 4-line Tetris clear -> 4 attack power cancels 3 pending garbage and sends 1 remaining!
+  engine.board = Array.from({ length: BOARD_HEIGHT }, () => Array(10).fill(null));
+  for (let y = BOARD_HEIGHT - 4; y < BOARD_HEIGHT; y++) {
+    for (let x = 0; x < 9; x++) {
+      engine.board[y][x] = 'J';
+    }
+  }
+  // Place vertical I piece in column 9
+  engine.current = {
+    type: 'I',
+    rot: 1,
+    x: 7,
+    y: BOARD_HEIGHT - 4,
+    matrix: [
+      [0, 0, 1, 0],
+      [0, 0, 1, 0],
+      [0, 0, 1, 0],
+      [0, 0, 1, 0]
+    ]
+  };
+  const clearRes = engine.lockCurrent();
+  assert.equal(clearRes.linesCleared, 4);
+  assert.equal(clearRes.garbageCancelled, 3);
+  assert.equal(clearRes.garbageSent, 1);
+  assert.equal(clearRes.garbageInserted, 0);
+  assert.equal(engine.getPendingGarbageCount(), 0);
+
+  // Now enqueue 2 garbage lines with hole at col 6 and lock a piece without clearing lines -> 2 gray rows rise!
+  engine.enqueueGarbage(2, 6);
+  const dropRes = engine.hardDrop();
+  assert.equal(dropRes.linesCleared, 0);
+  assert.equal(dropRes.garbageInserted, 2);
+  assert.equal(engine.getPendingGarbageCount(), 0);
+  for (const row of [engine.board[BOARD_HEIGHT - 2], engine.board[BOARD_HEIGHT - 1]]) {
+    assert.equal(row[6], null);
+    assert.equal(row.filter((c) => c === GARBAGE_CELL).length, 9);
+  }
+
+  // Adaptive Bot AI clears lines and scores points smoothly without crashing
+  const bot = new TetrisBotPlayer({ seed: 1234, playerMmr: 1150, rules: 'attack', speedScale: 0.05 });
+  for (let i = 0; i < 120 && !bot.engine.gameOver; i++) {
+    bot.step(40);
+  }
+  assert.ok(bot.engine.score > 0);
+});

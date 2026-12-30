@@ -59,7 +59,8 @@ export function createAppServer(options = {}) {
     reconnectGraceMs: options.reconnectGraceMs ?? 15000,
     waitingRoomTtlMs: options.waitingRoomTtlMs ?? 5 * 60 * 1000,
     finishedRoomTtlMs: options.finishedRoomTtlMs ?? 2 * 60 * 1000,
-    countdownMs: options.countdownMs ?? 3000
+    countdownMs: options.countdownMs ?? 3000,
+    botSpeedScale: options.botSpeedScale ?? 1
   });
 
   const app = express();
@@ -364,14 +365,20 @@ export function createAppServer(options = {}) {
 
       switch (msg.type) {
         case 'find_ranked':
-          matchmaker.enqueueRanked(client);
+          matchmaker.enqueueRanked(client, msg.rules);
+          break;
+        case 'start_bot_duel':
+          matchmaker.startBotDuel(client, msg.rules);
           break;
         case 'cancel_queue':
           matchmaker.leaveRankedQueue(client);
           ws.send(JSON.stringify({ type: 'queue_cancelled' }));
           break;
         case 'create_room':
-          matchmaker.createPrivateRoom(client);
+          matchmaker.createPrivateRoom(client, msg.rules);
+          break;
+        case 'set_room_rules':
+          matchmaker.setPrivateRoomRules(client, msg.rules);
           break;
         case 'join_room':
           matchmaker.joinPrivateRoom(client, msg.code);
@@ -381,6 +388,9 @@ export function createAppServer(options = {}) {
           break;
         case 'state':
           matchmaker.handleState(client, msg);
+          break;
+        case 'attack':
+          matchmaker.handleAttack(client, msg);
           break;
         case 'game_over':
           matchmaker.handleGameOver(client, msg);
