@@ -1,6 +1,10 @@
 import { getAllowedMmrGap } from './elo.js';
 import { computeMaxPlausibleScore } from '../shared/tetris-core.js';
-import { TetrisBotPlayer, calibrateBotProfile } from '../shared/bot-ai.js';
+import {
+  TetrisBotPlayer,
+  calibrateBotProfile,
+  normalizeBotDifficulty
+} from '../shared/bot-ai.js';
 
 const MAX_LINES_STEP_PER_PACKET = 24;
 
@@ -235,18 +239,20 @@ export class Matchmaker {
     }
   }
 
-  startBotDuel(client, rawRules = 'race') {
+  startBotDuel(client, rawRules = 'race', rawDifficulty = 'match') {
     const fresh = this.store.publicUser(this.store.getUserById(client.user.id));
     if (fresh) client.user = fresh;
 
     const rules = normalizeDuelRules(rawRules);
+    const botDifficulty = normalizeBotDifficulty(rawDifficulty);
     this.leaveRankedQueue(client);
     this.leaveRoom(client, true);
 
     const room = this._createRoom('bot', rules);
+    room.botDifficulty = botDifficulty;
     this._addPlayer(room, client);
 
-    const botProfile = calibrateBotProfile(client.user.mmr || 1000);
+    const botProfile = calibrateBotProfile(client.user.mmr || 1000, botDifficulty);
     const botId = -1;
     room.seriesWins.set(botId, 0);
     room.players.push({
@@ -391,6 +397,7 @@ export class Matchmaker {
       countdownTimer: null,
       waitingTimer: null,
       finishedTimer: null,
+      botDifficulty: 'match',
       botPlayer: null,
       botTimer: null
     };
@@ -464,12 +471,14 @@ export class Matchmaker {
       const humanSlot = room.players.find((p) => !p.isBot);
       const botSlot = room.players.find((p) => p.isBot);
       if (humanSlot && botSlot) {
-        const botProfile = calibrateBotProfile(humanSlot.mmr || 1000);
+        const diff = room.botDifficulty || 'match';
+        const botProfile = calibrateBotProfile(humanSlot.mmr || 1000, diff);
         botSlot.displayName = botProfile.displayName;
         botSlot.mmr = botProfile.botMmr;
         room.botPlayer = new TetrisBotPlayer({
           seed: room.seed,
           playerMmr: humanSlot.mmr || 1000,
+          difficulty: diff,
           rules: room.rules,
           speedScale: this.botSpeedScale
         });
@@ -660,9 +669,10 @@ export class Matchmaker {
   _deliverValidatedGarbage(room, self, opponent, rawCount) {
     if (room.rules !== 'attack' || !opponent || opponent.toppedOut) return false;
     const count = Math.floor(Number(rawCount) || 0);
-    if (count < 1 || count > 4) return false;
-    // Mathematical anti-cheat invariant: 1 cleared line can generate at most 1 garbage row (4->4, 3->2, 2->1)
-    if (self.totalGarbageSent + count > self.lines) {
+    // Max single-lock attack: 4 (Tetris) + 4 (max combo streak) = 8 rows
+    if (count < 1 || count > 8) return false;
+    // Mathematical anti-cheat invariant: with combo bonuses, cumulative garbage sent never exceeds 2x cleared lines
+    if (self.totalGarbageSent + count > self.lines * 2) {
       return false;
     }
     self.totalGarbageSent += count;
@@ -872,6 +882,7 @@ export class Matchmaker {
 
     const result = this.store.recordDuelMatch({
       kind: room.kind,
+      rules: room.rules,
       roomCode: room.code,
       p1: { userId: p1.userId, score: p1.score, lines: p1.lines, level: p1.level },
       p2: { userId: p2.userId, score: p2.score, lines: p2.lines, level: p2.level },

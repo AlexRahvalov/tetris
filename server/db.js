@@ -77,6 +77,11 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH) {
     db.exec("ALTER TABLE users ADD COLUMN auth_provider TEXT NOT NULL DEFAULT 'telegram';");
   }
 
+  const matchCols = db.prepare('PRAGMA table_info(matches)').all();
+  if (!matchCols.some((c) => c.name === 'rules')) {
+    db.exec("ALTER TABLE matches ADD COLUMN rules TEXT NOT NULL DEFAULT 'race';");
+  }
+
   function publicUser(row) {
     if (!row) return null;
     const rawExtId = String(row.telegram_id || '');
@@ -417,7 +422,15 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH) {
    * Records a finished 1v1 duel. Updates Elo MMR ONLY when kind === 'ranked'.
    * Also updates personal best_score if a player achieved a new high score during the duel!
    */
-  function recordDuelMatch({ kind, roomCode = null, p1, p2, winnerUserId = null, reason = 'normal' }) {
+  function recordDuelMatch({
+    kind,
+    rules = 'race',
+    roomCode = null,
+    p1,
+    p2,
+    winnerUserId = null,
+    reason = 'normal'
+  }) {
     const u1 = getUserById(p1.userId);
     const u2 = getUserById(p2.userId);
     if (!u1 || !u2) return { delta1: 0, delta2: 0, u1: null, u2: null };
@@ -479,14 +492,16 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH) {
       );
     }
 
+    const cleanRules = rules === 'attack' ? 'attack' : 'race';
     db.prepare(
       `INSERT INTO matches (
-        kind, room_code, p1_id, p2_id, winner_id,
+        kind, rules, room_code, p1_id, p2_id, winner_id,
         p1_score, p2_score, p1_lines, p2_lines,
         p1_mmr_delta, p2_mmr_delta, reason, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       kind,
+      cleanRules,
       roomCode,
       u1.id,
       u2.id,
@@ -572,6 +587,7 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH) {
       return {
         id: m.id,
         kind: m.kind,
+        rules: m.rules === 'attack' ? 'attack' : 'race',
         outcome,
         yourScore: isP1 ? m.p1_score : m.p2_score,
         yourLines: isP1 ? m.p1_lines : m.p2_lines,

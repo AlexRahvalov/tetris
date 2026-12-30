@@ -35,6 +35,11 @@ function createHarness(overrides = {}) {
       engine.hardDrop();
       log.push('hard_drop');
     },
+    onHold: () => {
+      if (engine.hold()) {
+        log.push('hold');
+      }
+    },
     ...overrides
   });
 
@@ -260,5 +265,27 @@ test('explicit 90-degree turn from horizontal to downward switches to soft drop 
   // Release quickly after steep downward travel -> still NO hard drop
   recognizer.pointerUp({ pointerId: 1, x: 133, y: 200, time: 90 });
   assert.equal(log.includes('hard_drop'), false);
+});
+
+test('upward vertical swipe (>= 34dp) triggers Hold once and respects holdSwipeUpEnabled toggle', () => {
+  const { engine, recognizer, log } = createHarness();
+  const initialType = engine.current.type;
+
+  recognizer.pointerDown({ pointerId: 1, x: 150, y: 260, time: 0 });
+  recognizer.pointerMove({ pointerId: 1, x: 151, y: 240, time: 25 });
+  recognizer.pointerMove({ pointerId: 1, x: 152, y: 218, time: 50 }); // -42dp upward
+  recognizer.pointerUp({ pointerId: 1, x: 152, y: 205, time: 70 });
+
+  assert.deepEqual(log, ['hold']);
+  assert.equal(engine.getHoldPiece()?.type, initialType);
+
+  // Lock piece so Hold is available again, then disable holdSwipeUpEnabled -> swipe up must do nothing
+  engine.hardDrop();
+  log.length = 0;
+  recognizer.updateConfig({ holdSwipeUpEnabled: false });
+  recognizer.pointerDown({ pointerId: 2, x: 150, y: 260, time: 100 });
+  recognizer.pointerMove({ pointerId: 2, x: 150, y: 210, time: 140 });
+  recognizer.pointerUp({ pointerId: 2, x: 150, y: 200, time: 160 });
+  assert.deepEqual(log, []);
 });
 

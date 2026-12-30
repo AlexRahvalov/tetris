@@ -372,3 +372,58 @@ test('Hold piece pocket (TetrisEngine.hold): 1 swap per lock, pulls Next on firs
   assert.deepEqual(engine.getHoldPiece(), { type: thirdType, rot: thirdSpawnRot });
   assert.equal(engine.canHold(), false);
 });
+
+test('Combo streak awards 50 * combo * (level + 1) bonus points and sends extra garbage rows on consecutive clears', () => {
+  const engine = new TetrisEngine({ seed: 555 });
+  engine.board = Array.from({ length: BOARD_HEIGHT }, () => Array(10).fill(null));
+
+  const clearOneLineWithI = () => {
+    for (let x = 0; x < 6; x++) {
+      engine.board[BOARD_HEIGHT - 1][x] = 'L';
+    }
+    engine.current = {
+      type: 'I',
+      rot: 0,
+      spawnRot: 0,
+      x: 6,
+      y: BOARD_HEIGHT - 2,
+      matrix: [
+        [0, 0, 0, 0],
+        [1, 1, 1, 1],
+        [0, 0, 0, 0],
+        [0, 0, 0, 0]
+      ]
+    };
+    return engine.lockCurrent();
+  };
+
+  // 1st single line clear -> combo = 0 (no combo bonus yet: 40 pts, 0 garbage)
+  const c0 = clearOneLineWithI();
+  assert.equal(c0.linesCleared, 1);
+  assert.equal(c0.combo, 0);
+  assert.equal(c0.pointsGained, 40);
+  assert.equal(c0.garbageSent, 0);
+
+  // 2nd consecutive single line clear -> combo = 1 (КОМБО x2: 40 + 50 = 90 pts, +1 combo garbage row!)
+  const c1 = clearOneLineWithI();
+  assert.equal(c1.combo, 1);
+  assert.equal(c1.pointsGained, 90);
+  assert.equal(c1.garbageSent, 1);
+
+  // 3rd consecutive single line clear -> combo = 2 (КОМБО x3: 40 + 100 = 140 pts, +1 combo garbage row!)
+  const c2 = clearOneLineWithI();
+  assert.equal(c2.combo, 2);
+  assert.equal(c2.pointsGained, 140);
+  assert.equal(c2.garbageSent, 1);
+
+  // 4th consecutive single line clear -> combo = 3 (КОМБО x4: 40 + 150 = 190 pts, +2 combo garbage rows!)
+  const c3 = clearOneLineWithI();
+  assert.equal(c3.combo, 3);
+  assert.equal(c3.pointsGained, 190);
+  assert.equal(c3.garbageSent, 2);
+
+  // Locking a piece with 0 cleared lines resets combo back to -1
+  const nonClear = engine.hardDrop();
+  assert.equal(nonClear.linesCleared, 0);
+  assert.equal(engine.combo, -1);
+});

@@ -395,11 +395,12 @@
 
                 <div class="desktop-keys-card" aria-label="Управление с клавиатуры">
                   <span class="rail-label">Клавиатура</span>
-                  <div class="desktop-key-row"><kbd>← →</kbd><span>Сдвиг</span></div>
-                  <div class="desktop-key-row"><kbd>↑ / W</kbd><span>Поворот</span></div>
-                  <div class="desktop-key-row"><kbd>↓ / S</kbd><span>Мягко</span></div>
-                  <div class="desktop-key-row"><kbd>Space</kbd><span>Сброс</span></div>
-                  <div class="desktop-key-row"><kbd>C / Shift</kbd><span>Удерж.</span></div>
+                  <div class="desktop-key-row"><kbd id="dkbd-move">← →</kbd><span>Сдвиг</span></div>
+                  <div class="desktop-key-row"><kbd id="dkbd-rotate">↑</kbd><span>Поворот</span></div>
+                  <div class="desktop-key-row"><kbd id="dkbd-soft">↓</kbd><span>Мягко</span></div>
+                  <div class="desktop-key-row"><kbd id="dkbd-drop">Пробел</kbd><span>Сброс</span></div>
+                  <div class="desktop-key-row"><kbd id="dkbd-hold">C</kbd><span>Удерж.</span></div>
+                  <div class="desktop-key-row"><kbd id="dkbd-pause">P</kbd><span>Пауза</span></div>
                 </div>
               </div>
             </aside>
@@ -674,6 +675,23 @@
                     </p>
                   </div>
 
+                  <!-- Switch: Swipe Up Hold -->
+                  <button
+                    id="btn-toggle-swipe-hold"
+                    type="button"
+                    role="switch"
+                    aria-checked="true"
+                    class="switch-row"
+                  >
+                    <span class="row-copy">
+                      <span class="row-title">Свайп вверх — Удержание</span>
+                      <span class="row-note">Короткий свайп вверх откладывает фигуру в карман</span>
+                    </span>
+                    <span aria-hidden="true" class="tetris-switch">
+                      <span class="tetris-switch-thumb"></span>
+                    </span>
+                  </button>
+
                   <!-- Switch: On-screen buttons -->
                   <button
                     id="btn-toggle-buttons"
@@ -689,6 +707,32 @@
                     <span aria-hidden="true" class="tetris-switch">
                       <span class="tetris-switch-thumb"></span>
                     </span>
+                  </button>
+                </div>
+              </section>
+
+              <!-- Group: Клавиатура (Web / Desktop Keybindings) -->
+              <section
+                id="settings-keyboard-group"
+                aria-label="Клавиатура"
+                class="settings-group"
+              >
+                <h2 class="settings-group-title">
+                  <span aria-hidden="true" class="group-square sq-green"></span>
+                  <span>Клавиатура</span>
+                </h2>
+                <p id="keyboard-bind-hint" class="seg-note keybind-top-note">
+                  Нажмите на действие, чтобы назначить свою клавишу (Esc — отмена)
+                </p>
+                <div id="keyboard-bindings-list" class="settings-group-body keybindings-list"></div>
+                <div class="keybind-reset-wrap">
+                  <button
+                    id="btn-reset-keybindings"
+                    type="button"
+                    class="sheet-outline-btn keybind-reset-btn"
+                  >
+                    <span>Сбросить клавиши по умолчанию</span>
+                    <span aria-hidden="true">↺</span>
                   </button>
                 </div>
               </section>
@@ -829,7 +873,7 @@
                       <span class="row-title">Версия</span>
                     </span>
                     <span class="value-row-right">
-                      <span id="app-version">v0.3.0-dev.6</span>
+                      <span id="app-version">v0.3.0-dev.7</span>
                     </span>
                   </div>
                 </div>
@@ -1025,6 +1069,17 @@
               Подключаемся к серверу авторизации...
             </div>
 
+            <!-- QR Code Login Card for Web / Desktop -->
+            <div id="auth-qr-card" class="auth-qr-card hidden">
+              <div id="auth-qr-svg" class="auth-qr-svg" aria-hidden="true"></div>
+              <div class="auth-qr-copy">
+                <strong class="auth-qr-title">Вход по QR-коду с телефона</strong>
+                <span class="auth-qr-desc">
+                  Наведите камеру смартфона, нажмите «Start» в Telegram — браузер войдёт автоматически
+                </span>
+              </div>
+            </div>
+
             <!-- [VIBE AUTH TEMPORARILY COMMENTED OUT] Copyable Vibe code box
             <button id="btn-auth-copy-code" type="button" class="auth-code-box hidden">
               <span class="auth-code-meta">Код для бота @my_supper_tetriss_bot (нажмите, чтобы скопировать)</span>
@@ -1127,6 +1182,48 @@
             </div>
 
             <div id="lobby-hint" class="updates-status"></div>
+
+            <!-- Bot Difficulty Selector (shown during Ranked Search for instant Bot Training) -->
+            <div id="lobby-bot-diff-wrap" class="lobby-bot-diff-box hidden">
+              <div class="seg-header">
+                <span id="lbl-bot-diff" class="seg-title">Сложность бота</span>
+                <span id="lobby-bot-diff-tech" class="seg-tech">Под ваш рейтинг</span>
+              </div>
+              <div
+                id="seg-bot-diff"
+                class="seg-grid"
+                role="radiogroup"
+                aria-labelledby="lbl-bot-diff"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  class="seg-btn"
+                  aria-checked="false"
+                  data-bot-diff="easy"
+                >
+                  Лёгкий
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  class="seg-btn active"
+                  aria-checked="true"
+                  data-bot-diff="match"
+                >
+                  Мой уровень
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  class="seg-btn"
+                  aria-checked="false"
+                  data-bot-diff="master"
+                >
+                  Мастер
+                </button>
+              </div>
+            </div>
 
             <button id="btn-lobby-secondary" type="button" class="sheet-outline-btn hidden">
               <span id="btn-lobby-secondary-text">Скопировать код</span>

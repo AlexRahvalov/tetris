@@ -963,3 +963,57 @@ test('GET /api/updates/check resolves directly to the highest SemVer release wit
     await srv.close();
   }
 });
+
+test('Bot difficulty tiers (easy / master) and match rules (attack / race) persist in player profile history', async () => {
+  const srv = await startTestServer({ botSpeedScale: 0.05 });
+  try {
+    const u1 = srv.store.upsertTelegramUser({ id: '951', first_name: 'Илья' });
+    const u2 = srv.store.upsertTelegramUser({ id: '952', first_name: 'Павел' });
+    const t1 = srv.store.createSession(u1.id);
+
+    const c1 = connectWsClient(srv.wsUrl, t1);
+    await c1.waitFor('connected');
+
+    // Launch Master difficulty bot (1450 MMR)
+    c1.send({ type: 'start_bot_duel', rules: 'race', difficulty: 'master' });
+    const masterStart = await c1.waitFor('match_start');
+    assert.equal(masterStart.kind, 'bot');
+    assert.match(masterStart.opponent.displayName, /Мастер \(1450\)/);
+    c1.send({ type: 'leave_room' });
+
+    // Launch Easy difficulty bot (800 MMR)
+    c1.send({ type: 'start_bot_duel', rules: 'attack', difficulty: 'easy' });
+    const easyStart = await c1.waitFor('match_start');
+    assert.match(easyStart.opponent.displayName, /Лёгкий \(800\)/);
+    c1.send({ type: 'leave_room' });
+
+    // Record one attack duel and one race duel -> verify profile returns exact rules tags
+    srv.store.recordDuelMatch({
+      kind: 'ranked',
+      rules: 'attack',
+      p1: { userId: u1.id, score: 1200, lines: 8, level: 0 },
+      p2: { userId: u2.id, score: 1500, lines: 9, level: 0 },
+      winnerUserId: u1.id,
+      reason: 'knockout'
+    });
+    srv.store.recordDuelMatch({
+      kind: 'room',
+      rules: 'race',
+      roomCode: '7788',
+      p1: { userId: u1.id, score: 2200, lines: 14, level: 1 },
+      p2: { userId: u2.id, score: 1800, lines: 12, level: 1 },
+      winnerUserId: u1.id,
+      reason: 'ahead_on_topout'
+    });
+
+    const profResp = await fetch(`${srv.baseUrl}/api/users/${u1.id}/profile`);
+    const { profile } = await profResp.json();
+    assert.equal(profile.recentMatches.length, 2);
+    assert.equal(profile.recentMatches[0].rules, 'race');
+    assert.equal(profile.recentMatches[1].rules, 'attack');
+
+    c1.ws.close();
+  } finally {
+    await srv.close();
+  }
+});

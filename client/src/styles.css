@@ -543,6 +543,54 @@ html.is-vibe-miniapp #app {
   gap: 12px;
 }
 
+.auth-qr-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px;
+  border: 2px solid var(--ink);
+  background: var(--field);
+}
+
+.auth-qr-svg {
+  width: 118px;
+  height: 118px;
+  flex-shrink: 0;
+  border: 2px solid var(--ink);
+  background: #fffef9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.auth-qr-svg svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.auth-qr-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.auth-qr-title {
+  font-family: var(--font-poster);
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1.05;
+  color: var(--ink);
+}
+
+.auth-qr-desc {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
 .auth-code-box {
   display: flex;
   flex-direction: column;
@@ -1760,6 +1808,95 @@ button.value-row:active {
   background: var(--switch-thumb-on);
 }
 
+/* Custom Web Keyboard Keybinding Rows in Settings */
+.keybind-top-note {
+  margin: 10px 0 6px;
+}
+
+.keybindings-list {
+  margin-top: 2px;
+}
+
+.keybind-row {
+  display: flex;
+  width: 100%;
+  min-height: 54px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 4px;
+  text-align: left;
+  transition: background-color 140ms var(--ease-out-strong);
+}
+
+.keybind-row:active {
+  background: var(--shade);
+}
+
+.keybind-row.is-listening {
+  background: var(--blue-soft);
+}
+
+.keybind-action-label {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ink);
+}
+
+.keybind-badge {
+  min-width: 74px;
+  height: 36px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--ink);
+  background: var(--field);
+  font-family: var(--font-poster);
+  font-size: 21px;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--ink);
+  flex-shrink: 0;
+}
+
+.keybind-row.is-listening .keybind-badge {
+  border-color: var(--piece-j);
+  background: var(--piece-j);
+  color: #ffffff;
+}
+
+.keybind-reset-wrap {
+  margin-top: 12px;
+}
+
+.keybind-reset-btn {
+  font-size: 21px;
+}
+
+.lobby-bot-diff-box {
+  padding-top: 4px;
+}
+
+.profile-rules-tag {
+  display: inline-block;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  background: var(--shade);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  color: var(--ink);
+  vertical-align: 1px;
+}
+
+.profile-rules-tag.is-attack {
+  border-color: var(--piece-z);
+  background: var(--red-soft);
+  color: var(--red-ink);
+}
+
 /* System Value Rows */
 .value-row {
   display: flex;
@@ -2541,6 +2678,7 @@ button.value-row:disabled {
   .back-footer-btn:hover,
   .sheet-cancel-btn:hover,
   .switch-row:hover,
+  .keybind-row:not(.is-listening):hover,
   button.value-row:not(:disabled):hover {
     background: var(--shade);
   }

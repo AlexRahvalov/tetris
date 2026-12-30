@@ -79,9 +79,10 @@ const I_KICKS = {
 
 // Classic Nintendo line scoring: 40 / 100 / 300 / 1200 * (level + 1)
 // Guideline drop scoring: Soft Drop = +1 pt/cell, Hard Drop = +2 pts/cell
-// Guideline 1v1 garbage attack table: 1->0, 2->1, 3->2, 4->4 rows
+// Guideline 1v1 garbage attack table: 1->0, 2->1, 3->2, 4->4 rows + Combo streak bonus
 export const LINE_CLEAR_POINTS = [0, 40, 100, 300, 1200];
 export const GARBAGE_SENT_TABLE = [0, 0, 1, 2, 4];
+export const COMBO_GARBAGE_TABLE = [0, 1, 1, 2, 2, 3, 3, 4];
 export const MAX_PENDING_GARBAGE = 16;
 export const MAX_GARBAGE_INSERT_PER_LOCK = 6;
 export const HARD_DROP_POINTS_PER_CELL = 2;
@@ -95,6 +96,18 @@ export function calculateGarbageSent(linesCleared) {
   return GARBAGE_SENT_TABLE[Math.min(4, ln)] || 0;
 }
 
+export function calculateComboGarbage(comboIndex) {
+  const c = Math.floor(Number(comboIndex) || 0);
+  if (c <= 0) return 0;
+  return COMBO_GARBAGE_TABLE[Math.min(COMBO_GARBAGE_TABLE.length - 1, c)] || 0;
+}
+
+export function calculateComboScore(comboIndex, level = 0) {
+  const c = Math.floor(Number(comboIndex) || 0);
+  if (c <= 0) return 0;
+  return 50 * c * (Math.max(0, Math.floor(Number(level) || 0)) + 1);
+}
+
 /**
  * Computes generous mathematical upper bound of legitimate score for a given number of cleared lines.
  */
@@ -105,8 +118,8 @@ export function computeMaxPlausibleScore(totalLines) {
   let lv = 0;
   while (remaining > 0) {
     const chunk = Math.min(10, remaining);
-    // Max line score per line is 1200 / 4 = 300 * (lv + 1), plus generous drop margin per line
-    maxScore += chunk * (300 * (lv + 1) + 120);
+    // Max line + combo streak + drop score margin per cleared line
+    maxScore += chunk * (650 * (lv + 1) + 160);
     remaining -= chunk;
     lv++;
   }
@@ -214,6 +227,7 @@ export class TetrisEngine {
     this.score = 0;
     this.lines = 0;
     this.level = 0;
+    this.combo = -1;
     this.pendingGarbage = [];
     this.gameOver = false;
     this.lastEvent = null;
@@ -529,6 +543,8 @@ export class TetrisEngine {
         trail: null,
         linesCleared: 0,
         pointsGained: 0,
+        combo: 0,
+        comboGarbage: 0,
         clearedRows: [],
         rowDropOffsets: null,
         garbageCancelled: 0,
@@ -620,6 +636,8 @@ export class TetrisEngine {
       return {
         linesCleared: 0,
         pointsGained: 0,
+        combo: 0,
+        comboGarbage: 0,
         clearedRows: [],
         rowDropOffsets: null,
         garbageCancelled: 0,
@@ -655,6 +673,8 @@ export class TetrisEngine {
       return {
         linesCleared: 0,
         pointsGained: 0,
+        combo: 0,
+        comboGarbage: 0,
         clearedRows: [],
         rowDropOffsets: null,
         garbageCancelled: 0,
@@ -695,17 +715,23 @@ export class TetrisEngine {
     }
 
     let pointsGained = 0;
+    let activeCombo = 0;
+    let comboGarbage = 0;
     let garbageCancelled = 0;
     let garbageSent = 0;
     let garbageInserted = 0;
 
     if (linesCleared > 0) {
-      pointsGained = calculateLineScore(linesCleared, this.level);
+      this.combo += 1;
+      activeCombo = Math.max(0, this.combo);
+      const comboBonusPts = calculateComboScore(activeCombo, this.level);
+      pointsGained = calculateLineScore(linesCleared, this.level) + comboBonusPts;
       this.score += pointsGained;
       this.lines += linesCleared;
       this.level = Math.floor(this.lines / 10);
 
-      const rawAttack = calculateGarbageSent(linesCleared);
+      comboGarbage = calculateComboGarbage(activeCombo);
+      const rawAttack = calculateGarbageSent(linesCleared) + comboGarbage;
       if (rawAttack > 0) {
         const cancelRes = this._cancelPendingGarbage(rawAttack);
         garbageCancelled = cancelRes.cancelled;
@@ -715,11 +741,14 @@ export class TetrisEngine {
         type: 'clear',
         linesCleared,
         pointsGained,
+        combo: activeCombo,
+        comboGarbage,
         clearedRows,
         garbageCancelled,
         garbageSent
       };
     } else {
+      this.combo = -1;
       if (this.pendingGarbage.length > 0) {
         const inj = this._injectPendingGarbage(MAX_GARBAGE_INSERT_PER_LOCK);
         garbageInserted = inj.inserted;
@@ -740,6 +769,8 @@ export class TetrisEngine {
     return {
       linesCleared,
       pointsGained,
+      combo: activeCombo,
+      comboGarbage,
       clearedRows,
       rowDropOffsets,
       garbageCancelled,
@@ -797,6 +828,7 @@ export class TetrisEngine {
       },
       holdPiece: this.holdPiece ? { type: this.holdPiece.type, rot: this.holdPiece.rot } : null,
       holdUsed: Boolean(this.holdUsed),
+      combo: this.combo,
       score: this.score,
       lines: this.lines,
       level: this.level
@@ -858,6 +890,7 @@ export class TetrisEngine {
     this.score = Math.max(0, Math.floor(Number(snapshot.score) || 0));
     this.lines = Math.max(0, Math.floor(Number(snapshot.lines) || 0));
     this.level = Math.max(0, Math.floor(Number(snapshot.level) ?? Math.floor(this.lines / 10)));
+    this.combo = Number.isInteger(snapshot.combo) ? Math.max(-1, snapshot.combo) : -1;
     this.gameOver = false;
     this.lastEvent = null;
     this.pieceSeq++;

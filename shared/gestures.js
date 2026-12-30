@@ -9,6 +9,8 @@ export const DEFAULT_GESTURE_CONFIG = {
   hardDropMinDistanceDp: 38,
   hardDropMinVelocityDpPerSec: 500,
   hardDropMaxDurationMs: 260,
+  holdSwipeUpEnabled: true,
+  holdSwipeMinDistanceDp: 34,
   directionSwitchDp: 24,
   softDropMinDistanceDp: 20,
   softDropHoldMs: 155,
@@ -240,6 +242,8 @@ export class GestureRecognizer {
             t.verticalMode = 'pending';
             this._schedulePendingSoftCheck(t, Math.max(25, this.config.softDropHoldMs - elapsed));
           }
+        } else if (totalDy < 0) {
+          t.verticalMode = 'up';
         }
       }
     } else if (t.axis === 'x') {
@@ -259,10 +263,10 @@ export class GestureRecognizer {
     } else if (t.axis === 'y') {
       const turnDx = x - t.turnOriginX;
       const turnDy = y - t.turnOriginY;
-      // Rescue curved one-handed thumb sweeps that dipped slightly downward in the first ~13dp
+      // Rescue curved one-handed thumb sweeps that dipped slightly downward/upward in the first ~13dp
       // before sweeping sideways: immediately reclassify as horizontal!
       if (
-        t.verticalMode === 'pending' &&
+        (t.verticalMode === 'pending' || (t.verticalMode === 'up' && !t.didAction)) &&
         Math.abs(totalDx) >= 16 &&
         Math.abs(totalDx) >= Math.abs(totalDy) * 1.05
       ) {
@@ -355,6 +359,18 @@ export class GestureRecognizer {
         ) {
           this._enterSoftDropMode(y);
         }
+      } else if (
+        t.verticalMode === 'up' &&
+        !t.didAction &&
+        !t.hadHorizontalMove &&
+        this.config.holdSwipeUpEnabled !== false &&
+        typeof this.hooks.onHold === 'function'
+      ) {
+        const minHoldUp = this.config.holdSwipeMinDistanceDp ?? 34;
+        if (-totalDy >= minHoldUp && Math.abs(totalDy) >= Math.abs(totalDx) * 1.35) {
+          t.didAction = true;
+          this.hooks.onHold();
+        }
       } else if (t.verticalMode === 'soft') {
         while (y - t.anchorY >= stepY) {
           if (!this._checkPieceStillSame()) return;
@@ -421,6 +437,21 @@ export class GestureRecognizer {
       if (vel >= this.config.hardDropMinVelocityDpPerSec) {
         this.hooks.onHardDrop();
       }
+      return;
+    }
+
+    // Fast single-frame upward swipe -> Hold piece (if not already fired during pointerMove)
+    if (
+      t.axis === 'y' &&
+      t.verticalMode === 'up' &&
+      !t.hadHorizontalMove &&
+      !t.didAction &&
+      this.config.holdSwipeUpEnabled !== false &&
+      typeof this.hooks.onHold === 'function' &&
+      -totalDy >= (this.config.holdSwipeMinDistanceDp ?? 34) &&
+      Math.abs(totalDy) >= Math.abs(totalDx) * 1.35
+    ) {
+      this.hooks.onHold();
     }
   }
 

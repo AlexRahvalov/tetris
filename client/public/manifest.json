@@ -1,11 +1,11 @@
 {
-  "name": "Тетрис",
+  "name": "Тетрис — Классика и Онлайн 1×1",
   "short_name": "Тетрис",
   "start_url": ".",
   "display": "standalone",
-  "orientation": "portrait",
-  "background_color": "#f2eee4",
-  "theme_color": "#f2eee4",
+  "orientation": "any",
+  "background_color": "#f2ede2",
+  "theme_color": "#f2ede2",
   "icons": [
     {
       "src": "./icon-192.png",

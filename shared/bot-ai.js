@@ -6,11 +6,31 @@ import {
   getRotatedShape
 } from './tetris-core.js';
 
+export const BOT_DIFFICULTIES = {
+  EASY: 'easy',
+  MATCH: 'match',
+  MASTER: 'master'
+};
+
+export function normalizeBotDifficulty(raw) {
+  if (raw === BOT_DIFFICULTIES.EASY) return BOT_DIFFICULTIES.EASY;
+  if (raw === BOT_DIFFICULTIES.MASTER) return BOT_DIFFICULTIES.MASTER;
+  return BOT_DIFFICULTIES.MATCH;
+}
+
 /**
- * Calibrates bot decision speed and placement accuracy to match a human player's Elo MMR.
+ * Calibrates bot decision speed and placement accuracy to match a human player's Elo MMR or explicit tier.
  */
-export function calibrateBotProfile(playerMmr = 1000) {
-  const clamped = Math.max(650, Math.min(1800, Math.round(Number(playerMmr) || 1000)));
+export function calibrateBotProfile(playerMmr = 1000, difficulty = BOT_DIFFICULTIES.MATCH) {
+  const tier = normalizeBotDifficulty(difficulty);
+  let targetMmr = Number(playerMmr) || 1000;
+  if (tier === BOT_DIFFICULTIES.EASY) {
+    targetMmr = 800;
+  } else if (tier === BOT_DIFFICULTIES.MASTER) {
+    targetMmr = 1450;
+  }
+
+  const clamped = Math.max(650, Math.min(1800, Math.round(targetMmr)));
   // Normalized skill factor 0.0 (650 MMR) .. 1.0 (1650+ MMR)
   const skill = Math.max(0, Math.min(1, (clamped - 650) / 1000));
 
@@ -20,9 +40,17 @@ export function calibrateBotProfile(playerMmr = 1000) {
   const noiseRange = Math.max(0.25, 4.8 - skill * 4.4);
   const hardDropChance = 0.25 + skill * 0.7;
 
+  const displayName =
+    tier === BOT_DIFFICULTIES.EASY
+      ? `Бот · Лёгкий (${botMmr})`
+      : tier === BOT_DIFFICULTIES.MASTER
+        ? `Бот · Мастер (${botMmr})`
+        : `Бот · ${botMmr} MMR`;
+
   return {
     botMmr,
-    displayName: `Бот · ${botMmr} MMR`,
+    difficulty: tier,
+    displayName,
     skill,
     thinkMs,
     stepMs,
@@ -141,8 +169,9 @@ export class TetrisBotPlayer {
   constructor(options) {
     this.seed = (options.seed ?? Date.now()) >>> 0;
     this.rules = options.rules === 'attack' ? 'attack' : 'race';
+    this.difficulty = normalizeBotDifficulty(options.difficulty);
     this.speedScale = Math.max(0.02, Number(options.speedScale) || 1);
-    this.profile = calibrateBotProfile(options.playerMmr ?? 1000);
+    this.profile = calibrateBotProfile(options.playerMmr ?? 1000, this.difficulty);
     this.botRng = createRng((this.seed ^ 0x9e3779b9) >>> 0);
 
     this.engine = new TetrisEngine({ seed: this.seed });

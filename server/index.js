@@ -413,7 +413,7 @@ export function createAppServer(options = {}) {
           matchmaker.enqueueRanked(client, msg.rules);
           break;
         case 'start_bot_duel':
-          matchmaker.startBotDuel(client, msg.rules);
+          matchmaker.startBotDuel(client, msg.rules, msg.difficulty);
           break;
         case 'cancel_queue':
           matchmaker.leaveRankedQueue(client);

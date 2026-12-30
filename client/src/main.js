@@ -20,6 +20,17 @@ import {
 import { sfx } from './audio.js';
 import { UPDATE_CHANNELS, checkForAppUpdate } from './updater.js';
 import { DEFAULT_GESTURE_CONFIG, GestureRecognizer } from '@shared/gestures.js';
+import {
+  DEFAULT_KEY_BINDINGS,
+  KEY_ACTIONS,
+  KeyboardController,
+  assignKeyBinding,
+  formatKeyCodeLabel,
+  normalizeKeyBindings,
+  resolveActionForKeyCode
+} from '@shared/keybindings.js';
+import { renderQrSvg } from '@shared/qr-svg.js';
+import { BOT_DIFFICULTIES, normalizeBotDifficulty } from '@shared/bot-ai.js';
 import { DEFAULT_BOT_USERNAME, net } from './network.js';
 
 const AppUpdater = registerPlugin('AppUpdater');
@@ -235,9 +246,11 @@ function loadSettings() {
     vibration: true,
     showButtons: true,
     showGhost: true,
+    swipeUpHold: true,
     sensitivity: 1.0,
     hardDropPreset: 1,
     updateChannel: UPDATE_CHANNELS.STABLE,
+    keyBindings: { ...DEFAULT_KEY_BINDINGS },
     controlsTunedV3: true
   };
   try {
@@ -267,9 +280,11 @@ function loadSettings() {
       vibration: parsed.vibration !== false,
       showButtons: parsed.showButtons !== false,
       showGhost: parsed.showGhost !== false,
+      swipeUpHold: parsed.swipeUpHold !== false,
       sensitivity: sens,
       hardDropPreset: hdIdx,
       updateChannel,
+      keyBindings: normalizeKeyBindings(parsed.keyBindings),
       controlsTunedV3: true
     };
     if (!parsed.controlsTunedV3) {
@@ -350,7 +365,10 @@ const state = {
   posterMode: null, // 'pause' | 'over' | 'duel_end'
   lobbyMode: null, // 'search' | 'room_host' | 'room_join' | 'room_wait_peer'
   selectedDuelRules: 'race', // 'race' | 'attack'
+  selectedBotDifficulty: BOT_DIFFICULTIES.MATCH, // 'easy' | 'match' | 'master'
   botOfferPromoted: false,
+  listeningKeyAction: null,
+  keybindFeedbackNote: '',
   searchStartedAt: 0,
   searchTimer: null,
   hostedRoomCode: null,
@@ -584,6 +602,9 @@ function fitBoardCanvas() {
 }
 
 function showScreen(name) {
+  state.listeningKeyAction = null;
+  state.keybindFeedbackNote = '';
+  keyboardController.reset();
   if (state.sheetMode) {
     closeBottomSheet(false);
   }
@@ -687,6 +708,7 @@ function stopAuthPolling() {
 
 function onAuthenticatedSuccess() {
   stopAuthPolling();
+  $('auth-qr-card')?.classList.add('hidden');
   closeBottomSheet(false);
   $('btn-auth-copy-code')?.classList.add('hidden');
   syncLocalBestWithServer();
@@ -764,7 +786,10 @@ async function handleTelegramServiceChoose() {
   const statusEl = $('auth-status');
   const openBtn = $('btn-sheet-auth-open');
   const openBtnText = $('btn-sheet-auth-open-text');
+  const qrCard = $('auth-qr-card');
+  const qrSvgBox = $('auth-qr-svg');
   $('btn-auth-copy-code')?.classList.add('hidden');
+  qrCard?.classList.add('hidden');
   mountTelegramWebWidgetIfNeeded();
 
   openBtn.disabled = true;
@@ -779,6 +804,15 @@ async function handleTelegramServiceChoose() {
     state.authPollTimer = setInterval(checkPendingTelegramPoll, 1500);
     openBtnText.textContent = `Открыть @${start.botUsername}`;
     openBtn.disabled = false;
+
+    if (!Capacitor.isNativePlatform() && !isEmbeddedMiniApp() && qrCard && qrSvgBox) {
+      try {
+        qrSvgBox.innerHTML = renderQrSvg(start.deepLink);
+        qrCard.classList.remove('hidden');
+      } catch {
+        qrCard.classList.add('hidden');
+      }
+    }
 
     if (Capacitor.isNativePlatform()) {
       const launchRes = await AppUpdater.openTelegramLink({
@@ -1230,7 +1264,11 @@ function renderSettings() {
     btn.setAttribute('tabindex', active ? '0' : '-1');
   });
 
+  setSwitchRowState('btn-toggle-swipe-hold', settings.swipeUpHold);
   setSwitchRowState('btn-toggle-buttons', settings.showButtons);
+
+  // Group: Клавиатура (Web / Desktop custom keybindings)
+  renderKeyboardSettings();
 
   // Group: Игра (Switches)
   setSwitchRowState('btn-toggle-vibration', settings.vibration);
@@ -1304,6 +1342,81 @@ function renderSettings() {
   const logoutBtn = $('btn-logout');
   if (logoutBtn) {
     logoutBtn.classList.toggle('hidden', isEmbeddedMiniApp());
+  }
+}
+
+function areKeyBindingsDefault(bindings) {
+  return KEY_ACTIONS.every((act) => bindings?.[act.id] === DEFAULT_KEY_BINDINGS[act.id]);
+}
+
+function syncDesktopKeyboardLegend() {
+  const kb = settings.keyBindings || DEFAULT_KEY_BINDINGS;
+  if ($('dkbd-move')) {
+    $('dkbd-move').textContent = `${formatKeyCodeLabel(kb.left)} ${formatKeyCodeLabel(kb.right)}`;
+  }
+  if ($('dkbd-rotate')) {
+    $('dkbd-rotate').textContent = formatKeyCodeLabel(kb.rotate);
+  }
+  if ($('dkbd-soft')) {
+    $('dkbd-soft').textContent = formatKeyCodeLabel(kb.down);
+  }
+  if ($('dkbd-drop')) {
+    $('dkbd-drop').textContent = formatKeyCodeLabel(kb.drop);
+  }
+  if ($('dkbd-hold')) {
+    $('dkbd-hold').textContent = formatKeyCodeLabel(kb.hold);
+  }
+  if ($('dkbd-pause')) {
+    $('dkbd-pause').textContent = formatKeyCodeLabel(kb.pause);
+  }
+}
+
+function renderKeyboardSettings() {
+  syncDesktopKeyboardLegend();
+  const groupEl = $('settings-keyboard-group');
+  const listEl = $('keyboard-bindings-list');
+  const hintEl = $('keyboard-bind-hint');
+  const resetBtn = $('btn-reset-keybindings');
+  if (!groupEl || !listEl) return;
+
+  // Hide custom physical keyboard section inside native Android APK
+  if (Capacitor.isNativePlatform()) {
+    groupEl.classList.add('hidden');
+    return;
+  }
+  groupEl.classList.remove('hidden');
+
+  const kb = normalizeKeyBindings(settings.keyBindings);
+  settings.keyBindings = kb;
+
+  if (hintEl) {
+    if (state.listeningKeyAction) {
+      const targetMeta = KEY_ACTIONS.find((a) => a.id === state.listeningKeyAction);
+      hintEl.textContent = `Нажмите клавишу для «${targetMeta?.label || ''}» (Esc — отмена)...`;
+    } else if (state.keybindFeedbackNote) {
+      hintEl.textContent = state.keybindFeedbackNote;
+    } else {
+      hintEl.textContent = 'Нажмите на действие, чтобы назначить свою клавишу (Esc — отмена)';
+    }
+  }
+
+  listEl.innerHTML = KEY_ACTIONS.map((act) => {
+    const isListening = state.listeningKeyAction === act.id;
+    const badgeText = isListening ? 'Нажмите...' : formatKeyCodeLabel(kb[act.id]);
+    return `
+      <button
+        type="button"
+        class="keybind-row ${isListening ? 'is-listening' : ''}"
+        data-key-action="${act.id}"
+      >
+        <span class="keybind-action-label">${escapeHtml(act.label)}</span>
+        <kbd class="keybind-badge">${escapeHtml(badgeText)}</kbd>
+      </button>
+    `;
+  }).join('');
+
+  if (resetBtn) {
+    resetBtn.disabled = areKeyBindingsDefault(kb) && !state.listeningKeyAction;
   }
 }
 
@@ -1550,12 +1663,16 @@ function renderPlayerProfileData(profile) {
           : m.kind === 'bot'
             ? 'С БОТОМ'
             : 'ПРИВАТНАЯ КОМНАТА';
+        const isAttackRules = m.rules === 'attack';
+        const modeTag = `<span class="profile-rules-tag ${isAttackRules ? 'is-attack' : ''}">${
+          isAttackRules ? 'АТАКА' : 'ГОНКА'
+        }</span>`;
         const dateStr = m.createdAt ? formatRecordDate(m.createdAt) : '';
         return `
           <li class="profile-match-item ${outcomeCls}">
             <div class="profile-match-left">
               <span class="profile-match-opp">vs ${escapeHtml(m.opponent?.displayName || 'Соперник')}</span>
-              <span class="profile-match-sub">${outcomeWord} · ${m.yourLines} лин.${dateStr ? ` · ${dateStr}` : ''}</span>
+              <span class="profile-match-sub">${outcomeWord} · ${modeTag} · ${m.yourLines} лин.${dateStr ? ` · ${dateStr}` : ''}</span>
             </div>
             <div class="profile-match-right">
               <span class="profile-match-score">${m.yourScore} : ${m.opponentScore}</span>
@@ -1689,12 +1806,57 @@ function getSearchWindowHint(elapsedMs) {
   return 'Ожидание > 15 сек: начните бой с адаптивным ботом вашего уровня или ждите игрока!';
 }
 
+function formatBotButtonCaption(userMmr) {
+  if (state.selectedBotDifficulty === BOT_DIFFICULTIES.EASY) {
+    return 'Сыграть с ботом (Лёгкий · 800)';
+  }
+  if (state.selectedBotDifficulty === BOT_DIFFICULTIES.MASTER) {
+    return 'Сыграть с ботом (Мастер · 1450)';
+  }
+  return `Сыграть с ботом (~${userMmr} MMR)`;
+}
+
+function renderLobbyBotDifficultySelector(visible, activeDiff = state.selectedBotDifficulty) {
+  const wrap = $('lobby-bot-diff-wrap');
+  if (!wrap) return;
+  wrap.classList.toggle('hidden', !visible);
+  const clean = normalizeBotDifficulty(activeDiff);
+  state.selectedBotDifficulty = clean;
+
+  document.querySelectorAll('#seg-bot-diff .seg-btn').forEach((btn) => {
+    const isSel = btn.dataset.botDiff === clean;
+    btn.classList.toggle('active', isSel);
+    btn.setAttribute('aria-checked', String(isSel));
+    btn.setAttribute('tabindex', isSel ? '0' : '-1');
+  });
+
+  const userMmr = net.user?.mmr ?? 1000;
+  if ($('lobby-bot-diff-tech')) {
+    $('lobby-bot-diff-tech').textContent =
+      clean === BOT_DIFFICULTIES.EASY
+        ? '800 MMR'
+        : clean === BOT_DIFFICULTIES.MASTER
+          ? '1450 MMR'
+          : `${userMmr} MMR`;
+  }
+
+  if (state.lobbyMode === 'search') {
+    const label = formatBotButtonCaption(userMmr);
+    if (state.botOfferPromoted) {
+      $('btn-lobby-primary-text').textContent = label;
+    } else {
+      $('btn-lobby-secondary-text').textContent = label;
+    }
+  }
+}
+
 function launchBotDuelFromLobby() {
   const rules = state.selectedDuelRules;
+  const difficulty = state.selectedBotDifficulty;
   cleanupLobbyState(true);
   net.sendWs({ type: 'cancel_queue' });
   closeBottomSheet(false, { silentLobby: true });
-  sendWsWhenReady({ type: 'start_bot_duel', rules });
+  sendWsWhenReady({ type: 'start_bot_duel', rules, difficulty });
 }
 
 function openRankedSearchLobby() {
@@ -1710,6 +1872,7 @@ function openRankedSearchLobby() {
   $('lobby-sub').textContent = `${net.user?.displayName || 'Вы'} · Рейтинг ${userMmr} MMR`;
 
   renderLobbyRulesSelector(true, state.selectedDuelRules);
+  renderLobbyBotDifficultySelector(true, state.selectedBotDifficulty);
 
   $('lobby-big-display-wrap').classList.remove('hidden');
   setLobbyCopyCardInteractive(false);
@@ -1722,7 +1885,7 @@ function openRankedSearchLobby() {
 
   $('btn-lobby-primary').classList.add('hidden');
   $('btn-lobby-secondary').classList.remove('hidden');
-  $('btn-lobby-secondary-text').textContent = `Тренировка с ботом (~${userMmr} MMR)`;
+  $('btn-lobby-secondary-text').textContent = formatBotButtonCaption(userMmr);
   $('btn-lobby-cancel-text').textContent = 'Отменить поиск';
 
   openBottomSheet('lobby');
@@ -1736,7 +1899,7 @@ function openRankedSearchLobby() {
       state.botOfferPromoted = true;
       $('btn-lobby-secondary').classList.add('hidden');
       $('btn-lobby-primary').classList.remove('hidden');
-      $('btn-lobby-primary-text').textContent = `Сыграть с ботом (${userMmr} MMR)`;
+      $('btn-lobby-primary-text').textContent = formatBotButtonCaption(net.user?.mmr ?? 1000);
     }
   }, 500);
 
@@ -1755,6 +1918,7 @@ function showHostedRoomPinState({ code, rules, expiresAt, peerName = null }) {
   $('lobby-sub').textContent = 'Комната активна 5 минут — отправьте код или ссылку сопернику';
 
   renderLobbyRulesSelector(true, state.selectedDuelRules);
+  renderLobbyBotDifficultySelector(false);
 
   $('lobby-big-display-wrap').classList.remove('hidden');
   setLobbyCopyCardInteractive(true);
@@ -1792,6 +1956,7 @@ function showJoinedWaitingPeerState({ code, rules, expiresAt, peerName }) {
   $('lobby-sub').textContent = `Соперник (${peerName || 'Хост'}) сейчас вернётся в игру`;
 
   renderLobbyRulesSelector(false);
+  renderLobbyBotDifficultySelector(false);
 
   $('lobby-big-display-wrap').classList.remove('hidden');
   setLobbyCopyCardInteractive(false);
@@ -1824,6 +1989,7 @@ function openCreateRoomLobby() {
   $('lobby-sub').textContent = 'Комната активна 5 минут — отправьте код или ссылку сопернику';
 
   renderLobbyRulesSelector(true, state.selectedDuelRules);
+  renderLobbyBotDifficultySelector(false);
 
   $('lobby-big-display-wrap').classList.remove('hidden');
   setLobbyCopyCardInteractive(false);
@@ -1854,6 +2020,7 @@ function openJoinRoomLobby(prefillCode = '') {
   $('lobby-sub').textContent = 'Введите 4-значный цифровой PIN-код комнаты';
 
   renderLobbyRulesSelector(false);
+  renderLobbyBotDifficultySelector(false);
 
   $('lobby-big-display-wrap').classList.add('hidden');
   setLobbyCopyCardInteractive(false);
@@ -2003,11 +2170,19 @@ document.querySelectorAll('#seg-duel-rules .seg-btn').forEach((btn) => {
       $('lobby-hint').textContent = getSearchWindowHint(0);
       $('btn-lobby-primary').classList.add('hidden');
       $('btn-lobby-secondary').classList.remove('hidden');
-      $('btn-lobby-secondary-text').textContent = `Тренировка с ботом (~${userMmr} MMR)`;
+      $('btn-lobby-secondary-text').textContent = formatBotButtonCaption(userMmr);
       sendWsWhenReady({ type: 'find_ranked', rules: nextRules });
     } else if (state.lobbyMode === 'room_host' && state.hostedRoomCode) {
       sendWsWhenReady({ type: 'set_room_rules', rules: nextRules });
     }
+  });
+});
+
+document.querySelectorAll('#seg-bot-diff .seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const nextDiff = normalizeBotDifficulty(btn.dataset.botDiff);
+    if (nextDiff === state.selectedBotDifficulty) return;
+    renderLobbyBotDifficultySelector(true, nextDiff);
   });
 });
 
@@ -2312,9 +2487,23 @@ function renderBoard() {
       const floatUp = clampedFp * cell * 0.85;
       boardCtx.globalAlpha = alpha;
       boardCtx.fillStyle = palette.flash;
-      if (state.scoreFlash.isTetris) {
+      if (state.scoreFlash.isTetris && state.scoreFlash.combo >= 1) {
+        boardCtx.font = `900 ${Math.round(cell * 1.9)}px "Sofia Sans Extra Condensed", sans-serif`;
+        boardCtx.fillText(
+          `ТЕТРИС · КОМБО ×${state.scoreFlash.combo + 1}`,
+          boardCanvas.width / 2,
+          cell * 3.1 - floatUp
+        );
+      } else if (state.scoreFlash.isTetris) {
         boardCtx.font = `900 ${Math.round(cell * 2.1)}px "Sofia Sans Extra Condensed", sans-serif`;
         boardCtx.fillText('ТЕТРИС', boardCanvas.width / 2, cell * 3.1 - floatUp);
+      } else if (state.scoreFlash.combo >= 1) {
+        boardCtx.font = `900 ${Math.round(cell * 2.0)}px "Sofia Sans Extra Condensed", sans-serif`;
+        boardCtx.fillText(
+          `КОМБО ×${state.scoreFlash.combo + 1}`,
+          boardCanvas.width / 2,
+          cell * 3.1 - floatUp
+        );
       }
       boardCtx.font = `900 ${Math.round(cell * 4.4)}px "Sofia Sans Extra Condensed", sans-serif`;
       boardCtx.fillText(`+${state.scoreFlash.points}`, boardCanvas.width / 2, cell * 5.0 - floatUp);
@@ -2640,6 +2829,7 @@ function handleLockOutcome(res) {
       state.scoreFlash = {
         points: res.pointsGained,
         isTetris: res.linesCleared >= 4,
+        combo: res.combo || 0,
         startAt: now,
         durationMs: 850
       };
@@ -2661,7 +2851,8 @@ function handleLockOutcome(res) {
       sendDuelState(true);
       if (state.duel.rules === 'attack' && res.garbageSent > 0) {
         net.sendWs({ type: 'attack', lines: res.garbageSent });
-        showToast(`АТАКА +${res.garbageSent}!`, 900);
+        const comboPrefix = res.combo >= 1 ? `КОМБО ×${res.combo + 1} · ` : '';
+        showToast(`${comboPrefix}АТАКА +${res.garbageSent}!`, 950);
       } else if (state.duel.rules === 'attack' && res.garbageCancelled > 0) {
         showToast(`ОТРАЖЕНО ${res.garbageCancelled}`, 850);
       }
@@ -3066,6 +3257,7 @@ net.onEvent((msg) => {
 // --- Core Game Loop ---
 function stopGameLoop() {
   gestures.reset();
+  keyboardController.reset();
   state.running = false;
   state.softDropActive = false;
   state.boardImpactAt = 0;
@@ -3152,6 +3344,7 @@ function pauseGame() {
   if (state.duel.active) return; // Real-time 1v1 duels do not pause locally
   if (!state.running || engine.gameOver || state.paused) return;
   gestures.reset();
+  keyboardController.reset();
   saveCurrentSession();
   state.paused = true;
   state.softDropActive = false;
@@ -3511,7 +3704,8 @@ function syncGestureConfig() {
     tapMaxPathDp: DEFAULT_GESTURE_CONFIG.tapMaxPathDp,
     tapMaxDurationMs: DEFAULT_GESTURE_CONFIG.tapMaxDurationMs,
     hardDropMinDistanceDp: hd.dist,
-    hardDropMinVelocityDpPerSec: hd.vel
+    hardDropMinVelocityDpPerSec: hd.vel,
+    holdSwipeUpEnabled: settings.swipeUpHold !== false
   });
 }
 
@@ -3649,10 +3843,34 @@ $('btn-toggle-vibration').addEventListener('click', () => {
   renderSettings();
 });
 
+$('btn-toggle-swipe-hold')?.addEventListener('click', () => {
+  settings.swipeUpHold = !settings.swipeUpHold;
+  saveSettings(settings);
+  syncGestureConfig();
+  renderSettings();
+});
+
 $('btn-toggle-buttons').addEventListener('click', () => {
   settings.showButtons = !settings.showButtons;
   saveSettings(settings);
   renderSettings();
+});
+
+$('keyboard-bindings-list')?.addEventListener('click', (e) => {
+  const row = e.target.closest('[data-key-action]');
+  if (!row) return;
+  const actionId = row.dataset.keyAction;
+  state.keybindFeedbackNote = '';
+  state.listeningKeyAction = state.listeningKeyAction === actionId ? null : actionId;
+  renderKeyboardSettings();
+});
+
+$('btn-reset-keybindings')?.addEventListener('click', () => {
+  settings.keyBindings = { ...DEFAULT_KEY_BINDINGS };
+  state.listeningKeyAction = null;
+  state.keybindFeedbackNote = 'Восстановлена стандартная раскладка клавиш';
+  saveSettings(settings);
+  renderKeyboardSettings();
 });
 
 $('btn-toggle-ghost').addEventListener('click', () => {
@@ -3942,7 +4160,8 @@ const gestures = new GestureRecognizer({
       vibrate(8);
     }
   },
-  onHardDrop: () => performAction('drop')
+  onHardDrop: () => performAction('drop'),
+  onHold: () => performAction('hold')
 });
 
 syncGestureConfig();
@@ -4005,8 +4224,56 @@ gameScreen.addEventListener('pointercancel', (e) => {
   gestures.pointerCancel({ pointerId: e.pointerId });
 });
 
-// --- Keyboard Controls ---
+// --- Physical Keyboard Controls (Custom Keybindings + Smooth DAS / ARR) ---
+const keyboardController = new KeyboardController({
+  dasMs: 145,
+  arrMs: 38,
+  softDelayMs: 110,
+  softArrMs: 36,
+  isEnabled: () =>
+    state.running && !state.paused && !engine.gameOver && !isDuelInCountdown() && !state.sheetMode,
+  onAction: (action) => performAction(action)
+});
+
+window.addEventListener('blur', () => {
+  keyboardController.reset();
+});
+
+window.addEventListener('keyup', (e) => {
+  keyboardController.handleKeyUp(e.code);
+});
+
 window.addEventListener('keydown', (e) => {
+  // 1. Interactive key-rebinding listener inside Settings -> Клавиатура
+  if (state.listeningKeyAction && screens.settings.classList.contains('active') && !state.sheetMode) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.code === 'Escape') {
+      state.listeningKeyAction = null;
+      state.keybindFeedbackNote = 'Назначение клавиши отменено';
+      renderKeyboardSettings();
+      return;
+    }
+    const res = assignKeyBinding(settings.keyBindings, state.listeningKeyAction, e.code);
+    if (!res.ok) {
+      state.keybindFeedbackNote = 'Системная клавиша зарезервирована — выберите другую';
+      renderKeyboardSettings();
+      return;
+    }
+    settings.keyBindings = res.bindings;
+    saveSettings(settings);
+    state.listeningKeyAction = null;
+    if (res.swappedWith) {
+      const swappedMeta = KEY_ACTIONS.find((a) => a.id === res.swappedWith);
+      state.keybindFeedbackNote = `Сохранено (обмен клавишами с «${swappedMeta?.shortLabel || swappedMeta?.label || ''}»)`;
+    } else {
+      state.keybindFeedbackNote = `Клавиша «${formatKeyCodeLabel(e.code)}» сохранена`;
+    }
+    sfx.move();
+    renderKeyboardSettings();
+    return;
+  }
+
   if (e.code === 'Escape' && state.sheetMode) {
     e.preventDefault();
     closeBottomSheet(true);
@@ -4015,9 +4282,13 @@ window.addEventListener('keydown', (e) => {
 
   if (e.target && e.target.tagName === 'INPUT') return;
 
-  if (e.code === 'KeyP' || e.code === 'Escape') {
+  const mappedAction = resolveActionForKeyCode(settings.keyBindings, e.code);
+
+  if (e.code === 'Escape' || mappedAction === 'pause') {
+    if (e.repeat) return;
     if (state.running && !engine.gameOver) {
       e.preventDefault();
+      keyboardController.reset();
       if (state.duel.active) {
         requestDuelForfeitOrConfirm();
       } else if (state.paused) {
@@ -4029,18 +4300,20 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  if (!state.running || state.paused || engine.gameOver || isDuelInCountdown()) return;
-  if (['ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp', 'Space'].includes(e.code)) {
+  if (!state.running || state.paused || engine.gameOver || isDuelInCountdown() || state.sheetMode) {
+    return;
+  }
+
+  if (
+    mappedAction ||
+    ['ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp', 'Space'].includes(e.code)
+  ) {
     e.preventDefault();
   }
-  if (e.code === 'ArrowLeft' || e.code === 'KeyA') performAction('left');
-  else if (e.code === 'ArrowRight' || e.code === 'KeyD') performAction('right');
-  else if (e.code === 'ArrowDown' || e.code === 'KeyS') performAction('down');
-  else if (e.code === 'ArrowUp' || e.code === 'KeyX' || e.code === 'KeyW') performAction('rotate');
-  else if (e.code === 'KeyZ') performAction('rotate_ccw');
-  else if (e.code === 'KeyC' || e.code === 'ShiftLeft' || e.code === 'ShiftRight')
-    performAction('hold');
-  else if (e.code === 'Space') performAction('drop');
+
+  if (mappedAction) {
+    keyboardController.handleKeyDown(e.code, mappedAction, e.repeat);
+  }
 });
 
 // --- Incoming Android App Links & Deep-Link Router ---
