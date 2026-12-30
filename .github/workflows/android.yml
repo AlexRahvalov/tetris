@@ -55,8 +55,8 @@ jobs:
         working-directory: server
         run: npm ci
 
-      - name: Run engine, gesture, updater, leaderboard, and server multiplayer tests
-        run: node --test shared/tetris-core.test.js shared/gestures.test.js shared/updater.test.js shared/keybindings.test.js shared/qr-svg.test.js server/server.test.js
+      - name: Run engine, gesture, updater, bot AI, and server multiplayer tests
+        run: node --test shared/tetris-core.test.js shared/gestures.test.js shared/updater.test.js shared/keybindings.test.js shared/qr-svg.test.js bot/bot.test.js server/server.test.js
 
       - name: Install client dependencies
         working-directory: client

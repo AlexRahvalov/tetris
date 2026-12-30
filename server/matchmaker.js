@@ -4,7 +4,7 @@ import {
   TetrisBotPlayer,
   calibrateBotProfile,
   normalizeBotDifficulty
-} from '../shared/bot-ai.js';
+} from '../bot/index.js';
 
 const MAX_LINES_STEP_PER_PACKET = 24;
 
@@ -239,20 +239,30 @@ export class Matchmaker {
     }
   }
 
-  startBotDuel(client, rawRules = 'race', rawDifficulty = 'match') {
+  startBotDuel(client, rawRules = 'race', rawDifficulty = 'match', rawInputMethod = null) {
     const fresh = this.store.publicUser(this.store.getUserById(client.user.id));
     if (fresh) client.user = fresh;
 
     const rules = normalizeDuelRules(rawRules);
     const botDifficulty = normalizeBotDifficulty(rawDifficulty);
+    const inputMethod =
+      rawInputMethod === 'keyboard' ? 'keyboard' : rawInputMethod === 'touch' ? 'touch' : null;
     this.leaveRankedQueue(client);
     this.leaveRoom(client, true);
 
     const room = this._createRoom('bot', rules);
     room.botDifficulty = botDifficulty;
+    room.humanInputMethod = inputMethod;
     this._addPlayer(room, client);
 
-    const botProfile = calibrateBotProfile(client.user.mmr || 1000, botDifficulty);
+    const playerMmr = client.user.mmr || 1000;
+    const botProfile = this.store.bot
+      ? this.store.bot.getCalibratedProfile({
+          playerMmr,
+          difficulty: botDifficulty,
+          inputMethod
+        })
+      : calibrateBotProfile(playerMmr, botDifficulty);
     const botId = -1;
     room.seriesWins.set(botId, 0);
     room.players.push({
@@ -398,6 +408,7 @@ export class Matchmaker {
       waitingTimer: null,
       finishedTimer: null,
       botDifficulty: 'match',
+      humanInputMethod: null,
       botPlayer: null,
       botTimer: null
     };
@@ -472,15 +483,23 @@ export class Matchmaker {
       const botSlot = room.players.find((p) => p.isBot);
       if (humanSlot && botSlot) {
         const diff = room.botDifficulty || 'match';
-        const botProfile = calibrateBotProfile(humanSlot.mmr || 1000, diff);
+        const playerMmr = humanSlot.mmr || 1000;
+        const botProfile = this.store.bot
+          ? this.store.bot.getCalibratedProfile({
+              playerMmr,
+              difficulty: diff,
+              inputMethod: room.humanInputMethod
+            })
+          : calibrateBotProfile(playerMmr, diff);
         botSlot.displayName = botProfile.displayName;
         botSlot.mmr = botProfile.botMmr;
         room.botPlayer = new TetrisBotPlayer({
           seed: room.seed,
-          playerMmr: humanSlot.mmr || 1000,
+          playerMmr,
           difficulty: diff,
           rules: room.rules,
-          speedScale: this.botSpeedScale
+          speedScale: this.botSpeedScale,
+          profile: botProfile
         });
         botSlot.board = room.botPlayer.engine.serializeBoardCompact();
       }
@@ -709,6 +728,10 @@ export class Matchmaker {
       return false;
     }
 
+    if (room.kind === 'bot' && room.botPlayer) {
+      room.botPlayer.notifyHumanScore(self.score);
+    }
+
     if (opponent && opponent.client) {
       sendJson(opponent.client.ws, {
         type: 'opponent_state',
@@ -840,6 +863,19 @@ export class Matchmaker {
       const humanSlot = room.players.find((p) => !p.isBot);
       const botSlot = room.players.find((p) => p.isBot);
       if (!humanSlot || !botSlot) return;
+
+      if (this.store.bot && reason !== 'forfeit') {
+        try {
+          this.store.bot.recordBotMatchOutcome({
+            playerMmr: humanSlot.mmr || 1000,
+            difficulty: room.botDifficulty || 'match',
+            botWon: winnerUserId === botSlot.userId,
+            draw: winnerUserId === null
+          });
+        } catch {
+          // ignore learning store error
+        }
+      }
 
       let updatedHuman = this.store.publicUser(this.store.getUserById(humanSlot.userId));
       if (humanSlot.score > (updatedHuman?.bestScore || 0)) {

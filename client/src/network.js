@@ -330,6 +330,18 @@ export class NetworkClient {
     return this.requestJson(`/api/users/${encodeURIComponent(userId)}/profile`);
   }
 
+  async fetchBotStatus() {
+    return this.requestJson('/api/bot/status', { auth: false });
+  }
+
+  async submitBotTelemetry(payload) {
+    if (!this.hasSession() || !payload) return null;
+    return this.requestJson('/api/bot/telemetry', {
+      method: 'POST',
+      body: payload
+    });
+  }
+
   // --- Real-Time WebSocket ---
   getWsUrl() {
     const wsOrigin = this.baseOrigin.replace(/^http/i, 'ws');

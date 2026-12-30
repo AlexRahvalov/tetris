@@ -30,7 +30,11 @@ import {
   resolveActionForKeyCode
 } from '@shared/keybindings.js';
 import { renderQrSvg } from '@shared/qr-svg.js';
-import { BOT_DIFFICULTIES, normalizeBotDifficulty } from '@shared/bot-ai.js';
+import {
+  BOT_DIFFICULTIES,
+  PlayerTelemetryTracker,
+  normalizeBotDifficulty
+} from '@bot/index.js';
 import { DEFAULT_BOT_USERNAME, net } from './network.js';
 
 const AppUpdater = registerPlugin('AppUpdater');
@@ -367,6 +371,8 @@ const state = {
   selectedDuelRules: 'race', // 'race' | 'attack'
   selectedBotDifficulty: BOT_DIFFICULTIES.MATCH, // 'easy' | 'match' | 'master'
   botOfferPromoted: false,
+  botLearningSummary: null,
+  lastInputMethod: 'touch', // 'touch' | 'keyboard'
   listeningKeyAction: null,
   keybindFeedbackNote: '',
   searchStartedAt: 0,
@@ -1848,6 +1854,30 @@ function renderLobbyBotDifficultySelector(visible, activeDiff = state.selectedBo
       $('btn-lobby-secondary-text').textContent = label;
     }
   }
+  updateLobbyBotNote();
+}
+
+function updateLobbyBotNote() {
+  const noteEl = $('lobby-bot-note');
+  if (!noteEl) return;
+  const learnedGames = state.botLearningSummary?.totalGamesLearned || 0;
+  if (learnedGames > 0) {
+    noteEl.textContent = `Обучен на ${learnedGames} партиях игроков · подстраивается под ваш темп`;
+  } else {
+    noteEl.textContent = 'Бот учится на партиях живых игроков и подстраивается под ваш темп';
+  }
+}
+
+function refreshBotLearningStatus() {
+  net
+    .fetchBotStatus()
+    .then((summary) => {
+      if (summary && typeof summary.totalGamesLearned === 'number') {
+        state.botLearningSummary = summary;
+        updateLobbyBotNote();
+      }
+    })
+    .catch(() => {});
 }
 
 function launchBotDuelFromLobby() {
@@ -1856,7 +1886,12 @@ function launchBotDuelFromLobby() {
   cleanupLobbyState(true);
   net.sendWs({ type: 'cancel_queue' });
   closeBottomSheet(false, { silentLobby: true });
-  sendWsWhenReady({ type: 'start_bot_duel', rules, difficulty });
+  sendWsWhenReady({
+    type: 'start_bot_duel',
+    rules,
+    difficulty,
+    inputMethod: state.lastInputMethod
+  });
 }
 
 function openRankedSearchLobby() {
@@ -2795,6 +2830,27 @@ function updateDuelBoardOverlay() {
   }
 }
 
+const telemetry = new PlayerTelemetryTracker();
+
+function flushGameTelemetry(durationMs) {
+  const report = telemetry.finishGame({
+    score: engine.score,
+    lines: engine.lines,
+    level: engine.level,
+    durationMs
+  });
+  if (report && net.hasSession()) {
+    net
+      .submitBotTelemetry(report)
+      .then((res) => {
+        if (res?.ok) {
+          refreshBotLearningStatus();
+        }
+      })
+      .catch(() => {});
+  }
+}
+
 function recordAndSyncScore(durationMs) {
   const recorded = recordGameScore({
     score: engine.score,
@@ -2817,7 +2873,8 @@ function recordAndSyncScore(durationMs) {
 function handleLockOutcome(res) {
   gestures.invalidateForNewPiece();
   if (!res) return;
-  const now = performance.now();
+  const now = Math.max(1, performance.now());
+  telemetry.onPieceLocked(res, engine, now);
   if (res.linesCleared > 0) {
     state.lineClearAnim = {
       rows: res.clearedRows || [],
@@ -2895,6 +2952,13 @@ function startSoloGame() {
   clearSavedSession();
   engine.reset(Date.now());
   state.gameStartedAt = Date.now();
+  telemetry.startGame({
+    mode: 'solo',
+    rules: 'race',
+    defaultInputMethod: state.lastInputMethod,
+    engine,
+    nowMs: Math.max(1, performance.now())
+  });
   saveCurrentSession();
   launchGameLoop();
 }
@@ -2906,6 +2970,13 @@ function resumeOrStartSoloGame() {
   const saved = loadSavedSession();
   if (saved && engine.restoreSession(saved)) {
     state.gameStartedAt = Date.now();
+    telemetry.startGame({
+      mode: 'solo',
+      rules: 'race',
+      defaultInputMethod: state.lastInputMethod,
+      engine,
+      nowMs: Math.max(1, performance.now())
+    });
     launchGameLoop();
     return;
   }
@@ -2952,6 +3023,13 @@ function startDuelMatch(msg) {
   applyGameLayoutMode(true);
   engine.reset(msg.seed);
   state.gameStartedAt = Date.now();
+  telemetry.startGame({
+    mode: msg.kind || 'duel',
+    rules: state.duel.rules,
+    defaultInputMethod: state.lastInputMethod,
+    engine,
+    nowMs: Math.max(1, performance.now()) + countdownMs
+  });
   launchGameLoop();
   requestAnimationFrame(fitBoardCanvas);
   sendDuelState(true);
@@ -2964,6 +3042,7 @@ function onDuelLocalTopOut() {
   gestures.reset();
 
   const durationMs = Math.max(1000, Date.now() - state.gameStartedAt);
+  flushGameTelemetry(durationMs);
   recordAndSyncScore(durationMs);
 
   net.sendWs({
@@ -3012,10 +3091,11 @@ function onDuelMatchEnd(msg) {
     vibrate(40);
   }
 
-  // Ensure our best score is saved locally & synced if not already recorded on top-out
+  // Ensure our best score & gameplay telemetry are saved if match ended while we were still alive
+  const matchDurationMs = Math.max(1000, Date.now() - state.gameStartedAt);
+  flushGameTelemetry(matchDurationMs);
   if (!engine.gameOver && engine.score > 0) {
-    const durationMs = Math.max(1000, Date.now() - state.gameStartedAt);
-    recordAndSyncScore(durationMs);
+    recordAndSyncScore(matchDurationMs);
   }
 
   const tone = msg.draw ? 'yellow' : msg.youWon ? 'blue' : 'red';
@@ -3318,6 +3398,7 @@ function onSoloGameOver() {
   stopGameLoop();
 
   const durationMs = Math.max(1000, Date.now() - state.gameStartedAt);
+  flushGameTelemetry(durationMs);
   const recorded = recordAndSyncScore(durationMs);
   state.cachedRecordsBoard = null;
 
@@ -3366,40 +3447,52 @@ function resumeGame() {
   hidePoster();
 }
 
-function performAction(action) {
+function performAction(action, source = state.lastInputMethod) {
   if (!state.running || state.paused || engine.gameOver || isDuelInCountdown()) return false;
+  if (source === 'keyboard' || source === 'touch') {
+    state.lastInputMethod = source;
+  }
+  const nowPerf = Math.max(1, performance.now());
   let changed = false;
 
   if (action === 'left') {
     changed = engine.move(-1, 0);
     if (changed) {
+      telemetry.recordInput('left', source, nowPerf);
       sfx.move();
       highlightGesture('shift');
     }
   } else if (action === 'right') {
     changed = engine.move(1, 0);
     if (changed) {
+      telemetry.recordInput('right', source, nowPerf);
       sfx.move();
       highlightGesture('shift');
     }
   } else if (action === 'down') {
     changed = engine.softDropStep();
-    if (changed) highlightGesture('soft');
+    if (changed) {
+      telemetry.recordInput('down', source, nowPerf);
+      highlightGesture('soft');
+    }
   } else if (action === 'rotate') {
     changed = engine.rotate(1);
     if (changed) {
+      telemetry.recordInput('rotate', source, nowPerf);
       sfx.rotate();
       highlightGesture('rotate');
     }
   } else if (action === 'rotate_ccw') {
     changed = engine.rotate(-1);
     if (changed) {
+      telemetry.recordInput('rotate_ccw', source, nowPerf);
       sfx.rotate();
       highlightGesture('rotate');
     }
   } else if (action === 'hold') {
     changed = engine.hold();
     if (changed) {
+      telemetry.recordInput('hold', source, nowPerf);
       state.softDropActive = false;
       gestures.invalidateForNewPiece();
       if (engine.current) {
@@ -3414,6 +3507,7 @@ function performAction(action) {
         else onSoloGameOver();
         return true;
       }
+      telemetry.onHoldSwapped(engine, nowPerf);
       if (!state.duel.active) {
         saveCurrentSession();
       }
@@ -3422,6 +3516,7 @@ function performAction(action) {
     if (engine.current) {
       state.visualPieceX = engine.current.x;
     }
+    telemetry.recordInput('drop', source, nowPerf);
     const res = engine.hardDrop();
     if (res.dropped > 0 && res.trail) {
       const now = performance.now();
@@ -3974,11 +4069,11 @@ $('btn-pause').addEventListener('click', pauseGame);
 $('btn-hold-slot')?.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
-  performAction('hold');
+  performAction('hold', 'touch');
 });
 $('btn-hold-slot')?.addEventListener('click', (e) => {
   if (e.detail === 0) {
-    performAction('hold');
+    performAction('hold', 'touch');
   }
 });
 
@@ -4120,13 +4215,13 @@ document.querySelectorAll('.pad-btn').forEach((btn) => {
     e.preventDefault();
     e.stopPropagation();
     btn.setPointerCapture?.(e.pointerId);
-    performAction(action);
+    performAction(action, 'touch');
     if (action === 'left' || action === 'right' || action === 'down') {
       stopRepeat();
       const initialDelay = action === 'down' ? 130 : 160;
       const repeatInterval = action === 'down' ? 44 : 48;
       delayTimer = setTimeout(() => {
-        repeatTimer = setInterval(() => performAction(action), repeatInterval);
+        repeatTimer = setInterval(() => performAction(action, 'touch'), repeatInterval);
       }, initialDelay);
     }
   });
@@ -4150,18 +4245,20 @@ const gestures = new GestureRecognizer({
       height: rect.height > 0 ? rect.height / BOARD_HEIGHT : 28
     };
   },
-  onMoveHorizontal: (dir) => performAction(dir > 0 ? 'right' : 'left'),
-  onRotate: () => performAction('rotate'),
-  onSoftDropStep: () => performAction('down'),
+  onMoveHorizontal: (dir) => performAction(dir > 0 ? 'right' : 'left', 'touch'),
+  onRotate: () => performAction('rotate', 'touch'),
+  onSoftDropStep: () => performAction('down', 'touch'),
   onSoftDropActive: (active) => {
     state.softDropActive = active;
     if (active) {
+      state.lastInputMethod = 'touch';
+      telemetry.recordInput('soft_hold', 'touch', Math.max(1, performance.now()));
       highlightGesture('soft');
       vibrate(8);
     }
   },
-  onHardDrop: () => performAction('drop'),
-  onHold: () => performAction('hold')
+  onHardDrop: () => performAction('drop', 'touch'),
+  onHold: () => performAction('hold', 'touch')
 });
 
 syncGestureConfig();
@@ -4232,7 +4329,7 @@ const keyboardController = new KeyboardController({
   softArrMs: 36,
   isEnabled: () =>
     state.running && !state.paused && !engine.gameOver && !isDuelInCountdown() && !state.sheetMode,
-  onAction: (action) => performAction(action)
+  onAction: (action) => performAction(action, 'keyboard')
 });
 
 window.addEventListener('blur', () => {
@@ -4595,6 +4692,7 @@ async function bootstrap() {
   }
 
   runUpdateCheck(false);
+  refreshBotLearningStatus();
 }
 
 bootstrap();

@@ -1,6 +1,6 @@
 {
   "name": "tetris-classic",
-  "version": "0.3.0",
+  "version": "0.3.1-dev.1",
   "private": true,
   "type": "module",
   "description": "Классический Тетрис (10×20) с онлайн-дуэлями 1×1, рейтингом MMR и входом через Telegram в стиле «Светлый минимализм»",
@@ -8,7 +8,7 @@
     "build:client": "npm --prefix client run build",
     "dev:client": "npm --prefix client run dev",
     "start:server": "npm --prefix server run start",
-    "test": "node --test shared/tetris-core.test.js shared/gestures.test.js shared/updater.test.js shared/keybindings.test.js shared/qr-svg.test.js server/server.test.js",
-    "test:core": "node --test shared/tetris-core.test.js shared/gestures.test.js shared/updater.test.js shared/keybindings.test.js shared/qr-svg.test.js"
+    "test": "node --test shared/tetris-core.test.js shared/gestures.test.js shared/updater.test.js shared/keybindings.test.js shared/qr-svg.test.js bot/bot.test.js server/server.test.js",
+    "test:core": "node --test shared/tetris-core.test.js shared/gestures.test.js shared/updater.test.js shared/keybindings.test.js shared/qr-svg.test.js bot/bot.test.js"
   }
 }

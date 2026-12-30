@@ -1017,3 +1017,84 @@ test('Bot difficulty tiers (easy / master) and match rules (attack / race) persi
     await srv.close();
   }
 });
+
+test('POST /api/bot/telemetry and GET /api/bot/status ingest real human move telemetry, block spoofed scores, and track bot duel winrate', async () => {
+  const srv = await startTestServer({ botSpeedScale: 0.05 });
+  try {
+    const u1 = srv.store.upsertTelegramUser({ id: '991', first_name: 'ТренерБота' });
+    const t1 = srv.store.createSession(u1.id);
+
+    // Unauthenticated telemetry submission must return 401
+    const unauth = await fetch(`${srv.baseUrl}/api/bot/telemetry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ piecesPlaced: 12, score: 400, lines: 3 })
+    });
+    assert.equal(unauth.status, 401);
+
+    // Spoofed score vs lines must return 400
+    const spoofed = await fetch(`${srv.baseUrl}/api/bot/telemetry`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${t1}`
+      },
+      body: JSON.stringify({ piecesPlaced: 15, score: 999999, lines: 1 })
+    });
+    assert.equal(spoofed.status, 400);
+
+    // Valid gameplay telemetry with sampled 20-row placements succeeds and updates learned bucket
+    const emptyRows = Array(20).fill(0);
+    const validResp = await fetch(`${srv.baseUrl}/api/bot/telemetry`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${t1}`
+      },
+      body: JSON.stringify({
+        mode: 'solo',
+        rules: 'race',
+        inputMethod: 'touch',
+        piecesPlaced: 18,
+        score: 860,
+        lines: 6,
+        avgPieceMs: 1950,
+        avgThinkMs: 610,
+        avgActionsPerPiece: 3.8,
+        hardDropRate: 0.22,
+        softDropRate: 0.44,
+        holdRate: 0.16,
+        holesCreatedRate: 0.15,
+        tetrisRate: 0.2,
+        samples: [
+          { b: emptyRows, p: 'T', r: 0, x: 3 },
+          { b: emptyRows, p: 'I', r: 0, x: 3 }
+        ]
+      })
+    });
+    assert.equal(validResp.status, 200);
+    const ingested = await validResp.json();
+    assert.equal(ingested.ok, true);
+    assert.equal(ingested.bucket, 'intermediate');
+    assert.equal(ingested.acceptedMoves, 2);
+
+    // Play a 'match' bot duel to completion -> verifies bot duel counter increments in GET /api/bot/status
+    const c1 = connectWsClient(srv.wsUrl, t1);
+    await c1.waitFor('connected');
+    c1.send({ type: 'start_bot_duel', rules: 'attack', difficulty: 'match', inputMethod: 'touch' });
+    await c1.waitFor('match_start');
+    c1.send({ type: 'game_over', score: 300, lines: 2, level: 0, board: [] });
+    await c1.waitFor('match_end');
+    c1.ws.close();
+
+    const statusResp = await fetch(`${srv.baseUrl}/api/bot/status`);
+    assert.equal(statusResp.status, 200);
+    const summary = await statusResp.json();
+    assert.equal(summary.totalGamesLearned, 1);
+    assert.equal(summary.totalPiecesLearned, 18);
+    assert.equal(summary.totalMoveSamples, 2);
+    assert.equal(summary.totalBotDuels, 1);
+  } finally {
+    await srv.close();
+  }
+});

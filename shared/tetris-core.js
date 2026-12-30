@@ -648,7 +648,8 @@ export class TetrisEngine {
       };
     }
 
-    const { matrix, x: px, y: py, type } = this.current;
+    const { matrix, x: px, y: py, type, rot: prot } = this.current;
+    const lockedPiece = { type, rot: prot ?? 0, x: px, y: py };
     this.lastLockedType = type;
     let toppedOut = false;
 
@@ -767,6 +768,7 @@ export class TetrisEngine {
       this.spawnNext();
     }
     return {
+      lockedPiece,
       linesCleared,
       pointsGained,
       combo: activeCombo,

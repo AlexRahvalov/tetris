@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { INITIAL_MMR, calculateEloUpdate } from './elo.js';
 import { computeMaxPlausibleScore } from '../shared/tetris-core.js';
+import { createBotRepository } from '../bot/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DB_PATH = process.env.DB_PATH || path.join(__dirname, 'tetris.db');
@@ -638,9 +639,11 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH) {
   }
 
   pruneExpired();
+  const bot = createBotRepository(db);
 
   return {
     db,
+    bot,
     publicUser,
     getUserById,
     createSession,

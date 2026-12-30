@@ -364,6 +364,25 @@ export function createAppServer(options = {}) {
     res.json({ profile });
   });
 
+  // --- Adaptive Bot Learning & Telemetry Endpoints ---
+  app.get('/api/bot/status', (_req, res) => {
+    res.json(store.bot.getLearningSummary());
+  });
+
+  app.post('/api/bot/telemetry', (req, res) => {
+    const user = requireUser(req, res);
+    if (!user) return;
+    try {
+      const result = store.bot.ingestTelemetry({
+        userMmr: user.mmr || 1000,
+        payload: req.body
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'Некорректные данные телеметрии' });
+    }
+  });
+
   // --- Serve Built Web Client ---
   const clientDist = path.resolve(__dirname, '../client/dist');
   if (fs.existsSync(clientDist)) {
@@ -413,7 +432,7 @@ export function createAppServer(options = {}) {
           matchmaker.enqueueRanked(client, msg.rules);
           break;
         case 'start_bot_duel':
-          matchmaker.startBotDuel(client, msg.rules, msg.difficulty);
+          matchmaker.startBotDuel(client, msg.rules, msg.difficulty, msg.inputMethod);
           break;
         case 'cancel_queue':
           matchmaker.leaveRankedQueue(client);

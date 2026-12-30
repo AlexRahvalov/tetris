@@ -1,0 +1,328 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  BOARD_HEIGHT,
+  BOARD_WIDTH,
+  TetrisEngine,
+  createEmptyBoard
+} from '../shared/tetris-core.js';
+import {
+  BOT_DIFFICULTIES,
+  DEFAULT_HEURISTIC_WEIGHTS,
+  PlayerTelemetryTracker,
+  TetrisBotPlayer,
+  WEIGHT_BOUNDS,
+  calibrateBotProfile,
+  computeWinrateSkillOffset,
+  createBotRepository,
+  decodeBoardBinaryRows,
+  encodeBoardBinaryRows,
+  enumerateLegalPlacements,
+  fitWeightsFromMoveSamples,
+  resolveMmrBucket
+} from './index.js';
+
+test('binary 20-row board encoding round-trips 10x20 grid faithfully in 20 integers', () => {
+  const board = createEmptyBoard();
+  board[19][0] = 'I';
+  board[19][9] = 'L';
+  board[18][4] = 'T';
+  board[5][7] = 'G';
+
+  const encoded = encodeBoardBinaryRows(board);
+  assert.equal(encoded.length, BOARD_HEIGHT);
+  assert.equal(encoded[19], (1 << 0) | (1 << 9));
+  assert.equal(encoded[18], 1 << 4);
+  assert.equal(encoded[0], 0);
+
+  const decoded = decodeBoardBinaryRows(encoded);
+  assert.equal(decoded.length, BOARD_HEIGHT);
+  assert.equal(decoded[19].length, BOARD_WIDTH);
+  assert.notEqual(decoded[19][0], null);
+  assert.notEqual(decoded[19][9], null);
+  assert.equal(decoded[19][1], null);
+  assert.notEqual(decoded[18][4], null);
+  assert.notEqual(decoded[5][7], null);
+});
+
+test('once-per-piece drop decision eliminates runaway ceiling Hard-Drop inflation at 800-1000 MMR while Master plays sharper', () => {
+  const noviceBot = new TetrisBotPlayer({
+    seed: 20261230,
+    playerMmr: 800,
+    difficulty: BOT_DIFFICULTIES.EASY
+  });
+  const masterBot = new TetrisBotPlayer({
+    seed: 20261230,
+    playerMmr: 1450,
+    difficulty: BOT_DIFFICULTIES.MASTER
+  });
+
+  // Simulate 35 seconds of real-time duel clock (80ms ticks, speedScale = 1)
+  for (let t = 0; t < 35_000; t += 80) {
+    if (!noviceBot.engine.gameOver) noviceBot.step(80);
+    if (!masterBot.engine.gameOver) masterBot.step(80);
+  }
+
+  // Novice 800 MMR bot places ~12-22 pieces in 35s at human pace (not 40+ ceiling hard-drops!)
+  assert.ok(
+    noviceBot.engine.pieceSeq >= 8 && noviceBot.engine.pieceSeq <= 28,
+    `Expected realistic human piece count in 35s for 800 MMR, got ${noviceBot.engine.pieceSeq}`
+  );
+  // Master 1450 MMR bot places noticeably more pieces and scores higher than 800 MMR novice
+  assert.ok(
+    masterBot.engine.pieceSeq > noviceBot.engine.pieceSeq + 8,
+    `Expected Master (${masterBot.engine.pieceSeq}) to play faster than Easy (${noviceBot.engine.pieceSeq})`
+  );
+  assert.ok(
+    masterBot.engine.score > noviceBot.engine.score,
+    `Expected Master score (${masterBot.engine.score}) > Easy score (${noviceBot.engine.score})`
+  );
+});
+
+test('live score-gap pacing modifier gently relaxes match bot when far ahead without touching easy/master', () => {
+  const matchBot = new TetrisBotPlayer({
+    seed: 42,
+    playerMmr: 1000,
+    difficulty: BOT_DIFFICULTIES.MATCH
+  });
+  const masterBot = new TetrisBotPlayer({
+    seed: 42,
+    playerMmr: 1450,
+    difficulty: BOT_DIFFICULTIES.MASTER
+  });
+
+  matchBot.engine.score = 2200;
+  matchBot.notifyHumanScore(400);
+  const matchMod = matchBot._getLivePacingModifiers();
+  assert.ok(matchMod.delayMult > 1.15);
+  assert.ok(matchMod.hardDropMult < 0.75);
+
+  masterBot.engine.score = 2200;
+  masterBot.notifyHumanScore(400);
+  const masterMod = masterBot._getLivePacingModifiers();
+  assert.equal(masterMod.delayMult, 1.0);
+  assert.equal(masterMod.hardDropMult, 1.0);
+});
+
+test('PlayerTelemetryTracker records human think delay, inputMethod, drop rates, and 20-row placement samples', () => {
+  const engine = new TetrisEngine({ seed: 9001 });
+  const tracker = new PlayerTelemetryTracker();
+
+  let clock = 1000;
+  tracker.startGame({
+    mode: 'solo',
+    rules: 'race',
+    defaultInputMethod: 'touch',
+    engine,
+    nowMs: clock
+  });
+
+  for (let i = 0; i < 10; i++) {
+    // Human thinks 480ms before first move and spreads placements across columns
+    clock += 480;
+    const targetShift = (i % 3) - 1; // -1, 0, +1
+    if (targetShift < 0) {
+      tracker.recordInput('left', 'touch', clock);
+      engine.move(-1, 0);
+      engine.move(-1, 0);
+    } else if (targetShift > 0) {
+      tracker.recordInput('right', 'touch', clock);
+      engine.move(1, 0);
+      engine.move(1, 0);
+    } else {
+      tracker.recordInput('rotate', 'touch', clock);
+      engine.rotate(1);
+    }
+
+    if (i === 2 && engine.canHold()) {
+      clock += 160;
+      tracker.recordInput('hold', 'touch', clock);
+      if (engine.hold()) {
+        tracker.onHoldSwapped(engine, clock);
+      }
+      clock += 400;
+      tracker.recordInput('right', 'touch', clock);
+      engine.move(1, 0);
+    }
+
+    clock += 260;
+    if (i % 2 === 0) {
+      tracker.recordInput('drop', 'touch', clock);
+      const res = engine.hardDrop();
+      tracker.onPieceLocked(res, engine, clock);
+    } else {
+      tracker.recordInput('down', 'touch', clock);
+      while (!engine.isGrounded()) {
+        engine.softDropStep();
+      }
+      const res = engine.lockCurrent();
+      tracker.onPieceLocked(res, engine, clock);
+    }
+    if (engine.gameOver) break;
+  }
+
+  const payload = tracker.finishGame({
+    score: engine.score,
+    lines: engine.lines,
+    level: engine.level,
+    durationMs: clock - 1000
+  });
+
+  assert.ok(payload);
+  assert.equal(payload.inputMethod, 'touch');
+  assert.equal(payload.piecesPlaced, 10);
+  assert.ok(payload.avgThinkMs >= 380 && payload.avgThinkMs <= 600);
+  assert.equal(payload.hardDropRate, 0.5);
+  assert.equal(payload.softDropRate, 0.5);
+  assert.ok(payload.holdRate > 0);
+  assert.equal(payload.samples.length, 10);
+  assert.equal(payload.samples[0].b.length, 20);
+});
+
+test('imitation learning shifts heuristic weights toward demonstrated right-well Tetris stacking style within safe bounds', () => {
+  // Board with heights [2,2,2,2,2,2,2,0,0,0] where player deliberately stacks cols 7-8 with 'O'
+  // to preserve a clean 2-deep right-edge well in col 9 (wellBonus = 2) rather than flattening col 8-9
+  const board = createEmptyBoard();
+  for (let y = 18; y < 20; y++) {
+    for (let x = 0; x < 7; x++) {
+      board[y][x] = 'T';
+    }
+  }
+  const encoded = encodeBoardBinaryRows(board);
+  const candidates = enumerateLegalPlacements(board, 'O', 0);
+  const wellMove = candidates.find((c) => c.features.wellBonus >= 2 && c.features.holes === 0);
+  assert.ok(wellMove, 'Expected legal O placement building a clean right-edge well');
+
+  const samples = Array.from({ length: 14 }, () => ({
+    b: encoded,
+    p: 'O',
+    r: wellMove.rot,
+    x: wellMove.x
+  }));
+
+  // Start from zero well preference and verify imitation learning learns the player's well-building habit
+  const startWeights = {
+    ...DEFAULT_HEURISTIC_WEIGHTS,
+    wellBonus: 0.0
+  };
+  const { weights: learned, acceptedSamples } = fitWeightsFromMoveSamples(startWeights, samples, {
+    rules: 'race',
+    lines: 24,
+    learningRate: 0.12,
+    l2Reg: 0.0
+  });
+
+  assert.equal(acceptedSamples, 14);
+  assert.ok(
+    learned.wellBonus > 0.05,
+    `Expected wellBonus weight to increase from 0, got ${learned.wellBonus}`
+  );
+  for (const [key, [minV, maxV]] of Object.entries(WEIGHT_BOUNDS)) {
+    assert.ok(learned[key] >= minV && learned[key] <= maxV, `Weight ${key} out of safe bounds`);
+  }
+});
+
+test('SQLite bot repository blends player telemetry by MMR bucket & input method and auto-tunes Match winrate', () => {
+  const db = new DatabaseSync(':memory:');
+  const repo = createBotRepository(db);
+
+  assert.equal(resolveMmrBucket(820), 'novice');
+  assert.equal(resolveMmrBucket(1020), 'intermediate');
+  assert.equal(resolveMmrBucket(1250), 'advanced');
+  assert.equal(resolveMmrBucket(1480), 'master');
+
+  const coldProfile = repo.getCalibratedProfile({
+    playerMmr: 1000,
+    difficulty: BOT_DIFFICULTIES.MATCH,
+    inputMethod: 'touch'
+  });
+  assert.equal(coldProfile.learnedAlpha, 0);
+  assert.equal(coldProfile.winrateOffsetMmr, 0);
+
+  // Feed 20 relaxed mobile touch games (slow thinkMs ~780ms, low hardDropRate ~0.10)
+  for (let g = 0; g < 20; g++) {
+    const res = repo.ingestTelemetry({
+      userMmr: 1010,
+      payload: {
+        mode: 'solo',
+        rules: 'race',
+        inputMethod: 'touch',
+        piecesPlaced: 25,
+        score: 1200,
+        lines: 8,
+        avgPieceMs: 2200,
+        avgThinkMs: 780,
+        avgActionsPerPiece: 4.2,
+        hardDropRate: 0.1,
+        softDropRate: 0.35,
+        holdRate: 0.15,
+        holesCreatedRate: 0.22,
+        tetrisRate: 0.05,
+        samples: []
+      }
+    });
+    assert.equal(res.ok, true);
+  }
+
+  // Feed 6 fast desktop keyboard games in the same MMR bucket
+  for (let g = 0; g < 6; g++) {
+    repo.ingestTelemetry({
+      userMmr: 1030,
+      payload: {
+        mode: 'ranked',
+        rules: 'attack',
+        inputMethod: 'keyboard',
+        piecesPlaced: 35,
+        score: 3200,
+        lines: 18,
+        avgPieceMs: 1050,
+        avgThinkMs: 290,
+        avgActionsPerPiece: 4.5,
+        hardDropRate: 0.78,
+        softDropRate: 0.4,
+        holdRate: 0.55,
+        holesCreatedRate: 0.08,
+        tetrisRate: 0.3,
+        samples: []
+      }
+    });
+  }
+
+  const learnedTouch = repo.getCalibratedProfile({
+    playerMmr: 1000,
+    difficulty: BOT_DIFFICULTIES.MATCH,
+    inputMethod: 'touch'
+  });
+  const learnedKeyboard = repo.getCalibratedProfile({
+    playerMmr: 1000,
+    difficulty: BOT_DIFFICULTIES.MATCH,
+    inputMethod: 'keyboard'
+  });
+
+  assert.ok(learnedTouch.learnedAlpha > 0.5);
+  // Touch bot adapts to slower mobile pace & lower Hard Drop rate than keyboard bot!
+  assert.ok(learnedTouch.thinkMs > learnedKeyboard.thinkMs + 80);
+  assert.ok(learnedTouch.hardDropRate < learnedKeyboard.hardDropRate);
+
+  // Layer 3: Record 10 bot wins vs 1 human win in 'match' mode -> bot automatically softens its effective MMR!
+  for (let i = 0; i < 10; i++) {
+    repo.recordBotMatchOutcome({ playerMmr: 1000, difficulty: 'match', botWon: true });
+  }
+  repo.recordBotMatchOutcome({ playerMmr: 1000, difficulty: 'match', botWon: false });
+
+  assert.ok(computeWinrateSkillOffset(10, 1) < -80);
+  const autoSoftened = repo.getCalibratedProfile({
+    playerMmr: 1000,
+    difficulty: BOT_DIFFICULTIES.MATCH,
+    inputMethod: 'touch'
+  });
+  assert.ok(autoSoftened.winrateOffsetMmr < -80);
+  assert.ok(autoSoftened.effectiveMmr < 920);
+  // Display name keeps the player's clean MMR label
+  assert.equal(autoSoftened.botMmr, 1000);
+
+  const summary = repo.getLearningSummary();
+  assert.equal(summary.totalGamesLearned, 26);
+  assert.equal(summary.totalBotDuels, 11);
+});
