@@ -58,6 +58,7 @@ export function createAppServer(options = {}) {
     store,
     reconnectGraceMs: options.reconnectGraceMs ?? 15000,
     waitingRoomTtlMs: options.waitingRoomTtlMs ?? 5 * 60 * 1000,
+    finishedRoomTtlMs: options.finishedRoomTtlMs ?? 2 * 60 * 1000,
     countdownMs: options.countdownMs ?? 3000
   });
 
@@ -717,6 +718,7 @@ if (isMain) {
   });
   server.listen(port, host, () => {
     console.log(`Tetris server listening on http://${host}:${port} (${publicOrigin})`);
+    setInterval(() => store.pruneExpired(), 60 * 60 * 1000).unref?.();
     startTelegramBotPolling({ botToken, botUsername, publicOrigin, store });
     /* [VIBE AUTH TEMPORARILY COMMENTED OUT]
     configureVibeBot({

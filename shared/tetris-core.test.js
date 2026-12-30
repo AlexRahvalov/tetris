@@ -45,7 +45,7 @@ test('classic line scoring: 40 / 100 / 300 / 1200 * (level + 1)', () => {
   assert.equal(calculateLineScore(4, 2), 3600);
 });
 
-test('soft drop awards 1 point per cell, hard drop awards 0 drop points', () => {
+test('soft drop awards 1 point per cell, hard drop awards 2 points per cell', () => {
   const engine = new TetrisEngine({ seed: 77 });
   assert.equal(engine.softDropStep(), true);
   assert.equal(engine.score, 1);
@@ -53,8 +53,10 @@ test('soft drop awards 1 point per cell, hard drop awards 0 drop points', () => 
   const engine2 = new TetrisEngine({ seed: 77 });
   const res = engine2.hardDrop();
   assert.ok(res.dropped > 5);
+  assert.equal(res.dropPoints, res.dropped * 2);
+  assert.ok(res.trail && res.trail.toY > res.trail.fromY);
   assert.equal(res.linesCleared, 0);
-  assert.equal(engine2.score, 0);
+  assert.equal(engine2.score, res.dropped * 2);
 });
 
 test('advances level every 10 cleared lines starting from 0', () => {
@@ -80,7 +82,7 @@ test('advances level every 10 cleared lines starting from 0', () => {
   assert.equal(res.clearedRows.length, 1);
   assert.equal(res.clearedRows[0].y, BOARD_HEIGHT - 1);
   assert.equal(res.clearedRows[0].cells.length, 10);
-  assert.equal(engine.score, 40);
+  assert.equal(engine.score, 40 + res.dropped * 2);
   assert.equal(engine.lines, 10);
   assert.equal(engine.level, 1);
 

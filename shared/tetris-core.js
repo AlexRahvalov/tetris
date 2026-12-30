@@ -75,11 +75,31 @@ const I_KICKS = {
   '0>3': [[0, 0], [-1, 0], [2, 0], [-1, -2], [2, 1]]
 };
 
-// Classic Nintendo scoring: 40 / 100 / 300 / 1200 * (level + 1)
+// Classic Nintendo line scoring: 40 / 100 / 300 / 1200 * (level + 1)
+// Guideline drop scoring: Soft Drop = +1 pt/cell, Hard Drop = +2 pts/cell
 export const LINE_CLEAR_POINTS = [0, 40, 100, 300, 1200];
+export const HARD_DROP_POINTS_PER_CELL = 2;
 export const LOCK_DELAY_MS = 450;
 export const MAX_LOCK_RESETS = 8;
 export const MAX_GROUNDED_MS = 1600;
+
+/**
+ * Computes generous mathematical upper bound of legitimate score for a given number of cleared lines.
+ */
+export function computeMaxPlausibleScore(totalLines) {
+  const ln = Math.max(0, Math.min(20_000, Math.floor(Number(totalLines) || 0)));
+  let maxScore = 2400; // max drop points on initial stack before any line clears
+  let remaining = ln;
+  let lv = 0;
+  while (remaining > 0) {
+    const chunk = Math.min(10, remaining);
+    // Max line score per line is 1200 / 4 = 300 * (lv + 1), plus generous drop margin per line
+    maxScore += chunk * (300 * (lv + 1) + 120);
+    remaining -= chunk;
+    lv++;
+  }
+  return maxScore;
+}
 
 export function createRng(seed) {
   let state = (seed >>> 0) || 1;
@@ -372,19 +392,40 @@ export class TetrisEngine {
   }
 
   /**
-   * Hard drop: drops immediately to bottom and awards 0 drop points per spec.
+   * Hard drop: drops immediately to bottom and awards +2 points per dropped cell.
    */
   hardDrop() {
     if (this.gameOver || !this.current) {
-      return { dropped: 0, linesCleared: 0, pointsGained: 0, gameOver: this.gameOver };
+      return {
+        dropped: 0,
+        dropPoints: 0,
+        trail: null,
+        linesCleared: 0,
+        pointsGained: 0,
+        clearedRows: [],
+        rowDropOffsets: null,
+        gameOver: this.gameOver
+      };
     }
+    const fromY = this.current.y;
+    const trailMatrix = this.current.matrix.map((row) => [...row]);
+    const trailX = this.current.x;
+    const trailType = this.current.type;
+
     let dropped = 0;
     while (!this._collides(this.current.matrix, this.current.x, this.current.y + 1)) {
       this.current.y++;
       dropped++;
     }
+    const toY = this.current.y;
+    const dropPoints = dropped * HARD_DROP_POINTS_PER_CELL;
+    this.score += dropPoints;
     const lockResult = this.lockCurrent();
-    return { dropped, ...lockResult };
+    const trail =
+      dropped > 0
+        ? { x: trailX, fromY, toY, type: trailType, matrix: trailMatrix }
+        : null;
+    return { dropped, dropPoints, trail, ...lockResult };
   }
 
   stepDown() {

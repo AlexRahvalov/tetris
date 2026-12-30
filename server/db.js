@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { INITIAL_MMR, calculateEloUpdate } from './elo.js';
+import { computeMaxPlausibleScore } from '../shared/tetris-core.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DB_PATH = process.env.DB_PATH || path.join(__dirname, 'tetris.db');
@@ -280,11 +281,11 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH) {
     const lv = Math.max(0, Math.floor(Number(level) || 0));
     const ln = Math.max(0, Math.floor(Number(lines) || 0));
 
-    // Basic plausibility checks against trivial curl spoofing
+    // Basic plausibility checks against trivial curl/WS spoofing
     if (s > 9_999_999 || ln > 20_000 || lv > 2_000) {
       throw new Error('Недопустимое значение счёта');
     }
-    if (ln === 0 && s > 2000) {
+    if (s > computeMaxPlausibleScore(ln)) {
       throw new Error('Некорректное соотношение очков и линий');
     }
     if (durationMs !== null && Number(durationMs) > 0 && s > 5000 && Number(durationMs) < 5000) {
@@ -423,10 +424,18 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH) {
 
     // Update best_score if beaten during a duel
     if (p1.score > u1.best_score) {
-      submitBestRecord(u1.id, { score: p1.score, level: p1.level || 0, lines: p1.lines || 0 });
+      try {
+        submitBestRecord(u1.id, { score: p1.score, level: p1.level || 0, lines: p1.lines || 0 });
+      } catch {
+        // Ignore implausible duel score for global records
+      }
     }
     if (p2.score > u2.best_score) {
-      submitBestRecord(u2.id, { score: p2.score, level: p2.level || 0, lines: p2.lines || 0 });
+      try {
+        submitBestRecord(u2.id, { score: p2.score, level: p2.level || 0, lines: p2.lines || 0 });
+      } catch {
+        // Ignore implausible duel score for global records
+      }
     }
 
     let delta1 = 0;
@@ -500,6 +509,21 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH) {
     };
   }
 
+  function pruneExpired(now = Date.now()) {
+    const authRes = db
+      .prepare('DELETE FROM telegram_auth_codes WHERE expires_at <= ?')
+      .run(now);
+    const sessRes = db
+      .prepare('DELETE FROM sessions WHERE expires_at <= ?')
+      .run(now);
+    return {
+      prunedAuthCodes: Number(authRes.changes || 0),
+      prunedSessions: Number(sessRes.changes || 0)
+    };
+  }
+
+  pruneExpired();
+
   return {
     db,
     publicUser,
@@ -518,6 +542,7 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH) {
     submitBestRecord,
     getRecordsLeaderboard,
     getRankedLeaderboard,
-    recordDuelMatch
+    recordDuelMatch,
+    pruneExpired
   };
 }

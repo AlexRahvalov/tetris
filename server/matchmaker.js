@@ -1,4 +1,7 @@
 import { getAllowedMmrGap } from './elo.js';
+import { computeMaxPlausibleScore } from '../shared/tetris-core.js';
+
+const MAX_LINES_STEP_PER_PACKET = 24;
 
 function sendJson(ws, payload) {
   if (ws && ws.readyState === 1) {
@@ -20,6 +23,7 @@ export class Matchmaker {
     this.store = options.store;
     this.reconnectGraceMs = options.reconnectGraceMs ?? 15000;
     this.waitingRoomTtlMs = options.waitingRoomTtlMs ?? 5 * 60 * 1000; // 5 minutes
+    this.finishedRoomTtlMs = options.finishedRoomTtlMs ?? 2 * 60 * 1000; // 2 minutes
     this.countdownMs = options.countdownMs ?? 3000;
     this.now = options.now || (() => Date.now());
 
@@ -39,6 +43,7 @@ export class Matchmaker {
       }
       clearTimeout(room.countdownTimer);
       clearTimeout(room.waitingTimer);
+      clearTimeout(room.finishedTimer);
     }
   }
 
@@ -311,7 +316,8 @@ export class Matchmaker {
       players: [],
       seriesWins: new Map(),
       countdownTimer: null,
-      waitingTimer: null
+      waitingTimer: null,
+      finishedTimer: null
     };
     this.rooms.set(code, room);
     return room;
@@ -350,7 +356,9 @@ export class Matchmaker {
   _beginMatchCountdown(room) {
     clearTimeout(room.countdownTimer);
     clearTimeout(room.waitingTimer);
+    clearTimeout(room.finishedTimer);
     room.waitingTimer = null;
+    room.finishedTimer = null;
     room.status = 'countdown';
     room.seed = (Math.floor(Math.random() * 0xffffffff) >>> 0) || 1;
 
@@ -413,18 +421,57 @@ export class Matchmaker {
     return { room, self, opponent };
   }
 
+  _applyValidatedProgress(self, msg) {
+    const rawScore = Number(msg.score);
+    const rawLines = Number(msg.lines);
+    if (!Number.isFinite(rawScore) || !Number.isFinite(rawLines)) {
+      return false;
+    }
+
+    const nextScore = Math.max(0, Math.floor(rawScore));
+    const nextLines = Math.max(0, Math.floor(rawLines));
+
+    // Score and cleared lines in Tetris are strictly monotonic within a single match
+    if (nextScore < self.score || nextLines < self.lines) {
+      return false;
+    }
+
+    // Cap single-packet line jump (allows up to 6 Tetrises batched over a brief mobile reconnect)
+    const deltaLines = nextLines - self.lines;
+    if (deltaLines > MAX_LINES_STEP_PER_PACKET) {
+      return false;
+    }
+
+    // Verify both cumulative and incremental score ceilings against cleared lines
+    const maxTotalScore = computeMaxPlausibleScore(nextLines);
+    if (nextScore > maxTotalScore) {
+      return false;
+    }
+    const maxStepGain = maxTotalScore - computeMaxPlausibleScore(self.lines) + 2400;
+    if (nextScore - self.score > maxStepGain) {
+      return false;
+    }
+
+    self.score = nextScore;
+    self.lines = nextLines;
+    self.level = Math.floor(nextLines / 10);
+    if (Array.isArray(msg.board)) {
+      self.board = msg.board
+        .slice(0, 20)
+        .map((row) => String(row || '').slice(0, 10));
+    }
+    return true;
+  }
+
   handleState(client, msg) {
     const found = this._findSlots(client);
-    if (!found) return;
+    if (!found) return false;
     const { room, self, opponent } = found;
-    if (room.status !== 'playing' && room.status !== 'countdown') return;
-    if (self.toppedOut) return;
+    if (room.status !== 'playing' && room.status !== 'countdown') return false;
+    if (self.toppedOut) return false;
 
-    self.score = Math.max(0, Math.floor(Number(msg.score) || 0));
-    self.lines = Math.max(0, Math.floor(Number(msg.lines) || 0));
-    self.level = Math.max(0, Math.floor(Number(msg.level) || 0));
-    if (Array.isArray(msg.board)) {
-      self.board = msg.board.slice(0, 20);
+    if (!this._applyValidatedProgress(self, msg)) {
+      return false;
     }
 
     if (opponent && opponent.client) {
@@ -441,6 +488,7 @@ export class Matchmaker {
     if (opponent && opponent.toppedOut && self.score > opponent.score) {
       this._finishMatch(room, self.userId, 'overtake');
     }
+    return true;
   }
 
   handleGameOver(client, msg) {
@@ -450,12 +498,9 @@ export class Matchmaker {
     if (room.status !== 'playing' && room.status !== 'countdown') return;
     if (self.toppedOut) return;
 
-    self.score = Math.max(self.score, Math.floor(Number(msg.score) || 0));
-    self.lines = Math.max(self.lines, Math.floor(Number(msg.lines) || 0));
-    self.level = Math.max(self.level, Math.floor(Number(msg.level) || 0));
-    if (Array.isArray(msg.board)) {
-      self.board = msg.board.slice(0, 20);
-    }
+    // Apply final score/lines only if plausible; otherwise end game with last verified state
+    this._applyValidatedProgress(self, msg);
+    self.level = Math.floor(self.lines / 10);
     self.toppedOut = true;
 
     if (!opponent) {
@@ -521,9 +566,19 @@ export class Matchmaker {
     if (room.status === 'finished') return;
     room.status = 'finished';
     clearTimeout(room.countdownTimer);
+    clearTimeout(room.finishedTimer);
     for (const p of room.players) {
       clearTimeout(p.disconnectTimer);
       p.disconnectTimer = null;
+    }
+
+    if (this.finishedRoomTtlMs > 0) {
+      room.finishedTimer = setTimeout(() => {
+        if (room.status === 'finished') {
+          this._destroyRoom(room);
+        }
+      }, this.finishedRoomTtlMs);
+      room.finishedTimer.unref?.();
     }
 
     if (room.players.length < 2) return;
@@ -648,6 +703,7 @@ export class Matchmaker {
   _destroyRoom(room) {
     clearTimeout(room.countdownTimer);
     clearTimeout(room.waitingTimer);
+    clearTimeout(room.finishedTimer);
     for (const p of room.players) {
       clearTimeout(p.disconnectTimer);
       this.userRoom.delete(p.userId);

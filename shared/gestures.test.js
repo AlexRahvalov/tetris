@@ -173,7 +173,7 @@ test('fast vertical swipe (>= 40dp, >= 800 dp/s) triggers ONLY hard drop with ze
   recognizer.pointerUp({ pointerId: 1, x: 103, y: 165, time: 55 });
 
   assert.deepEqual(log, ['hard_drop']);
-  assert.equal(engine.score, 0); // Hard drop awards 0 points, no stray soft drop points!
+  assert.ok(engine.score > 0 && engine.score % 2 === 0); // Hard drop awards +2 pts/cell, zero stray soft_step!
 });
 
 test('natural downward swipe starting with slow initial acceleration triggers hard drop cleanly', () => {
@@ -187,7 +187,7 @@ test('natural downward swipe starting with slow initial acceleration triggers ha
   recognizer.pointerUp({ pointerId: 1, x: 102, y: 152, time: 115 });
 
   assert.deepEqual(log, ['hard_drop']);
-  assert.equal(engine.score, 0);
+  assert.ok(engine.score > 0 && engine.score % 2 === 0);
 });
 
 test('calm downward drag activates soft drop while moving or holding and never hard-drops on release', () => {

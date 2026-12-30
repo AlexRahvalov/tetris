@@ -337,6 +337,8 @@ const state = {
   softDropActive: false,
   scoreFlash: null,
   lineClearAnim: null,
+  hardDropAnim: null,
+  boardImpactAt: 0,
   lastNewRecordId: null,
   leadersTab: 'local', // 'local' | 'records' | 'ranked'
   leadersReturnTo: 'home', // 'home' | 'over'
@@ -1849,6 +1851,19 @@ function renderBoard() {
   const now = performance.now();
   const palette = getActiveThemeMeta(settings.theme).canvas;
   const cell = boardCanvas.width / BOARD_WIDTH;
+
+  // Tactile ~85ms micro-bounce of the board on Hard Drop impact
+  if (state.boardImpactAt > 0) {
+    const ip = (now - state.boardImpactAt) / 85;
+    if (ip >= 1) {
+      state.boardImpactAt = 0;
+      boardCanvas.style.transform = '';
+    } else if (ip >= 0) {
+      const offsetY = Math.sin(ip * Math.PI) * (1 - ip * 0.4) * 2.6;
+      boardCanvas.style.transform = `translate3d(0, ${offsetY.toFixed(2)}px, 0)`;
+    }
+  }
+
   boardCtx.fillStyle = palette.field;
   boardCtx.fillRect(0, 0, boardCanvas.width, boardCanvas.height);
 
@@ -1899,6 +1914,46 @@ function renderBoard() {
     boardCtx.fillText(String(engine.level), boardCanvas.width / 2, cell * 2);
   }
   boardCtx.restore();
+
+  // Translucent Hard Drop vertical trail (~110ms, drawn behind blocks so view stays 100% clear)
+  if (state.hardDropAnim) {
+    const hd = state.hardDropAnim;
+    const tp = (now - hd.startAt) / hd.durationMs;
+    if (tp >= 1) {
+      state.hardDropAnim = null;
+    } else if (tp >= 0) {
+      const trailColor = palette.pieces[hd.type] || PIECE_COLORS[hd.type];
+      const cols = hd.matrix[0]?.length || 0;
+      boardCtx.save();
+      for (let mx = 0; mx < cols; mx++) {
+        let minMy = -1;
+        let maxMy = -1;
+        for (let my = 0; my < hd.matrix.length; my++) {
+          if (hd.matrix[my][mx]) {
+            if (minMy === -1) minMy = my;
+            maxMy = my;
+          }
+        }
+        if (minMy === -1) continue;
+        const bx = hd.x + mx;
+        if (bx < 0 || bx >= BOARD_WIDTH) continue;
+
+        const topRow = Math.max(0, hd.fromY + minMy + (hd.toY - hd.fromY) * tp * 0.55);
+        const botRow = Math.min(BOARD_HEIGHT, hd.toY + maxMy + 1);
+        const y0 = topRow * cell;
+        const y1 = botRow * cell;
+        if (y1 <= y0 + 1) continue;
+
+        const grad = boardCtx.createLinearGradient(0, y0, 0, y1);
+        grad.addColorStop(0, 'rgba(0,0,0,0)');
+        grad.addColorStop(1, trailColor);
+        boardCtx.globalAlpha = (1 - tp) * 0.26;
+        boardCtx.fillStyle = grad;
+        boardCtx.fillRect(bx * cell + 2, y0, Math.max(2, cell - 4), y1 - y0);
+      }
+      boardCtx.restore();
+    }
+  }
 
   // Check active line-clear animation progress
   let anim = state.lineClearAnim;
@@ -2176,6 +2231,9 @@ function launchGameLoop() {
   state.softDropActive = false;
   state.scoreFlash = null;
   state.lineClearAnim = null;
+  state.hardDropAnim = null;
+  state.boardImpactAt = 0;
+  boardCanvas.style.transform = '';
   state.lastTick = performance.now();
 
   hidePoster();
@@ -2528,6 +2586,8 @@ function stopGameLoop() {
   gestures.reset();
   state.running = false;
   state.softDropActive = false;
+  state.boardImpactAt = 0;
+  if (boardCanvas) boardCanvas.style.transform = '';
   cancelAnimationFrame(state.rafId);
 }
 
@@ -2667,6 +2727,15 @@ function performAction(action) {
       state.visualPieceX = engine.current.x;
     }
     const res = engine.hardDrop();
+    if (res.dropped > 0 && res.trail) {
+      const now = performance.now();
+      state.hardDropAnim = {
+        ...res.trail,
+        startAt: now,
+        durationMs: 110
+      };
+      state.boardImpactAt = now;
+    }
     sfx.drop();
     vibrate(14);
     highlightGesture('drop');

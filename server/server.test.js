@@ -678,3 +678,77 @@ test('Ranked Matchmaking updates Elo MMR and supports 15s reconnect grace window
     await srv.close();
   }
 });
+
+test('Duel anti-cheat blocks spoofed WS scores, finished rooms auto-clean after TTL, and expired DB rows prune', async () => {
+  const srv = await startTestServer({ finishedRoomTtlMs: 120 });
+  try {
+    const uHonest = srv.store.upsertTelegramUser({ id: '601', first_name: 'Честный' });
+    const uCheater = srv.store.upsertTelegramUser({ id: '602', first_name: 'Читер' });
+    const tHonest = srv.store.createSession(uHonest.id);
+    const tCheater = srv.store.createSession(uCheater.id);
+
+    const cHonest = connectWsClient(srv.wsUrl, tHonest);
+    const cCheater = connectWsClient(srv.wsUrl, tCheater);
+    await Promise.all([cHonest.waitFor('connected'), cCheater.waitFor('connected')]);
+
+    cHonest.send({ type: 'find_ranked' });
+    await cHonest.waitFor('queued');
+    cCheater.send({ type: 'find_ranked' });
+
+    const [startHonest] = await Promise.all([
+      cHonest.waitFor('match_start'),
+      cCheater.waitFor('match_start')
+    ]);
+    const roomCode = startHonest.code;
+    assert.equal(srv.matchmaker.rooms.has(roomCode), true);
+
+    // Honest player scores a legitimate 600 pts with 4 lines
+    cHonest.send({ type: 'state', score: 600, lines: 4, level: 0, board: [] });
+    await cCheater.waitFor('opponent_state');
+
+    // Cheater sends impossible score-to-lines WS packets & huge line jump -> must be rejected!
+    cCheater.send({ type: 'state', score: 500000, lines: 2, level: 99, board: [] });
+    cCheater.send({ type: 'state', score: 999999, lines: 500, level: 50, board: [] });
+
+    // Cheater then sends spoofed game_over -> server rejects fake score (keeps 0) and awards win to Honest!
+    cCheater.send({ type: 'game_over', score: 500000, lines: 2, level: 99, board: [] });
+
+    const [endHonest, endCheater] = await Promise.all([
+      cHonest.waitFor('match_end'),
+      cCheater.waitFor('match_end')
+    ]);
+    assert.equal(endHonest.youWon, true);
+    assert.equal(endCheater.youWon, false);
+    assert.equal(endHonest.opponentScore, 0);
+    assert.equal(endHonest.mmrDelta, 16);
+    assert.equal(endCheater.mmrDelta, -16);
+
+    // Finished room must remain briefly for rematch, then auto-clean after finishedRoomTtlMs
+    assert.equal(srv.matchmaker.rooms.has(roomCode), true);
+    await new Promise((r) => setTimeout(r, 180));
+    assert.equal(srv.matchmaker.rooms.has(roomCode), false);
+    assert.equal(srv.matchmaker.userRoom.has(uHonest.id), false);
+
+    // Verify expired auth codes & sessions pruning
+    const now = Date.now();
+    srv.store.db
+      .prepare(
+        "INSERT INTO telegram_auth_codes (code, status, created_at, expires_at) VALUES ('exp_code', 'pending', ?, ?)"
+      )
+      .run(now - 20000, now - 1000);
+    srv.store.db
+      .prepare(
+        "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES ('exp_sess', ?, ?, ?)"
+      )
+      .run(uHonest.id, now - 20000, now - 1000);
+
+    const pruned = srv.store.pruneExpired(now);
+    assert.equal(pruned.prunedAuthCodes, 1);
+    assert.equal(pruned.prunedSessions, 1);
+
+    cHonest.ws.close();
+    cCheater.ws.close();
+  } finally {
+    await srv.close();
+  }
+});
