@@ -1,6 +1,6 @@
 {
   "name": "tetris-classic-client",
-  "version": "0.3.0-dev.5",
+  "version": "0.3.0-dev.6",
   "private": true,
   "type": "module",
   "scripts": {

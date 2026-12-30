@@ -119,6 +119,9 @@ body {
   background: var(--ground);
   color: var(--ink);
   font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: geometricPrecision;
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
@@ -970,8 +973,11 @@ html.is-vibe-miniapp #app {
 .toast {
   position: absolute;
   top: 12%;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 0;
+  right: 0;
+  width: fit-content;
+  max-width: calc(100% - 16px);
+  margin: 0 auto;
   background: var(--ink);
   color: var(--field);
   padding: 5px 12px;
@@ -2091,7 +2097,7 @@ button.value-row:disabled {
     transform: translateY(100%);
   }
   to {
-    transform: translateY(0);
+    transform: none;
   }
 }
 
@@ -2509,4 +2515,437 @@ button.value-row:disabled {
 .poster-actions {
   display: flex;
   flex-direction: column;
+}
+
+/* Desktop Keyboard Legend (hidden on mobile/touch) */
+.desktop-keys-card {
+  display: none;
+}
+
+/* Pointer Hover Polish for Web / Desktop */
+@media (hover: hover) and (pointer: fine) {
+  .action-row:hover,
+  .action-cell:hover {
+    opacity: 0.72;
+  }
+
+  .theme-chip:not(.active):hover,
+  .tab-btn:not(.active):hover,
+  .seg-btn:not(.active):hover,
+  .sheet-channel-option:not(.active):hover,
+  .sheet-outline-btn:hover,
+  .auth-service-card:hover,
+  .user-pill:hover,
+  .hold-slot-btn:not(.is-locked):hover,
+  .pad-btn:hover,
+  .back-footer-btn:hover,
+  .sheet-cancel-btn:hover,
+  .switch-row:hover,
+  button.value-row:not(:disabled):hover {
+    background: var(--shade);
+  }
+
+  .leader-item.is-clickable:not(.is-top):hover,
+  .leaders-me-footer.is-clickable:hover {
+    background: var(--blue-soft);
+  }
+
+  .slab-btn:hover,
+  .sheet-slab-btn:hover {
+    opacity: 0.92;
+  }
+}
+
+/* ==========================================================================
+   ADAPTIVE WEB DESIGN: TABLET & DESKTOP (>= 768px and >= 860px)
+   ========================================================================== */
+@media (min-width: 768px) {
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 14px 20px;
+    background: var(--shade);
+  }
+
+  [data-theme='amoled'] body {
+    background: #000000;
+  }
+
+  #app {
+    max-width: 1120px;
+    width: 100%;
+    height: min(940px, calc(100dvh - 28px));
+    border: 2px solid var(--ink);
+    background: var(--ground);
+  }
+
+  html.is-tg-miniapp #app {
+    max-width: 1120px;
+    height: min(940px, calc(var(--tg-viewport-stable-height, 100dvh) - 20px));
+  }
+
+  /* Crisp integer 2px borders on desktop monitors (avoids 1.5px subpixel anti-alias blur) */
+  .user-pill,
+  #canvas-board,
+  .pad-btn,
+  .hold-slot-btn,
+  .profile-match-item,
+  .duel-rules-badge,
+  #screen-game.is-duel .rail-self-panel {
+    border-width: 2px;
+  }
+
+  #canvas-opponent {
+    border-width: 3px;
+  }
+
+  /* Clamp viewport-dependent typography smoothly on large desktop monitors */
+  .poster-title {
+    font-size: 88px;
+  }
+
+  .sub-title {
+    font-size: 52px;
+  }
+
+  .home-stat-num {
+    font-size: 74px;
+  }
+
+  .poster-head {
+    font-size: 72px;
+  }
+
+  .poster-big-score {
+    font-size: 124px;
+  }
+
+  .lobby-sheet-num {
+    font-size: 88px;
+  }
+
+  .compare-score {
+    font-size: 56px;
+  }
+
+  .profile-stat-num {
+    font-size: 40px;
+  }
+
+  /* Center Bottom Sheets as sharp Swiss Modal Cards on Tablet/Desktop */
+  .sheet-root {
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+
+  .sheet-panel {
+    max-width: 490px;
+    max-height: min(86dvh, 760px);
+    border: 3px solid var(--ink);
+    animation: modalPop 180ms var(--ease-out-strong) both;
+  }
+
+  @keyframes modalPop {
+    from {
+      opacity: 0;
+      transform: translateY(14px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  /* Constrain Poster Overlays (Pause / Game Over / Duel End) nicely on wide screens */
+  .poster-inner {
+    max-width: 660px;
+    width: 100%;
+    margin: 0 auto;
+    padding: 36px 24px 28px;
+  }
+
+  /* Leaderboard Screen Desktop Centering */
+  #screen-leaders .sub-header,
+  #screen-leaders .leaders-tabs,
+  #screen-leaders .table-wrap,
+  #screen-leaders .sub-actions {
+    max-width: 820px;
+    width: 100%;
+    margin-left: auto;
+    margin-right: auto;
+  }
+
+  #screen-leaders .leader-item {
+    font-size: 16px;
+    padding: 0 10px;
+  }
+
+  #screen-leaders .table-head {
+    font-size: 12px;
+    padding: 7px 10px;
+  }
+
+  #screen-leaders #btn-leaders-play {
+    max-width: 788px;
+    width: calc(100% - 32px);
+    height: 74px;
+    margin: 6px auto 18px;
+    padding: 0 22px;
+  }
+
+  /* Settings Screen Desktop Framing */
+  .settings-container {
+    max-width: 720px;
+    padding-top: 26px;
+  }
+
+  .settings-footer-wrap {
+    max-width: 720px;
+    width: 100%;
+    margin: 0 auto;
+  }
+}
+
+@media (min-width: 860px) {
+  /* 1. AUTH SCREEN: 2-Column Swiss Split */
+  #screen-auth.active {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 1fr auto;
+    column-gap: 44px;
+    padding: 36px 44px 0;
+  }
+
+  #screen-auth .home-top {
+    grid-column: 1;
+    grid-row: 1;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+
+  #screen-auth .theme-bar {
+    margin-top: 18px;
+    max-width: 360px;
+  }
+
+  #screen-auth .auth-body {
+    grid-column: 2;
+    grid-row: 1;
+    padding: 28px;
+    border: 2px solid var(--ink);
+    background: var(--field);
+    align-self: center;
+  }
+
+  #screen-auth .auth-footer-note {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    margin-top: 16px;
+  }
+
+  /* 2. HOME SCREEN: 2-Column Swiss Poster Dashboard */
+  #screen-home.active {
+    display: grid;
+    grid-template-columns: 1.06fr 0.94fr;
+    grid-template-rows: 1fr auto;
+    column-gap: 48px;
+    row-gap: 24px;
+    padding: 34px 42px;
+    align-items: stretch;
+  }
+
+  #screen-home .home-top {
+    grid-column: 1;
+    grid-row: 1;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+  }
+
+  #screen-home .theme-bar {
+    margin-top: 16px;
+    max-width: 380px;
+  }
+
+  #screen-home .home-stats-grid {
+    grid-column: 1;
+    grid-row: 2;
+    padding: 22px 0 0;
+    margin: 0;
+    border-top: 2px solid var(--ink);
+  }
+
+  #screen-home .home-actions {
+    grid-column: 2;
+    grid-row: 1;
+    padding: 0;
+    justify-content: flex-end;
+    gap: 4px;
+  }
+
+  #screen-home #btn-home-play {
+    grid-column: 2;
+    grid-row: 2;
+    height: 86px;
+    padding: 0 24px;
+  }
+
+  /* 3. GAME SCREEN — SOLO DESKTOP LAYOUT */
+  #screen-game {
+    padding: 14px 28px 16px;
+  }
+
+  #screen-game:not(.is-duel) .game-shell {
+    max-width: 760px;
+    margin: 0 auto;
+    gap: 10px;
+  }
+
+  #screen-game:not(.is-duel) .game-score {
+    font-size: 64px;
+  }
+
+  #screen-game:not(.is-duel) .game-stage {
+    gap: 24px;
+  }
+
+  #screen-game:not(.is-duel) .game-rail {
+    width: 156px;
+    padding: 4px 0;
+  }
+
+  #screen-game:not(.is-duel) .rail-section {
+    padding: 8px 10px;
+    border: 2px solid var(--ink);
+    background: var(--field);
+    align-items: center;
+  }
+
+  #screen-game:not(.is-duel) .rail-section .rail-label {
+    align-self: flex-start;
+  }
+
+  #screen-game:not(.is-duel) .hold-slot-btn {
+    padding: 8px 10px;
+    align-items: center;
+  }
+
+  #screen-game:not(.is-duel) .rail-metrics {
+    flex-direction: row;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 2px solid var(--line);
+    background: var(--field);
+    margin-bottom: 0;
+  }
+
+  .game-footer {
+    max-width: 540px;
+    width: 100%;
+    margin: 0 auto;
+  }
+
+  /* 4. GAME SCREEN — 1x1 DUEL DESKTOP ARENA (Blue Board Left | Center HUD | Red Board Right) */
+  #screen-game.is-duel .game-shell {
+    max-width: 1040px;
+    margin: 0 auto;
+    gap: 10px;
+  }
+
+  #screen-game.is-duel .duel-top {
+    grid-template-columns: 1fr 1fr;
+    gap: 18px;
+  }
+
+  #screen-game.is-duel .duel-head-card {
+    padding: 8px 14px;
+  }
+
+  #screen-game.is-duel .duel-head-score {
+    font-size: 42px;
+  }
+
+  #screen-game.is-duel .duel-player-name {
+    font-size: 15px;
+  }
+
+  #screen-game.is-duel .game-stage {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.36fr);
+    gap: 18px;
+    align-items: center;
+  }
+
+  #screen-game.is-duel .board-wrap {
+    align-items: center;
+  }
+
+  #screen-game.is-duel .game-rail {
+    display: grid;
+    grid-template-columns: 152px minmax(0, 1fr);
+    gap: 18px;
+    width: 100%;
+    height: 100%;
+    align-items: center;
+  }
+
+  #screen-game.is-duel .rail-self-panel {
+    order: 1;
+    width: 100%;
+    padding: 10px 12px;
+    gap: 10px;
+    align-self: center;
+  }
+
+  #screen-game.is-duel .rail-previews {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  #screen-game.is-duel .opp-panel {
+    order: 2;
+    height: 100%;
+    justify-content: center;
+  }
+
+  #screen-game.is-duel .opp-board-wrap {
+    height: 100%;
+    align-items: center;
+  }
+}
+
+@media (min-width: 860px) and (hover: hover) and (pointer: fine) {
+  #screen-game:not(.is-duel) .desktop-keys-card {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 8px 10px;
+    border: 2px solid var(--line);
+    background: var(--field);
+  }
+
+  .desktop-key-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+
+  .desktop-key-row kbd {
+    padding: 1px 5px;
+    border: 1px solid var(--line);
+    background: var(--shade);
+    font-family: var(--font-sans);
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--ink);
+  }
 }

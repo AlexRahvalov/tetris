@@ -375,6 +375,7 @@ const state = {
   updateInfo: null,
   lastUpdateCheckAt: 0,
   updateInstalling: false,
+  canvasDpr: 1,
   rafId: 0,
   lastTick: 0,
   visualPieceSeq: -1,
@@ -477,36 +478,108 @@ function syncTelegramMiniAppChrome() {
   }
 }
 
+function syncPreviewCanvasSize(canvas, ctx, cssW, cssH, dpr) {
+  if (!canvas || !ctx) return;
+  const w = Math.max(24, Math.round(cssW));
+  const h = Math.max(24, Math.round(cssH));
+  const physW = Math.round(w * dpr);
+  const physH = Math.round(h * dpr);
+  canvas.style.width = `${w}px`;
+  canvas.style.height = `${h}px`;
+  if (canvas.width !== physW || canvas.height !== physH) {
+    canvas.width = physW;
+    canvas.height = physH;
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+}
+
 function fitBoardCanvas() {
-  const wrap = boardCanvas.parentElement;
-  if (wrap) {
-    const availW = Math.max(120, wrap.clientWidth - 6);
-    const availH = Math.max(220, wrap.clientHeight - 6);
-    const cell = Math.max(11, Math.floor(Math.min(availW / BOARD_WIDTH, availH / BOARD_HEIGHT)));
-    boardCanvas.style.width = `${cell * BOARD_WIDTH}px`;
-    boardCanvas.style.height = `${cell * BOARD_HEIGHT}px`;
+  const dpr = Math.max(1, Math.min(4, window.devicePixelRatio || 1));
+  state.canvasDpr = dpr;
+  const isWideDesktop = window.innerWidth >= 860;
+
+  // 1. Scale Next & Hold preview canvases to exact physical HiDPI backing stores
+  if (isWideDesktop) {
+    syncPreviewCanvasSize(nextCanvas, nextCtx, 112, 78, dpr);
+    syncPreviewCanvasSize(holdCanvas, holdCtx, 112, 70, dpr);
+  } else if (state.duel.active) {
+    syncPreviewCanvasSize(nextCanvas, nextCtx, 54, 44, dpr);
+    syncPreviewCanvasSize(holdCanvas, holdCtx, 54, 40, dpr);
+  } else {
+    syncPreviewCanvasSize(nextCanvas, nextCtx, 76, 62, dpr);
+    syncPreviewCanvasSize(holdCanvas, holdCtx, 76, 54, dpr);
   }
 
+  // 2. Snap main 10x20 board to exact integer physical hardware pixels per cell (zero subpixel blur at 125%/150%/200%)
+  const wrap = boardCanvas.parentElement;
+  if (wrap && wrap.clientWidth > 0 && wrap.clientHeight > 0) {
+    const padCss = isWideDesktop ? 10 : 6;
+    const availCssW = Math.max(120, wrap.clientWidth - padCss);
+    const availCssH = Math.max(220, wrap.clientHeight - padCss);
+    const availPhysW = Math.floor(availCssW * dpr);
+    const availPhysH = Math.floor(availCssH * dpr);
+    const minPhysCell = Math.max(11, Math.round(11 * dpr));
+    const physCell = Math.max(
+      minPhysCell,
+      Math.floor(Math.min(availPhysW / BOARD_WIDTH, availPhysH / BOARD_HEIGHT))
+    );
+    const physW = physCell * BOARD_WIDTH;
+    const physH = physCell * BOARD_HEIGHT;
+    if (boardCanvas.width !== physW || boardCanvas.height !== physH) {
+      boardCanvas.width = physW;
+      boardCanvas.height = physH;
+    }
+    boardCanvas.style.width = `${physW / dpr}px`;
+    boardCanvas.style.height = `${physH / dpr}px`;
+    boardCtx.setTransform(1, 0, 0, 1, 0, 0);
+    boardCtx.imageSmoothingEnabled = false;
+  }
+
+  // 3. Snap opponent 10x20 board in 1v1 Duel (compact stacked on mobile, large side-by-side arena on desktop)
+  const selfPanel = document.querySelector('.rail-self-panel');
   if (state.duel.active) {
     const rail = document.querySelector('#screen-game.is-duel .game-rail');
-    const selfPanel = document.querySelector('#screen-game.is-duel .rail-self-panel');
+    const oppWrap = $('opp-board-wrap');
     const stage = document.querySelector('#screen-game.is-duel .game-stage');
-    if (rail && stage) {
-      const selfH = selfPanel ? selfPanel.offsetHeight : 115;
-      const availW = Math.max(70, rail.clientWidth - 6);
-      const availH = Math.max(130, stage.clientHeight - selfH - 10);
-      const oppCell = Math.max(7, Math.floor(Math.min(availW / BOARD_WIDTH, availH / BOARD_HEIGHT)));
-      oppCanvas.style.width = `${oppCell * BOARD_WIDTH}px`;
-      oppCanvas.style.height = `${oppCell * BOARD_HEIGHT}px`;
-      if (selfPanel) {
-        selfPanel.style.maxWidth = `${Math.max(oppCell * BOARD_WIDTH + 6, 96)}px`;
+    if (rail && stage && stage.clientHeight > 0) {
+      let availCssW;
+      let availCssH;
+      if (isWideDesktop) {
+        if (selfPanel) selfPanel.style.maxWidth = '';
+        availCssW = Math.max(120, (oppWrap?.clientWidth || rail.clientWidth * 0.55) - 10);
+        availCssH = Math.max(220, stage.clientHeight - 10);
+      } else {
+        const selfH = selfPanel ? selfPanel.offsetHeight : 115;
+        availCssW = Math.max(70, rail.clientWidth - 6);
+        availCssH = Math.max(120, stage.clientHeight - selfH - 10);
+      }
+      const minOppPhysCell = Math.max(7, Math.round((isWideDesktop ? 10 : 7) * dpr));
+      const oppPhysCell = Math.max(
+        minOppPhysCell,
+        Math.floor(Math.min((availCssW * dpr) / BOARD_WIDTH, (availCssH * dpr) / BOARD_HEIGHT))
+      );
+      const oppPhysW = oppPhysCell * BOARD_WIDTH;
+      const oppPhysH = oppPhysCell * BOARD_HEIGHT;
+      if (oppCanvas.width !== oppPhysW || oppCanvas.height !== oppPhysH) {
+        oppCanvas.width = oppPhysW;
+        oppCanvas.height = oppPhysH;
+      }
+      oppCanvas.style.width = `${oppPhysW / dpr}px`;
+      oppCanvas.style.height = `${oppPhysH / dpr}px`;
+      oppCtx.setTransform(1, 0, 0, 1, 0, 0);
+      oppCtx.imageSmoothingEnabled = false;
+
+      if (!isWideDesktop && selfPanel) {
+        selfPanel.style.maxWidth = `${Math.max(oppPhysW / dpr + 6, 96)}px`;
       }
     }
-  } else {
-    const selfPanel = document.querySelector('.rail-self-panel');
-    if (selfPanel) {
-      selfPanel.style.maxWidth = '';
-    }
+  } else if (selfPanel) {
+    selfPanel.style.maxWidth = '';
+  }
+
+  if (screens.game.classList.contains('active')) {
+    renderBoard();
   }
 }
 
@@ -535,6 +608,33 @@ function showScreen(name) {
 window.addEventListener('resize', () => {
   if (screens.game.classList.contains('active')) fitBoardCanvas();
 });
+
+if (typeof ResizeObserver !== 'undefined') {
+  const stageEl = document.querySelector('.game-stage');
+  if (stageEl) {
+    const ro = new ResizeObserver(() => {
+      if (screens.game.classList.contains('active')) {
+        fitBoardCanvas();
+      }
+    });
+    ro.observe(stageEl);
+  }
+}
+
+function watchDevicePixelRatioChanges() {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+  const dpr = window.devicePixelRatio || 1;
+  const mq = window.matchMedia(`(resolution: ${dpr}dppx)`);
+  const onChange = () => {
+    mq.removeEventListener?.('change', onChange);
+    if (screens.game.classList.contains('active')) {
+      fitBoardCanvas();
+    }
+    watchDevicePixelRatioChanges();
+  };
+  mq.addEventListener?.('change', onChange);
+}
+watchDevicePixelRatioChanges();
 
 function showToast(text, duration = 1100) {
   const el = $('toast');
@@ -1997,14 +2097,18 @@ function updateHud() {
   }
 }
 
-function drawFlatCell(ctx, x, y, size, color, ghost = false, pad = 1.5) {
-  const px = x * size + pad;
-  const py = y * size + pad;
-  const s = Math.max(2, size - pad * 2);
+function drawFlatCell(ctx, x, y, size, color, ghost = false, basePad = 1.5) {
+  const dpr = state.canvasDpr || 1;
+  const pad = Math.max(1, Math.round(basePad * dpr));
+  const px = Math.round(x * size) + pad;
+  const py = Math.round(y * size) + pad;
+  const s = Math.max(2, Math.round(size) - pad * 2);
   if (ghost) {
+    const lw = Math.max(2, Math.round(2 * dpr));
+    const inset = lw / 2;
     ctx.strokeStyle = color;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(px + 1, py + 1, s - 2, s - 2);
+    ctx.lineWidth = lw;
+    ctx.strokeRect(px + inset, py + inset, Math.max(1, s - lw), Math.max(1, s - lw));
   } else {
     ctx.fillStyle = color;
     ctx.fillRect(px, py, s, s);
@@ -2013,6 +2117,7 @@ function drawFlatCell(ctx, x, y, size, color, ghost = false, pad = 1.5) {
 
 function renderMiniPiecePreview(canvas, ctx, entry, dimmed = false) {
   if (!canvas || !ctx) return;
+  const dpr = state.canvasDpr || 1;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   if (!entry) return;
   const type = typeof entry === 'object' ? entry.type : entry;
@@ -2040,9 +2145,15 @@ function renderMiniPiecePreview(canvas, ctx, entry, dimmed = false) {
   }
   const cols = maxX - minX + 1;
   const rows = maxY - minY + 1;
-  const cellSize = Math.min(
-    16,
-    Math.floor(Math.min((canvas.width - 4) / cols, (canvas.height - 4) / rows))
+  const margin = Math.round(4 * dpr);
+  const maxCell = Math.round(20 * dpr);
+  const gap = Math.max(1, Math.round(dpr));
+  const cellSize = Math.max(
+    4,
+    Math.min(
+      maxCell,
+      Math.floor(Math.min((canvas.width - margin) / cols, (canvas.height - margin) / rows))
+    )
   );
   const w = cols * cellSize;
   const h = rows * cellSize;
@@ -2056,10 +2167,10 @@ function renderMiniPiecePreview(canvas, ctx, entry, dimmed = false) {
     for (let x = 0; x < shape[y].length; x++) {
       if (!shape[y][x]) continue;
       ctx.fillRect(
-        startX + x * cellSize + 1,
-        startY + y * cellSize + 1,
-        cellSize - 2,
-        cellSize - 2
+        startX + x * cellSize + gap,
+        startY + y * cellSize + gap,
+        Math.max(2, cellSize - gap * 2),
+        Math.max(2, cellSize - gap * 2)
       );
     }
   }
@@ -2076,23 +2187,28 @@ function syncHoldSlotUi() {
 
 function renderOpponentBoard() {
   if (!state.duel.active) return;
+  const dpr = state.canvasDpr || 1;
   const palette = getActiveThemeMeta(settings.theme).canvas;
   const cell = oppCanvas.width / BOARD_WIDTH;
   oppCtx.fillStyle = palette.field;
   oppCtx.fillRect(0, 0, oppCanvas.width, oppCanvas.height);
 
+  const gridLineW = Math.max(1, Math.round(dpr));
+  const half = gridLineW % 2 === 1 ? 0.5 : 0;
   oppCtx.strokeStyle = palette.grid;
-  oppCtx.lineWidth = 1;
+  oppCtx.lineWidth = gridLineW;
   for (let x = 1; x < BOARD_WIDTH; x++) {
+    const gx = Math.round(x * cell) + half;
     oppCtx.beginPath();
-    oppCtx.moveTo(x * cell + 0.5, 0);
-    oppCtx.lineTo(x * cell + 0.5, oppCanvas.height);
+    oppCtx.moveTo(gx, 0);
+    oppCtx.lineTo(gx, oppCanvas.height);
     oppCtx.stroke();
   }
   for (let y = 1; y < BOARD_HEIGHT; y++) {
+    const gy = Math.round(y * cell) + half;
     oppCtx.beginPath();
-    oppCtx.moveTo(0, y * cell + 0.5);
-    oppCtx.lineTo(oppCanvas.width, y * cell + 0.5);
+    oppCtx.moveTo(0, gy);
+    oppCtx.lineTo(oppCanvas.width, gy);
     oppCtx.stroke();
   }
 
@@ -2104,15 +2220,17 @@ function renderOpponentBoard() {
         const ch = rowStr[x];
         const color = palette.pieces[ch] || PIECE_COLORS[ch];
         if (color) {
-          drawFlatCell(oppCtx, x, y, cell, color, false, 0.8);
+          drawFlatCell(oppCtx, x, y, cell, color, false, 1.0);
         }
       }
     }
   }
 }
 
-function drawDissolvingCell(ctx, x, y, size, color, flashColor, localP, pad = 1.5) {
+function drawDissolvingCell(ctx, x, y, size, color, flashColor, localP, basePad = 1.5) {
   if (localP >= 1) return;
+  const dpr = state.canvasDpr || 1;
+  const pad = Math.max(1, Math.round(basePad * dpr));
   const fullInner = Math.max(2, size - pad * 2);
   const shrinkPhase = localP <= 0.16 ? 0 : (localP - 0.16) / 0.84;
   const scale = Math.max(0, 1 - shrinkPhase * shrinkPhase);
@@ -2139,6 +2257,7 @@ function drawDissolvingCell(ctx, x, y, size, color, flashColor, localP, pad = 1.
 
 function renderBoard() {
   const now = performance.now();
+  const dpr = state.canvasDpr || 1;
   const palette = getActiveThemeMeta(settings.theme).canvas;
   const cell = boardCanvas.width / BOARD_WIDTH;
 
@@ -2157,18 +2276,22 @@ function renderBoard() {
   boardCtx.fillStyle = palette.field;
   boardCtx.fillRect(0, 0, boardCanvas.width, boardCanvas.height);
 
+  const gridLineW = Math.max(1, Math.round(dpr));
+  const half = gridLineW % 2 === 1 ? 0.5 : 0;
   boardCtx.strokeStyle = palette.grid;
-  boardCtx.lineWidth = 1;
+  boardCtx.lineWidth = gridLineW;
   for (let x = 1; x < BOARD_WIDTH; x++) {
+    const gx = Math.round(x * cell) + half;
     boardCtx.beginPath();
-    boardCtx.moveTo(x * cell + 0.5, 0);
-    boardCtx.lineTo(x * cell + 0.5, boardCanvas.height);
+    boardCtx.moveTo(gx, 0);
+    boardCtx.lineTo(gx, boardCanvas.height);
     boardCtx.stroke();
   }
   for (let y = 1; y < BOARD_HEIGHT; y++) {
+    const gy = Math.round(y * cell) + half;
     boardCtx.beginPath();
-    boardCtx.moveTo(0, y * cell + 0.5);
-    boardCtx.lineTo(boardCanvas.width, y * cell + 0.5);
+    boardCtx.moveTo(0, gy);
+    boardCtx.lineTo(boardCanvas.width, gy);
     boardCtx.stroke();
   }
 
@@ -2237,9 +2360,15 @@ function renderBoard() {
         const grad = boardCtx.createLinearGradient(0, y0, 0, y1);
         grad.addColorStop(0, 'rgba(0,0,0,0)');
         grad.addColorStop(1, trailColor);
+        const trailPad = Math.max(2, Math.round(2 * dpr));
         boardCtx.globalAlpha = (1 - tp) * 0.26;
         boardCtx.fillStyle = grad;
-        boardCtx.fillRect(bx * cell + 2, y0, Math.max(2, cell - 4), y1 - y0);
+        boardCtx.fillRect(
+          Math.round(bx * cell) + trailPad,
+          y0,
+          Math.max(2, Math.round(cell) - trailPad * 2),
+          y1 - y0
+        );
       }
       boardCtx.restore();
     }
@@ -2304,11 +2433,14 @@ function renderBoard() {
     if (pending > 0) {
       const capped = Math.min(BOARD_HEIGHT, pending);
       const barColor = pending >= 4 ? palette.pieces.Z : palette.pieces.L;
+      const barInset = Math.max(1, Math.round(1.5 * dpr));
+      const barW = Math.max(4, Math.round(4.5 * dpr));
+      const segGap = Math.max(2, Math.round(2 * dpr));
       boardCtx.save();
       boardCtx.fillStyle = barColor;
       for (let i = 0; i < capped; i++) {
-        const gy = (BOARD_HEIGHT - 1 - i) * cell + 2;
-        boardCtx.fillRect(1.5, gy, 4.5, Math.max(2, cell - 4));
+        const gy = Math.round((BOARD_HEIGHT - 1 - i) * cell) + segGap;
+        boardCtx.fillRect(barInset, gy, barW, Math.max(2, Math.round(cell) - segGap * 2));
       }
       boardCtx.restore();
     }
