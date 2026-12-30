@@ -1,115 +1,64 @@
-const GITHUB_REPO = 'AlexRahvalov/tetris';
+import { resolveServerOrigin } from './network.js';
+import {
+  GITHUB_REPO,
+  UPDATE_CHANNELS,
+  compareSemver,
+  fetchFreshGitHubReleases,
+  isPrereleaseVersion,
+  mergeReleaseLists,
+  parseSemver,
+  selectBestRelease
+} from '@shared/updater-core.js';
 
-export const UPDATE_CHANNELS = {
-  STABLE: 'stable',
-  PRERELEASE: 'prerelease'
+export {
+  GITHUB_REPO,
+  UPDATE_CHANNELS,
+  compareSemver,
+  isPrereleaseVersion,
+  mergeReleaseLists,
+  parseSemver,
+  selectBestRelease
 };
 
-export function parseSemver(versionStr) {
-  const clean = String(versionStr || '').trim().replace(/^v/i, '');
-  const [mainPart, prePart] = clean.split('-');
-  const [major = 0, minor = 0, patch = 0] = (mainPart || '')
-    .split('.')
-    .map((n) => parseInt(n, 10) || 0);
-  const pre = prePart
-    ? prePart.split('.').map((p) => (/^\d+$/.test(p) ? parseInt(p, 10) : p))
-    : [];
-  return { major, minor, patch, pre };
-}
-
-export function isPrereleaseVersion(versionStr) {
-  return parseSemver(versionStr).pre.length > 0;
-}
-
-export function compareSemver(aStr, bStr) {
-  const a = parseSemver(aStr);
-  const b = parseSemver(bStr);
-
-  for (const key of ['major', 'minor', 'patch']) {
-    if (a[key] !== b[key]) return a[key] > b[key] ? 1 : -1;
-  }
-
-  // Stable (no prerelease) > Prerelease of the same major.minor.patch
-  if (a.pre.length === 0 && b.pre.length > 0) return 1;
-  if (a.pre.length > 0 && b.pre.length === 0) return -1;
-
-  const len = Math.max(a.pre.length, b.pre.length);
-  for (let i = 0; i < len; i++) {
-    const av = a.pre[i];
-    const bv = b.pre[i];
-    if (av === undefined) return -1;
-    if (bv === undefined) return 1;
-    if (av === bv) continue;
-    const aNum = typeof av === 'number';
-    const bNum = typeof bv === 'number';
-    if (aNum && bNum) return av > bv ? 1 : -1;
-    if (aNum && !bNum) return -1;
-    if (!aNum && bNum) return 1;
-    return String(av).localeCompare(String(bv));
-  }
-  return 0;
-}
-
 /**
- * Pure release selector filtered by channel ('stable' | 'prerelease').
+ * Checks for the single newest release in the selected channel ('stable' | 'prerelease').
+ * 1. Queries our game server (/api/updates/check) with cache: 'no-store' to avoid mobile carrier
+ *    GitHub API IP rate limits (60 req/hr) and WebView HTTP cache staleness.
+ * 2. Automatically falls back to direct uncached GitHub API (/releases?per_page=100 + /releases/latest)
+ *    if the game server is unreachable.
  */
-export function selectBestRelease(releases, currentVersion, channel = UPDATE_CHANNELS.STABLE) {
+export async function checkForAppUpdate(
+  currentVersion,
+  channel = UPDATE_CHANNELS.STABLE,
+  { force = false } = {}
+) {
   const normalizedChannel =
     channel === UPDATE_CHANNELS.PRERELEASE ? UPDATE_CHANNELS.PRERELEASE : UPDATE_CHANNELS.STABLE;
+  const bust = Date.now();
+  const origin = resolveServerOrigin();
 
-  if (!Array.isArray(releases) || releases.length === 0) {
-    return { hasUpdate: false, channel: normalizedChannel, currentVersion, latestInChannel: null };
-  }
+  try {
+    const params = new URLSearchParams({
+      current: String(currentVersion || ''),
+      channel: normalizedChannel,
+      _t: String(bust)
+    });
+    if (force) params.set('force', '1');
 
-  let best = null;
-  for (const rel of releases) {
-    if (!rel || rel.draft) continue;
-    const tag = String(rel.tag_name || '').trim();
-    if (!tag) continue;
-
-    const isPre = Boolean(rel.prerelease) || isPrereleaseVersion(tag);
-    if (normalizedChannel === UPDATE_CHANNELS.STABLE && isPre) {
-      continue;
+    const srvResp = await fetch(`${origin}/api/updates/check?${params.toString()}`, {
+      cache: 'no-store',
+      headers: { Accept: 'application/json' }
+    });
+    if (srvResp.ok) {
+      const data = await srvResp.json();
+      if (data && typeof data.hasUpdate === 'boolean') {
+        return data;
+      }
     }
-
-    const apk = (rel.assets || []).find((a) =>
-      String(a.name || '').toLowerCase().endsWith('.apk')
-    );
-    if (!apk) continue;
-
-    if (!best || compareSemver(tag, best.tag) > 0) {
-      best = {
-        tag,
-        version: tag.replace(/^v/i, ''),
-        isPrerelease: isPre,
-        name: rel.name || tag,
-        notes: rel.body || '',
-        releaseUrl: rel.html_url,
-        apkUrl: apk.browser_download_url,
-        apkName: apk.name
-      };
-    }
+  } catch {
+    // Fall back to direct uncached GitHub Releases API
   }
 
-  if (!best) {
-    return { hasUpdate: false, channel: normalizedChannel, currentVersion, latestInChannel: null };
-  }
-
-  const hasUpdate = compareSemver(best.version, currentVersion) > 0;
-  return {
-    hasUpdate,
-    channel: normalizedChannel,
-    currentVersion,
-    latestInChannel: best.version,
-    ...best
-  };
-}
-
-export async function checkForAppUpdate(currentVersion, channel = UPDATE_CHANNELS.STABLE) {
-  const resp = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=30`, {
-    headers: { Accept: 'application/vnd.github+json' }
-  });
-  if (!resp.ok) throw new Error(`GitHub API ${resp.status}`);
-  const releases = await resp.json();
-  return selectBestRelease(releases, currentVersion, channel);
+  const releases = await fetchFreshGitHubReleases();
+  return selectBestRelease(releases, currentVersion, normalizedChannel);
 }

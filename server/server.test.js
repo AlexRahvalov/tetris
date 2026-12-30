@@ -898,3 +898,68 @@ test('Adaptive Bot Duel (start_bot_duel) streams live bot moves, preserves MMR, 
     await srv.close();
   }
 });
+
+test('GET /api/updates/check resolves directly to the highest SemVer release with no-store headers, skipping intermediate patches', async () => {
+  const mockReleases = [
+    {
+      tag_name: 'v0.2.1',
+      prerelease: false,
+      draft: false,
+      html_url: 'https://example.com/021',
+      assets: [{ name: 'tetris-v0.2.1.apk', state: 'uploaded', browser_download_url: 'https://example.com/021.apk' }]
+    },
+    {
+      tag_name: 'v0.2.3',
+      prerelease: false,
+      draft: false,
+      html_url: 'https://example.com/023',
+      assets: [{ name: 'tetris-v0.2.3.apk', state: 'uploaded', browser_download_url: 'https://example.com/023.apk' }]
+    },
+    {
+      tag_name: 'v0.3.0-dev.1',
+      prerelease: true,
+      draft: false,
+      html_url: 'https://example.com/030dev1',
+      assets: [{ name: 'tetris-v0.3.0-dev.1.apk', state: 'uploaded', browser_download_url: 'https://example.com/030dev1.apk' }]
+    },
+    {
+      tag_name: 'v0.3.0-dev.5',
+      prerelease: true,
+      draft: false,
+      html_url: 'https://example.com/030dev5',
+      assets: [{ name: 'tetris-v0.3.0-dev.5.apk', state: 'uploaded', browser_download_url: 'https://example.com/030dev5.apk' }]
+    },
+    {
+      tag_name: 'v0.3.0-dev.3',
+      prerelease: true,
+      draft: false,
+      html_url: 'https://example.com/030dev3',
+      assets: [{ name: 'tetris-v0.3.0-dev.3.apk', state: 'uploaded', browser_download_url: 'https://example.com/030dev3.apk' }]
+    }
+  ];
+
+  const srv = await startTestServer({
+    fetchReleases: async () => mockReleases
+  });
+  try {
+    const preResp = await fetch(
+      `${srv.baseUrl}/api/updates/check?current=0.2.3&channel=prerelease&force=1`
+    );
+    assert.equal(preResp.status, 200);
+    assert.match(preResp.headers.get('cache-control') || '', /no-store/);
+    const preData = await preResp.json();
+    assert.equal(preData.hasUpdate, true);
+    assert.equal(preData.version, '0.3.0-dev.5');
+    assert.equal(preData.skippedCount, 2);
+
+    const stableResp = await fetch(
+      `${srv.baseUrl}/api/updates/check?current=0.1.0&channel=stable`
+    );
+    const stableData = await stableResp.json();
+    assert.equal(stableData.hasUpdate, true);
+    assert.equal(stableData.version, '0.2.3');
+    assert.equal(stableData.skippedCount, 1);
+  } finally {
+    await srv.close();
+  }
+});

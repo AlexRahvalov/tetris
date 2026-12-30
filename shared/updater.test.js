@@ -4,8 +4,9 @@ import {
   UPDATE_CHANNELS,
   compareSemver,
   isPrereleaseVersion,
+  mergeReleaseLists,
   selectBestRelease
-} from '../client/src/updater.js';
+} from './updater-core.js';
 
 const MOCK_RELEASES = [
   {
@@ -13,28 +14,28 @@ const MOCK_RELEASES = [
     prerelease: true,
     draft: false,
     html_url: 'https://example.com/dev14',
-    assets: [{ name: 'tetris-v0.1.0-dev.14.apk', browser_download_url: 'https://example.com/dev14.apk' }]
+    assets: [{ name: 'tetris-v0.1.0-dev.14.apk', state: 'uploaded', browser_download_url: 'https://example.com/dev14.apk' }]
   },
   {
     tag_name: 'v0.1.0-dev.13',
     prerelease: true,
     draft: false,
     html_url: 'https://example.com/dev13',
-    assets: [{ name: 'tetris-v0.1.0-dev.13.apk', browser_download_url: 'https://example.com/dev13.apk' }]
+    assets: [{ name: 'tetris-v0.1.0-dev.13.apk', state: 'uploaded', browser_download_url: 'https://example.com/dev13.apk' }]
   },
   {
     tag_name: 'v0.1.0',
     prerelease: false,
     draft: false,
     html_url: 'https://example.com/010',
-    assets: [{ name: 'tetris-v0.1.0.apk', browser_download_url: 'https://example.com/010.apk' }]
+    assets: [{ name: 'tetris-v0.1.0.apk', state: 'uploaded', browser_download_url: 'https://example.com/010.apk' }]
   },
   {
     tag_name: 'v0.2.0-dev.1',
     prerelease: true,
     draft: false,
     html_url: 'https://example.com/020dev1',
-    assets: [{ name: 'tetris-v0.2.0-dev.1.apk', browser_download_url: 'https://example.com/020dev1.apk' }]
+    assets: [{ name: 'tetris-v0.2.0-dev.1.apk', state: 'uploaded', browser_download_url: 'https://example.com/020dev1.apk' }]
   }
 ];
 
@@ -74,4 +75,68 @@ test('stable channel returns no update cleanly when repository only has pre-rele
   assert.equal(res.hasUpdate, false);
   assert.equal(res.latestInChannel, null);
   assert.equal(compareSemver('0.1.0', '0.1.0-dev.99'), 1);
+});
+
+test('jumps directly to the single latest SemVer across many unsorted intermediate releases and ignores uploading APKs', () => {
+  const unsorted = mergeReleaseLists(
+    [
+      {
+        tag_name: 'v0.2.3',
+        prerelease: false,
+        draft: false,
+        html_url: 'https://example.com/023',
+        assets: [{ name: 'tetris-v0.2.3.apk', state: 'uploaded', browser_download_url: 'https://example.com/023.apk' }]
+      }
+    ],
+    [
+      {
+        tag_name: 'v0.3.0-dev.2',
+        prerelease: true,
+        draft: false,
+        html_url: 'https://example.com/030dev2',
+        assets: [{ name: 'tetris-v0.3.0-dev.2.apk', state: 'uploaded', browser_download_url: 'https://example.com/030dev2.apk' }]
+      },
+      {
+        tag_name: 'v0.3.0-dev.5',
+        prerelease: true,
+        draft: false,
+        html_url: 'https://example.com/030dev5',
+        assets: [{ name: 'tetris-v0.3.0-dev.5.apk', state: 'uploaded', browser_download_url: 'https://example.com/030dev5.apk' }]
+      },
+      {
+        // Half-uploaded asset must be ignored until state === 'uploaded'
+        tag_name: 'v0.3.0-dev.6',
+        prerelease: true,
+        draft: false,
+        html_url: 'https://example.com/030dev6',
+        assets: [{ name: 'tetris-v0.3.0-dev.6.apk', state: 'starter', browser_download_url: 'https://example.com/030dev6.apk' }]
+      },
+      {
+        tag_name: 'v0.3.0-dev.1',
+        prerelease: true,
+        draft: false,
+        html_url: 'https://example.com/030dev1',
+        assets: [{ name: 'tetris-v0.3.0-dev.1.apk', state: 'uploaded', browser_download_url: 'https://example.com/030dev1.apk' }]
+      },
+      {
+        tag_name: 'v0.3.0-dev.4',
+        prerelease: true,
+        draft: false,
+        html_url: 'https://example.com/030dev4',
+        assets: [{ name: 'tetris-v0.3.0-dev.4.apk', state: 'uploaded', browser_download_url: 'https://example.com/030dev4.apk' }]
+      }
+    ]
+  );
+
+  // Phone on 0.2.3 in prerelease channel jumps straight to 0.3.0-dev.5 (skipping dev.1, dev.2, dev.4!)
+  const jumpPre = selectBestRelease(unsorted, '0.2.3', UPDATE_CHANNELS.PRERELEASE);
+  assert.equal(jumpPre.hasUpdate, true);
+  assert.equal(jumpPre.version, '0.3.0-dev.5');
+  assert.equal(jumpPre.newerCount, 4);
+  assert.equal(jumpPre.skippedCount, 3);
+
+  // Phone on 0.1.0 in stable channel jumps straight to 0.2.3
+  const jumpStable = selectBestRelease(unsorted, '0.1.0', UPDATE_CHANNELS.STABLE);
+  assert.equal(jumpStable.hasUpdate, true);
+  assert.equal(jumpStable.version, '0.2.3');
 });

@@ -373,6 +373,8 @@ const state = {
   profileUserId: null,
   profileReqSeq: 0,
   updateInfo: null,
+  lastUpdateCheckAt: 0,
+  updateInstalling: false,
   rafId: 0,
   lastTick: 0,
   visualPieceSeq: -1,
@@ -1263,9 +1265,13 @@ function renderUpdatesSheet() {
     checkBtn.classList.add('hidden');
     $('btn-install-update-text').textContent = `Установить v${state.updateInfo.version}`;
     statusEl.classList.add('has-update');
-    statusEl.textContent = `Доступна новая версия v${state.updateInfo.version} (${
-      state.updateInfo.isPrerelease ? 'предрелизный патч' : 'стабильный релиз'
-    }).`;
+    const skipNote =
+      state.updateInfo.skippedCount > 0
+        ? `, промежуточных сборок пропущено: ${state.updateInfo.skippedCount}`
+        : '';
+    statusEl.textContent = `Доступна последняя версия v${state.updateInfo.version} (${
+      state.updateInfo.isPrerelease ? 'предрелиз' : 'стабильный релиз'
+    }${skipNote}).`;
   } else {
     installBtn.classList.add('hidden');
     checkBtn.classList.remove('hidden');
@@ -1343,6 +1349,9 @@ function openBottomSheet(mode) {
     }, 30);
   } else if (mode === 'updates') {
     renderUpdatesSheet();
+    if (Date.now() - state.lastUpdateCheckAt > 10_000) {
+      runUpdateCheck(false, { force: true });
+    }
     setTimeout(() => {
       const activeOpt = document.querySelector('.sheet-channel-option.active');
       activeOpt?.focus();
@@ -3142,8 +3151,34 @@ async function openExternalUrl(url) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
-async function runUpdateCheck(manual = false) {
-  if (typeof __APP_VERSION__ === 'undefined' || isEmbeddedMiniApp()) return;
+function applyDiscoveredUpdateUi(info) {
+  state.updateInfo = info;
+  const installBtn = $('btn-install-update');
+  const statusEl = $('updates-status');
+  const typeLabel = info.isPrerelease ? 'предрелиз' : 'стабильная';
+  const skipShort =
+    info.skippedCount > 0 ? ` · сразу последняя (+${info.skippedCount} пропущено)` : '';
+  $('update-title').textContent = `Доступна версия v${info.version}`;
+  $('update-sub').textContent = `Канал: ${typeLabel} · у вас v${__APP_VERSION__}${skipShort}`;
+  $('update-banner').classList.remove('hidden');
+
+  installBtn.classList.remove('hidden');
+  $('btn-check-update')?.classList.add('hidden');
+  $('btn-install-update-text').textContent = `Установить v${info.version}`;
+  statusEl.classList.add('has-update');
+  const skipDetail =
+    info.skippedCount > 0
+      ? `, промежуточных сборок пропущено: ${info.skippedCount}`
+      : '';
+  statusEl.textContent = `Найдена последняя версия v${info.version} (${
+    info.isPrerelease ? 'предрелиз' : 'стабильный релиз'
+  }${skipDetail}).`;
+}
+
+async function runUpdateCheck(manual = false, { force = false } = {}) {
+  if (typeof __APP_VERSION__ === 'undefined' || isEmbeddedMiniApp() || state.updateInstalling) {
+    return state.updateInfo;
+  }
   const statusEl = $('updates-status');
   const checkText = $('btn-check-update-text');
   const installBtn = $('btn-install-update');
@@ -3155,23 +3190,15 @@ async function runUpdateCheck(manual = false) {
     if (manual) {
       checkText.textContent = 'Проверяем...';
       statusEl.classList.remove('has-update');
-      statusEl.textContent = `Проверяем канал ${channelLabel} на GitHub...`;
+      statusEl.textContent = `Ищем последнюю сборку канала ${channelLabel}...`;
     }
-    const info = await checkForAppUpdate(__APP_VERSION__, channel);
-    if (info.hasUpdate) {
-      state.updateInfo = info;
-      const typeLabel = info.isPrerelease ? 'предрелиз' : 'стабильная';
-      $('update-title').textContent = `Доступна версия v${info.version}`;
-      $('update-sub').textContent = `Канал: ${typeLabel} · у вас v${__APP_VERSION__}`;
-      $('update-banner').classList.remove('hidden');
+    const info = await checkForAppUpdate(__APP_VERSION__, channel, {
+      force: Boolean(manual || force)
+    });
+    state.lastUpdateCheckAt = Date.now();
 
-      installBtn.classList.remove('hidden');
-      $('btn-check-update')?.classList.add('hidden');
-      $('btn-install-update-text').textContent = `Установить v${info.version}`;
-      statusEl.classList.add('has-update');
-      statusEl.textContent = `Найдена новая версия v${info.version} (${
-        info.isPrerelease ? 'предрелизный патч' : 'стабильный релиз'
-      }).`;
+    if (info.hasUpdate) {
+      applyDiscoveredUpdateUi(info);
     } else {
       state.updateInfo = null;
       $('update-banner').classList.add('hidden');
@@ -3180,18 +3207,20 @@ async function runUpdateCheck(manual = false) {
       statusEl.classList.remove('has-update');
       if (manual) {
         statusEl.textContent = info.latestInChannel
-          ? `У вас актуальная версия для выбранного канала (v${__APP_VERSION__}).`
+          ? `У вас уже установлена последняя версия канала (v${__APP_VERSION__}).`
           : `В стабильной ветке пока нет более новых релизов (сейчас установлена v${__APP_VERSION__}).`;
       }
     }
     if (screens.settings.classList.contains('active')) {
       renderSettings();
     }
+    return state.updateInfo;
   } catch {
     if (manual) {
       statusEl.classList.remove('has-update');
       statusEl.textContent = 'Не удалось проверить обновления. Проверьте подключение к интернету.';
     }
+    return state.updateInfo;
   } finally {
     if (manual) {
       checkText.textContent = 'Проверить обновления';
@@ -3200,37 +3229,76 @@ async function runUpdateCheck(manual = false) {
 }
 
 async function triggerUpdateInstall() {
-  const info = state.updateInfo;
-  if (!info?.apkUrl) {
-    if (info?.releaseUrl) openExternalUrl(info.releaseUrl);
-    return;
-  }
-  if (!Capacitor.isNativePlatform()) {
-    openExternalUrl(info.apkUrl);
-    return;
-  }
-
+  if (state.updateInstalling) return;
   const bannerBtn = $('btn-update-download');
   const bannerSub = $('update-sub');
   const sectionBtn = $('btn-install-update');
   const sectionBtnText = $('btn-install-update-text');
   const statusEl = $('updates-status');
 
+  state.updateInstalling = true;
   bannerBtn.disabled = true;
   sectionBtn.disabled = true;
+
+  // Always re-query the absolute latest release right before downloading so intermediate releases are skipped!
+  if (typeof __APP_VERSION__ !== 'undefined' && !isEmbeddedMiniApp()) {
+    bannerBtn.textContent = '...';
+    sectionBtnText.textContent = 'Проверяем актуальную версию...';
+    statusEl.textContent = 'Проверяем, не вышла ли более свежая сборка...';
+    try {
+      const fresh = await Promise.race([
+        checkForAppUpdate(__APP_VERSION__, settings.updateChannel, { force: true }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3500))
+      ]);
+      state.lastUpdateCheckAt = Date.now();
+      if (fresh?.hasUpdate) {
+        applyDiscoveredUpdateUi(fresh);
+      } else if (fresh && !fresh.hasUpdate) {
+        state.updateInfo = null;
+        $('update-banner').classList.add('hidden');
+        sectionBtn.classList.add('hidden');
+        $('btn-check-update')?.classList.remove('hidden');
+        statusEl.classList.remove('has-update');
+        statusEl.textContent = `У вас уже актуальная версия (v${__APP_VERSION__}).`;
+        state.updateInstalling = false;
+        bannerBtn.disabled = false;
+        sectionBtn.disabled = false;
+        return;
+      }
+    } catch {
+      // Proceed with currently known updateInfo if quick refresh timed out
+    }
+  }
+
+  const info = state.updateInfo;
+  if (!info?.apkUrl) {
+    state.updateInstalling = false;
+    bannerBtn.disabled = false;
+    sectionBtn.disabled = false;
+    if (info?.releaseUrl) openExternalUrl(info.releaseUrl);
+    return;
+  }
+  if (!Capacitor.isNativePlatform()) {
+    state.updateInstalling = false;
+    bannerBtn.disabled = false;
+    sectionBtn.disabled = false;
+    openExternalUrl(info.apkUrl);
+    return;
+  }
+
   bannerBtn.textContent = '0%';
-  sectionBtnText.textContent = 'Загрузка 0%...';
-  bannerSub.textContent = 'Скачиваем APK...';
-  statusEl.textContent = 'Скачиваем APK во временную папку приложения...';
+  sectionBtnText.textContent = `Загрузка v${info.version} (0%)...`;
+  bannerSub.textContent = `Скачиваем последнюю v${info.version}...`;
+  statusEl.textContent = `Скачиваем последнюю сборку v${info.version} во временную папку...`;
 
   let listener = null;
   try {
     listener = await AppUpdater.addListener('downloadProgress', (prog) => {
       const pct = prog?.percent ?? 0;
       bannerBtn.textContent = `${pct}%`;
-      bannerSub.textContent = `Загружено ${pct}%`;
-      sectionBtnText.textContent = `Загрузка ${pct}%...`;
-      statusEl.textContent = `Загружено ${pct}%...`;
+      bannerSub.textContent = `v${info.version} · загружено ${pct}%`;
+      sectionBtnText.textContent = `Загрузка v${info.version} (${pct}%)...`;
+      statusEl.textContent = `Скачивание v${info.version}: ${pct}%...`;
     });
     const res = await AppUpdater.downloadAndInstall({
       url: info.apkUrl,
@@ -3242,10 +3310,10 @@ async function triggerUpdateInstall() {
       sectionBtnText.textContent = `Установить v${info.version}`;
       statusEl.textContent = 'Разрешите установку из этого источника и нажмите «Установить» снова.';
     } else {
-      bannerSub.textContent = 'Открыт установщик';
+      bannerSub.textContent = `Открыт установщик v${info.version}`;
       bannerBtn.textContent = 'Готово';
       sectionBtnText.textContent = 'Открыт установщик';
-      statusEl.textContent = 'Запущен системный установщик Android.';
+      statusEl.textContent = `Запущен системный установщик Android для версии v${info.version}.`;
     }
   } catch (err) {
     const msg = err?.message || 'Ошибка загрузки';
@@ -3254,6 +3322,7 @@ async function triggerUpdateInstall() {
     sectionBtnText.textContent = `Повторить (v${info.version})`;
     statusEl.textContent = msg;
   } finally {
+    state.updateInstalling = false;
     bannerBtn.disabled = false;
     sectionBtn.disabled = false;
     if (listener?.remove) listener.remove();
@@ -3515,17 +3584,13 @@ document.querySelectorAll('.sheet-channel-option').forEach((card) => {
     saveSettings(settings);
     state.updateInfo = null;
     $('update-banner').classList.add('hidden');
-    $('updates-status').classList.remove('has-update');
-    $('updates-status').textContent =
-      ch === UPDATE_CHANNELS.PRERELEASE
-        ? 'Выбран канал предрелизов. Нажмите «Проверить обновления».'
-        : 'Выбран канал стабильных версий. Нажмите «Проверить обновления».';
     renderSettings();
     renderUpdatesSheet();
+    runUpdateCheck(true, { force: true });
   });
 });
 
-$('btn-check-update').addEventListener('click', () => runUpdateCheck(true));
+$('btn-check-update').addEventListener('click', () => runUpdateCheck(true, { force: true }));
 
 $('btn-reset-records').addEventListener('click', () => {
   if (loadLeaderboard().length === 0) return;
@@ -3620,11 +3685,14 @@ $('btn-poster-home').addEventListener('click', () => {
   showScreen('home');
 });
 
-// Auto-save, auto-pause (solo), and instant Telegram auth pickup on app focus/visibility
+// Auto-save, auto-pause (solo), update refresh, and instant Telegram auth pickup on app focus/visibility
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
     refreshBatteryOptimizationStatus(false);
     refreshAppLinkStatus();
+    if (!state.running && Date.now() - state.lastUpdateCheckAt > 45_000) {
+      runUpdateCheck(false);
+    }
     if (state.authCode && !net.hasSession()) {
       checkPendingTelegramPoll();
     } else if (net.hasSession()) {

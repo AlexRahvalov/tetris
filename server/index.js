@@ -9,6 +9,11 @@ import { WebSocketServer } from 'ws';
 import { createDatabase } from './db.js';
 import { verifyTelegramLoginWidget, verifyTelegramWebAppInitData } from './auth.js';
 import { Matchmaker } from './matchmaker.js';
+import {
+  UPDATE_CHANNELS,
+  fetchFreshGitHubReleases,
+  selectBestRelease
+} from '../shared/updater-core.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -103,6 +108,22 @@ export function createAppServer(options = {}) {
     ]);
   });
 
+  const releaseFetcher = options.fetchReleases || (() => fetchFreshGitHubReleases());
+  let cachedReleases = null;
+  let cachedReleasesAt = 0;
+  const RELEASE_CACHE_TTL_MS = 10_000;
+
+  async function getLatestReleases(force = false) {
+    const now = Date.now();
+    if (!force && cachedReleases && now - cachedReleasesAt < RELEASE_CACHE_TTL_MS) {
+      return cachedReleases;
+    }
+    const fresh = await releaseFetcher();
+    cachedReleases = fresh;
+    cachedReleasesAt = Date.now();
+    return fresh;
+  }
+
   // --- Health & Config ---
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -114,6 +135,30 @@ export function createAppServer(options = {}) {
       vibeAppShortName: vibeAppShortName || null,
       publicOrigin
     });
+  });
+
+  // --- App Update Resolver (Always resolves directly to the single newest SemVer release) ---
+  app.get('/api/updates/check', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+
+    const currentVersion = String(req.query.current || '0.0.0').trim();
+    const channel =
+      req.query.channel === UPDATE_CHANNELS.PRERELEASE
+        ? UPDATE_CHANNELS.PRERELEASE
+        : UPDATE_CHANNELS.STABLE;
+    const force = req.query.force === '1' || req.query.force === 'true';
+
+    try {
+      const releases = await getLatestReleases(force);
+      const result = selectBestRelease(releases, currentVersion, channel);
+      res.json(result);
+    } catch (err) {
+      res.status(502).json({
+        error: err?.message || 'Не удалось получить список релизов с GitHub'
+      });
+    }
   });
 
   // --- Auth & Profile ---

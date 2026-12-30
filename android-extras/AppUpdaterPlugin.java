@@ -25,10 +25,12 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @CapacitorPlugin(name = "AppUpdater")
 public class AppUpdaterPlugin extends Plugin {
     private static final String UPDATES_DIR = "updates";
+    private final AtomicBoolean isDownloading = new AtomicBoolean(false);
     private static final String[] TELEGRAM_PACKAGES = new String[] {
             "org.telegram.messenger",
             "org.telegram.messenger.web",
@@ -411,6 +413,11 @@ public class AppUpdaterPlugin extends Plugin {
             }
         }
 
+        if (!isDownloading.compareAndSet(false, true)) {
+            call.reject("Загрузка обновления уже выполняется");
+            return;
+        }
+
         new Thread(() -> {
             HttpURLConnection conn = null;
             File outFile = null;
@@ -428,9 +435,12 @@ public class AppUpdaterPlugin extends Plugin {
                 while (redirects < 6) {
                     conn = (HttpURLConnection) new URL(currentUrl).openConnection();
                     conn.setInstanceFollowRedirects(true);
+                    conn.setUseCaches(false);
                     conn.setConnectTimeout(15000);
                     conn.setReadTimeout(30000);
                     conn.setRequestProperty("User-Agent", "TetrisClassic-Android-Updater");
+                    conn.setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate");
+                    conn.setRequestProperty("Pragma", "no-cache");
                     int code = conn.getResponseCode();
                     if (code == HttpURLConnection.HTTP_MOVED_PERM
                             || code == HttpURLConnection.HTTP_MOVED_TEMP
@@ -495,6 +505,7 @@ public class AppUpdaterPlugin extends Plugin {
                 }
                 call.reject("Ошибка загрузки обновления: " + e.getMessage());
             } finally {
+                isDownloading.set(false);
                 if (conn != null) conn.disconnect();
             }
         }).start();
