@@ -3,7 +3,7 @@
 Все заметные изменения проекта **Tetris Online** документируются в этом файле.
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), проект придерживается [Семантического версионирования (SemVer)](https://semver.org/lang/ru/).
 
-## [0.3.2-dev.1] - 2026-12-31
+## [0.3.1-dev.10] - 2026-12-31
 
 ### Добавлено и изменено
 - **Два отдельных соревновательных рейтинга («Гонка на очки» и «Атака»), система званий и раздельное обучение ИИ-бота** (`shared/ranks.js`, `server/elo.js`, `server/db.js`, `server/db/schema.js`, `server/matchmaker.js`, `bot/store.js`, `client/src/*`):
