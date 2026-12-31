@@ -84,6 +84,7 @@ export function renderBotTabHtml(ui) {
             ? `2 фигуры (Текущая + Далее · ${curBucket.lookaheadBranches} ветвей)`
             : '1 фигура (новичок)'
         }
+        ${curBucket.allowTucks ? ' · задвигание под навесы' : ''}
         ${curBucket.warmBorrowed ? ' · <span class="admin-badge is-admin">ТЁПЛЫЙ СТАРТ</span>' : ''}
       </span>
     </div>

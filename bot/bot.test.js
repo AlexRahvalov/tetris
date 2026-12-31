@@ -875,3 +875,203 @@ test('right-censored duel wins, zero-centered negative tower probes, and Attack-
     `Expected Attack bot under +5 garbage to clear lines immediately, got ${rescuePlan.features?.linesCleared}`
   );
 });
+
+test('active-feature L2 regularization, novice warm-start protection, Attack counter-anchor, opponent tactical closure, and overhang tucks work accurately', async () => {
+  const { estimateCompactStackHeight } = await import('../server/matchmaker/bot-runner.js');
+
+  // 1. Active-feature L2 decay: rare 4-line Tetris preference (16.5 vs default 14.2) suffers zero L2 erasure
+  // across 24 calm non-Tetris moves while active well-building moves shift wellBonus upward!
+  const calmBoard = createEmptyBoard();
+  for (let y = 18; y < 20; y++) {
+    for (let x = 0; x < 7; x++) calmBoard[y][x] = 'L';
+  }
+  const calmEnc = encodeBoardBinaryRows(calmBoard);
+  const tetrisBoard = createEmptyBoard();
+  for (let y = 16; y < 20; y++) {
+    for (let x = 0; x < 9; x++) tetrisBoard[y][x] = 'J';
+  }
+  const tetrisEnc = encodeBoardBinaryRows(tetrisBoard);
+
+  const calmWellMove = enumerateLegalPlacements(calmBoard, 'O', 0).find(
+    (c) => c.features.wellBonus >= 2 && c.features.holes === 0
+  );
+  const calmSamples = Array.from({ length: 24 }, () => ({
+    b: calmEnc,
+    p: 'O',
+    r: calmWellMove.rot,
+    x: calmWellMove.x
+  }));
+  const startW = { ...DEFAULT_HEURISTIC_WEIGHTS, tetris: 16.5 };
+  const afterRareFit = fitWeightsFromMoveSamples(startW, calmSamples, {
+    rules: 'race',
+    lines: 28,
+    learningRate: 0.1
+  });
+  assert.equal(
+    afterRareFit.weights.tetris,
+    16.5,
+    `Expected rare Tetris weight (16.5) to suffer zero L2 erasure across 24 non-Tetris turns, got ${afterRareFit.weights.tetris}`
+  );
+  assert.ok(
+    afterRareFit.weights.wellBonus > DEFAULT_HEURISTIC_WEIGHTS.wellBonus + 0.04,
+    `Expected active wellBonus weight to shift upward from default ${DEFAULT_HEURISTIC_WEIGHTS.wellBonus}, got ${afterRareFit.weights.wellBonus}`
+  );
+
+  // 2. Novice warm-start protection in 'match' («Мой уровень»): < 940 MMR doesn't inherit 95% Hard Drop spam
+  const db = new DatabaseSync(':memory:');
+  const repo = createBotRepository(db);
+  for (let i = 0; i < 25; i++) {
+    repo.ingestTelemetry({
+      userMmr: 1020,
+      payload: {
+        mode: 'solo',
+        rules: 'race',
+        inputMethod: 'touch',
+        piecesPlaced: 110,
+        score: 36000,
+        lines: 48,
+        avgPieceMs: 2100,
+        avgThinkMs: 700,
+        avgActionsPerPiece: 4.0,
+        hardDropRate: 0.95,
+        softDropRate: 0.03,
+        holdRate: 0.1,
+        holesCreatedRate: 0.15,
+        tetrisRate: 0.35,
+        samples: []
+      }
+    });
+  }
+  const novice760 = repo.getCalibratedProfile({
+    playerMmr: 760,
+    difficulty: BOT_DIFFICULTIES.MATCH,
+    inputMethod: 'touch'
+  });
+  assert.ok(
+    novice760.hardDropRate <= 0.28,
+    `Expected 760 MMR Match bot hardDropRate <= 0.28 despite warm touch 95%, got ${novice760.hardDropRate}`
+  );
+  assert.ok(novice760.thinkMs >= 680);
+
+  // 3. Contrastive Attack counter-clear anchor keeps `attack_counter_pressure` positive even on Race-only training
+  let model = createInitialNeuralModel(20261231);
+  for (let ep = 0; ep < 18; ep++) {
+    model = trainNeuralOnHumanGame(model, {
+      mode: 'solo',
+      rules: 'race',
+      toppedOut: false,
+      piecesPlaced: 100,
+      lines: 44,
+      score: 38000,
+      samples: Array.from({ length: 10 }, (_, k) =>
+        k % 3 === 0
+          ? { b: tetrisEnc, p: 'I', r: 1, x: 7, seq: 10 + k * 2, ln: 4 + k, sc: 2400 + k * 500, gb: 0 }
+          : { b: calmEnc, p: 'O', r: 0, x: 7, seq: 10 + k * 2, ln: 4 + k, sc: 2400 + k * 500, gb: 0 }
+      )
+    }).model;
+  }
+  const attackInsights = inspectNeuralInsights(model);
+  const counterProbe = attackInsights.probes.find((p) => p.id === 'attack_counter_pressure');
+  const tallGarbageProbe = attackInsights.probes.find((p) => p.id === 'tall_well_under_garbage');
+  assert.ok(
+    counterProbe.deltaV > 0.35,
+    `Expected positive DeltaV for counter-clearing garbage in Attack, got ${counterProbe.deltaV}`
+  );
+  assert.ok(
+    tallGarbageProbe.deltaV < -0.5,
+    `Expected strictly negative DeltaV for un-cleared high stack under garbage, got ${tallGarbageProbe.deltaV}`
+  );
+  assert.ok(
+    counterProbe.deltaV - tallGarbageProbe.deltaV > 1.0,
+    `Expected clear separation between Attack counter-clear and passive garbage danger`
+  );
+
+  // 4. Opponent Tactical Awareness:
+  // (a) estimateCompactStackHeight ignores falling active piece at rows 0..1 above empty rows
+  const sampleCompact = Array.from({ length: 20 }, (_, y) =>
+    y === 1 || y === 2 ? '...TT.....' : y >= 15 ? 'JJJJ.LLLLL' : '..........'
+  );
+  assert.equal(estimateCompactStackHeight(sampleCompact), 5);
+
+  // (b) Race targetScore closure: when opponent topped out 30 pts ahead, bot closes out immediately with a 1-line clear
+  const closerBot = new TetrisBotPlayer({
+    seed: 919,
+    playerMmr: 1250,
+    difficulty: BOT_DIFFICULTIES.MASTER,
+    rules: 'race'
+  });
+  closerBot.engine.board = createEmptyBoard();
+  for (let y = 17; y < 20; y++) {
+    for (let x = 0; x < 9; x++) closerBot.engine.board[y][x] = 'J';
+  }
+  closerBot.engine.score = 1000;
+  // While opponent is still alive, Master guards col 9 well (does NOT burn 1 line with 'L' / 'O')
+  closerBot.notifyOpponentContext({ score: 1030, toppedOut: false });
+  const whileAlivePlan = closerBot._choosePlacementForType('O', 0, 'T', 3);
+  assert.equal(whileAlivePlan.features?.linesCleared || 0, 0);
+
+  // Now opponent tops out at 1030 (only 31 pts needed, 2-line clear = 100 pts seals instant victory!)
+  closerBot.notifyOpponentContext({ score: 1030, toppedOut: true });
+  const winningPlan = closerBot._choosePlacementForType('O', 0, 'T', 3);
+  // Wait: O in cols 8..9 sits on row 16 (cols 8) and overhangs col 9? No, with J piece (or L piece) dipping into col 9:
+  const winningLPlan = closerBot._choosePlacementForType('L', 0, 'T', 3);
+  assert.ok(
+    (winningLPlan.features?.linesCleared || 0) >= 1,
+    `Expected Race bot to take guaranteed match-winning line clear when opponent topped out 30pts ahead, got ${winningLPlan.features?.linesCleared}`
+  );
+
+  // 5. Overhang Tuck Maneuver: Master discovers & physically executes a 1-cell horizontal tuck under a roof on TetrisEngine
+  const tuckBot = new TetrisBotPlayer({
+    seed: 303,
+    playerMmr: 1450,
+    difficulty: BOT_DIFFICULTIES.MASTER,
+    rules: 'race'
+  });
+  tuckBot.engine.board = createEmptyBoard();
+  // Row 19 has cols 2..9 filled (cols 0..1 empty -> needs 'O' at cols 0..1 on rows 18..19 to clear 2 lines!)
+  // Row 18 has cols 2..9 filled (cols 0..1 empty)
+  // Row 15 has an overhanging roof block at col 0 (`board[15][0] = 'Z'`), blocking direct vertical drop into x = 0,
+  // while `entryX = 1` lands at y = 16 (below row 15!), slides left into x = 0, and drops to y = 18 to clear 2 lines!
+  for (let x = 2; x < 10; x++) {
+    tuckBot.engine.board[19][x] = 'J';
+    tuckBot.engine.board[18][x] = 'L';
+  }
+  tuckBot.engine.board[15][0] = 'Z';
+
+  tuckBot.engine.current = {
+    type: 'O',
+    rot: 0,
+    spawnRot: 0,
+    x: 4,
+    y: 0,
+    matrix: [
+      [1, 1],
+      [1, 1]
+    ]
+  };
+  // Verify Easy bot does NOT enumerate tucks, while Master discovers `isTuck: true` (entryX=1 -> targetX=0, clearing 2 lines!)
+  const easyNoTuck = new TetrisBotPlayer({
+    seed: 303,
+    playerMmr: 800,
+    difficulty: BOT_DIFFICULTIES.EASY
+  });
+  easyNoTuck.engine.board = tuckBot.engine.board.map((r) => r.slice());
+  const easyOPlan = easyNoTuck._choosePlacementForType('O', 0, null, 4);
+  assert.equal(easyOPlan.isTuck, false);
+  assert.equal(easyOPlan.features?.linesCleared || 0, 0);
+
+  const masterTuckPlan = tuckBot._choosePlacementForType('O', 0, null, 4);
+  assert.equal(masterTuckPlan.isTuck, true, 'Expected Master bot to discover overhang tuck into x=0');
+  assert.equal(masterTuckPlan.bestX, 0);
+  assert.equal(masterTuckPlan.features?.linesCleared, 2);
+
+  // Execute physically through `tuckBot.step()` ticks and confirm the 2 lines actually clear on TetrisEngine!
+  for (let step = 0; step < 80 && tuckBot.engine.lines === 0 && !tuckBot.engine.gameOver; step++) {
+    tuckBot.step(60);
+  }
+  assert.equal(
+    tuckBot.engine.lines,
+    2,
+    `Expected Master bot to physically soft-drop and tuck O under col-0 overhang to clear 2 lines, got ${tuckBot.engine.lines}`
+  );
+});

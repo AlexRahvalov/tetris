@@ -57,9 +57,14 @@ export class TetrisBotPlayer {
 
     this.engine = new TetrisEngine({ seed: this.seed });
     this.humanScore = 0;
+    this.humanToppedOut = false;
+    this.humanMaxHeight = 0;
     this.plannedPieceSeq = -1;
     this.targetRot = 0;
     this.targetX = 3;
+    this.entryX = 3;
+    this.tuckDx = 0;
+    this.isTuckPlan = false;
     this.currentWillHardDrop = false;
     this.currentWillSoftDropTail = false;
     this.currentStepMs = this.profile.stepMs;
@@ -75,7 +80,10 @@ export class TetrisBotPlayer {
     this.botRng = createRng((this.seed ^ 0x9e3779b9) >>> 0);
     this.engine.reset(this.seed);
     this.humanScore = 0;
+    this.humanToppedOut = false;
+    this.humanMaxHeight = 0;
     this.plannedPieceSeq = -1;
+    this.isTuckPlan = false;
     this.actionCooldownMs = this.profile.thinkMs * this.speedScale;
     this.trajectory = [];
     this._trajSeenCount = 0;
@@ -92,19 +100,37 @@ export class TetrisBotPlayer {
     };
   }
 
-  _scoreFeatures(features, pendingGarbageOverride = null, comboOverride = null) {
+  _scoreFeatures(
+    features,
+    pendingGarbageOverride = null,
+    comboOverride = null,
+    pointsToWinOverride = null
+  ) {
     const pendingGarbage =
       pendingGarbageOverride !== null
         ? pendingGarbageOverride
         : this.engine.getPendingGarbageCount();
     const combo = comboOverride !== null ? comboOverride : this.engine.combo || 0;
+    const pointsToWin =
+      pointsToWinOverride !== null
+        ? pointsToWinOverride
+        : this.rules === 'race' && this.humanToppedOut
+          ? Math.max(0, this.humanScore + 1 - this.engine.score)
+          : null;
 
     const base = scorePlacementFeatures(
       features,
       this.profile.weights,
       this.rules,
       this.profile.wellAwareness,
-      { pendingGarbage, combo }
+      {
+        pendingGarbage,
+        combo,
+        level: this.engine.level || 0,
+        pointsToWin,
+        opponentMaxHeight: this.humanMaxHeight,
+        skill: this.profile.skill ?? 0.35
+      }
     );
     if (!this.profile.neuralModel || !(this.profile.neuralScale > 0)) {
       return base;
@@ -120,12 +146,26 @@ export class TetrisBotPlayer {
   }
 
   /**
+   * Updates live opponent score & board tactical state (Race finish-line target & Attack KO pressure).
+   */
+  notifyOpponentContext(ctx = {}) {
+    if (ctx.score !== undefined && ctx.score !== null) {
+      this.humanScore = Math.max(0, Math.floor(Number(ctx.score) || 0));
+    }
+    if (ctx.toppedOut !== undefined) {
+      this.humanToppedOut = Boolean(ctx.toppedOut);
+    }
+    if (ctx.maxHeight !== undefined && ctx.maxHeight !== null) {
+      this.humanMaxHeight = clamp(Math.floor(Number(ctx.maxHeight) || 0), 0, 20);
+    }
+  }
+
+  /**
    * Updates live opponent score so 'match' («Мой уровень») mode can gently relax/focus (±18%)
    * without cheating physics or affecting fixed 'easy' / 'master' benchmarks.
    */
   notifyHumanScore(score) {
-    const clean = Math.max(0, Math.floor(Number(score) || 0));
-    this.humanScore = clean;
+    this.notifyOpponentContext({ score });
   }
 
   receiveGarbage(lines, holeCol = null) {
@@ -202,12 +242,14 @@ export class TetrisBotPlayer {
     return clamp(base * mult, 0.006, 0.52);
   }
 
-  _bestSinglePlyScoreFromMasks(rowMasks, type, pendingGarbage = 0, combo = 0) {
-    const nextCandidates = enumerateLegalPlacementsFromMasks(rowMasks, type, 0);
+  _bestSinglePlyScoreFromMasks(rowMasks, type, pendingGarbage = 0, combo = 0, pointsToWin = null) {
+    const nextCandidates = enumerateLegalPlacementsFromMasks(rowMasks, type, 0, {
+      allowTucks: Boolean(this.profile.allowTucks)
+    });
     if (nextCandidates.length === 0) return -40;
     let best = -Infinity;
     for (const c of nextCandidates) {
-      const s = this._scoreFeatures(c.features, pendingGarbage, combo);
+      const s = this._scoreFeatures(c.features, pendingGarbage, combo, pointsToWin);
       if (s > best) best = s;
     }
     return best;
@@ -218,11 +260,13 @@ export class TetrisBotPlayer {
       nextType && (this.profile.lookaheadBranches || 0) > 0
         ? this.profile.lookaheadBranches
         : 0;
+    const allowTucks = Boolean(this.profile.allowTucks);
 
     const rowMasks = encodeBoardBinaryRows(this.engine.board);
     const candidates = rowMasks
       ? enumerateLegalPlacementsFromMasks(rowMasks, type, startY, {
-          includeMasks: branches > 0
+          includeMasks: branches > 0,
+          allowTucks
         })
       : enumerateLegalPlacements(this.engine.board, type, startY);
     if (candidates.length === 0) {
@@ -230,6 +274,9 @@ export class TetrisBotPlayer {
         bestScore: -1e6,
         bestRot: 0,
         bestX: 3,
+        entryX: 3,
+        tuckDx: 0,
+        isTuck: false,
         features: null,
         xVec: null,
         altMeanVec: null
@@ -238,12 +285,22 @@ export class TetrisBotPlayer {
 
     const pendingGarbage = this.engine.getPendingGarbageCount();
     const curCombo = this.engine.combo || 0;
+    const curLevel = this.engine.level || 0;
+    const curPointsToWin =
+      this.rules === 'race' && this.humanToppedOut
+        ? Math.max(0, this.humanScore + 1 - this.engine.score)
+        : null;
+    const LINE_BASE_PTS = [0, 40, 100, 300, 1200];
+
     const scored = candidates.map((c) => {
-      const onePly = this._scoreFeatures(c.features, pendingGarbage, curCombo);
+      const onePly = this._scoreFeatures(c.features, pendingGarbage, curCombo, curPointsToWin);
       const tieJitter = (this.botRng() - 0.5) * 2 * (this.profile.noiseRange || 0.25) * 0.35;
       return {
         rot: c.rot,
         x: c.x,
+        entryX: c.entryX ?? c.x,
+        tuckDx: c.tuckDx || 0,
+        isTuck: Boolean(c.isTuck),
         features: c.features,
         afterMasks: c.afterMasks,
         onePly,
@@ -263,12 +320,24 @@ export class TetrisBotPlayer {
           const cleared1 = item.features?.linesCleared || 0;
           const nextGarb = Math.max(0, pendingGarbage - cleared1);
           const nextCombo = cleared1 > 0 ? curCombo + 1 : 0;
-          const nextBest = this._bestSinglePlyScoreFromMasks(
-            item.afterMasks,
-            nextType,
-            nextGarb,
-            nextCombo
-          );
+          const gainedPts =
+            cleared1 > 0
+              ? LINE_BASE_PTS[Math.min(4, cleared1)] * (curLevel + 1) +
+                (curCombo >= 1 ? 50 * curCombo * (curLevel + 1) : 0)
+              : 0;
+          const nextPointsToWin =
+            curPointsToWin !== null ? Math.max(0, curPointsToWin - gainedPts) : null;
+          // If 1st move already wins Race outright, no need to discount or risk 2nd ply!
+          const nextBest =
+            curPointsToWin !== null && curPointsToWin > 0 && gainedPts >= curPointsToWin
+              ? 8.0
+              : this._bestSinglePlyScoreFromMasks(
+                  item.afterMasks,
+                  nextType,
+                  nextGarb,
+                  nextCombo,
+                  nextPointsToWin
+                );
           item.rawScore = item.onePly + 0.58 * nextBest;
           const tieJitter = (this.botRng() - 0.5) * 2 * (this.profile.noiseRange || 0.25) * 0.3;
           item.score = item.rawScore + tieJitter;
@@ -332,6 +401,9 @@ export class TetrisBotPlayer {
       bestScore: picked.rawScore,
       bestRot: picked.rot,
       bestX: picked.x,
+      entryX: picked.entryX ?? picked.x,
+      tuckDx: picked.tuckDx || 0,
+      isTuck: Boolean(picked.isTuck),
       features: picked.features,
       xVec: encodeNeuralInput(picked.features, nCtx).map((v) => Number(v.toFixed(4))),
       altMeanVec
@@ -436,6 +508,9 @@ export class TetrisBotPlayer {
     this.plannedPieceSeq = this.engine.pieceSeq;
     this.targetRot = plan.bestRot;
     this.targetX = plan.bestX;
+    this.isTuckPlan = Boolean(plan.isTuck);
+    this.entryX = this.isTuckPlan ? plan.entryX : plan.bestX;
+    this.tuckDx = this.isTuckPlan ? plan.tuckDx : 0;
 
     if (plan.xVec) {
       const traceStep = {
@@ -470,10 +545,10 @@ export class TetrisBotPlayer {
     const { delayMult, hardDropMult } = this._getLivePacingModifiers(maxHeight);
     const { thinkScale, stepScale } = this._getLevelSpeedMultipliers();
 
-    // Decide drop style ONCE per piece (eliminating per-tick Hard Drop score inflation)
+    // Decide drop style ONCE per piece (tuck maneuvers always descend via soft-drop into entryX first!)
     const baseHd = this.profile.hardDropRate ?? this.profile.hardDropChance ?? 0.35;
     const effectiveHdRate = clamp(baseHd * hardDropMult, 0.04, 0.97);
-    this.currentWillHardDrop = this.botRng() < effectiveHdRate;
+    this.currentWillHardDrop = this.isTuckPlan ? false : this.botRng() < effectiveHdRate;
     this.currentWillSoftDropTail =
       !this.currentWillHardDrop && this.botRng() < (this.profile.softDropRate ?? 0.45);
 
@@ -550,17 +625,21 @@ export class TetrisBotPlayer {
         this.targetRot = cur.rot;
       }
 
-      if (cur.x !== this.targetX) {
-        const dx = this.targetX > cur.x ? 1 : -1;
+      const desiredX = this.isTuckPlan ? this.entryX : this.targetX;
+      if (cur.x !== desiredX) {
+        const dx = desiredX > cur.x ? 1 : -1;
         if (this.engine.move(dx, 0)) {
           changed = true;
           continue;
+        }
+        if (this.isTuckPlan) {
+          this.isTuckPlan = false;
         }
         this.targetX = cur.x;
       }
 
       // Piece is now aligned with target column & rotation: execute ONCE-per-piece drop style!
-      if (this.currentWillHardDrop) {
+      if (this.currentWillHardDrop && !this.isTuckPlan) {
         const hd = this.engine.hardDrop();
         changed = true;
         locked = true;
@@ -582,6 +661,17 @@ export class TetrisBotPlayer {
           this.actionCooldownMs = 8 * this.speedScale;
         }
         continue;
+      }
+
+      // Grounded in entryX during an overhang tuck maneuver -> slide horizontally under the roof!
+      if (this.isTuckPlan && cur.x !== this.targetX) {
+        if (this.engine.move(this.tuckDx, 0)) {
+          this.isTuckPlan = false;
+          changed = true;
+          continue;
+        }
+        this.isTuckPlan = false;
+        this.targetX = cur.x;
       }
 
       // Grounded on stack: let natural lock delay (or scaled lock tick) finish locking cleanly

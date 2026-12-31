@@ -91,6 +91,7 @@ export function buildPriorBotProfile(targetMmr, tier, shownMmr = targetMmr) {
     noiseRange,
     wellAwareness,
     lookaheadBranches: clamped >= 1320 ? 7 : clamped >= 1120 ? 5 : clamped >= 1010 ? 3 : 0,
+    allowTucks: tier === BOT_DIFFICULTIES.MASTER || clamped >= 1150,
     learnedAlpha: 0,
     sampleGames: 0,
     winrateOffsetMmr: 0,
@@ -240,6 +241,13 @@ export function calibrateBotProfile(
     stepMs = Math.max(255, stepMs);
     hardDropRate = Number(clamp(hardDropRate, 0.05, 0.26).toFixed(3));
     mistakeRate = Number(clamp(Math.max(0.24, mistakeRate), 0.24, 0.45).toFixed(3));
+  } else if (tier === BOT_DIFFICULTIES.MATCH && effectiveMmr < 940) {
+    // Protect true beginners (< 940 effective MMR) from inheriting 90%+ Hard-Drop spam via warm transfer
+    const noviceSpan = clamp((effectiveMmr - 680) / (940 - 680), 0, 1);
+    const maxNoviceHd = lerp(0.14, 0.52, noviceSpan);
+    hardDropRate = Number(Math.min(hardDropRate, maxNoviceHd).toFixed(3));
+    const minNoviceThink = Math.round(lerp(760, 560, noviceSpan));
+    thinkMs = Math.max(thinkMs, minNoviceThink);
   }
 
   // Lookahead depth: 2-piece (Current + Next) lookahead unlocks progressively above 1010 effective MMR
@@ -253,6 +261,9 @@ export function calibrateBotProfile(
           : effectiveMmr >= 1010
             ? 3
             : 0;
+  const allowTucks =
+    tier === BOT_DIFFICULTIES.MASTER ||
+    (tier === BOT_DIFFICULTIES.MATCH && effectiveMmr >= 1150);
 
   return {
     ...targetPrior,
@@ -265,6 +276,7 @@ export function calibrateBotProfile(
     mistakeRate,
     wellAwareness,
     lookaheadBranches,
+    allowTucks,
     learnedAlpha: Number(alpha.toFixed(3)),
     warmBorrowed,
     sampleGames,

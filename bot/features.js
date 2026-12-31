@@ -420,6 +420,15 @@ export function scorePlacementFeatures(
   const w = weights || DEFAULT_HEURISTIC_WEIGHTS;
   const pendingGarbage = combatCtx ? Math.max(0, Number(combatCtx.pendingGarbage) || 0) : 0;
   const combo = combatCtx ? Math.max(0, Number(combatCtx.combo) || 0) : 0;
+  const level = combatCtx ? Math.max(0, Math.floor(Number(combatCtx.level) || 0)) : 0;
+  const pointsToWin =
+    combatCtx && combatCtx.pointsToWin !== null && combatCtx.pointsToWin !== undefined
+      ? Number(combatCtx.pointsToWin)
+      : null;
+  const opponentMaxHeight = combatCtx ? Math.max(0, Number(combatCtx.opponentMaxHeight) || 0) : 0;
+  const aggressionSkill = combatCtx
+    ? Math.max(0, Math.min(1, Number(combatCtx.skill) || 0))
+    : 0;
   const cleared = features.linesCleared || 0;
 
   // In Attack mode, 2-line and 3-line clears send immediate garbage, so value doubles slightly more
@@ -428,19 +437,49 @@ export function scorePlacementFeatures(
   const tripleW = rules === 'attack' ? w.triple * 1.08 : w.triple;
   const tetrisW = w.tetris;
 
-  // When incoming garbage pushes imminent stack height >= 10, relax 9-0 well stubbornness so the bot counter-clears!
+  // Estimate guaranteed points from this clear when chasing a topped-out opponent's targetScore in Race
+  const LINE_BASE_POINTS = [0, 40, 100, 300, 1200];
+  const estClearPoints =
+    cleared > 0
+      ? LINE_BASE_POINTS[Math.min(4, cleared)] * (level + 1) +
+        (combo >= 1 ? 50 * combo * (level + 1) : 0)
+      : 0;
+  const sealsRaceVictory =
+    rules === 'race' &&
+    pointsToWin !== null &&
+    pointsToWin > 0 &&
+    cleared > 0 &&
+    estClearPoints >= pointsToWin;
+  const closeToRaceTarget =
+    rules === 'race' &&
+    pointsToWin !== null &&
+    pointsToWin > 0 &&
+    pointsToWin <= 300 * (level + 1);
+
+  // When incoming garbage pushes imminent stack height >= 10, or we can close out Race / KO opponent, relax 9-0 well stubbornness!
   const imminentPreClearHeight = (features.maxHeight || 0) + pendingGarbage;
-  const garbageDisciplineRelax =
-    pendingGarbage > 0 && imminentPreClearHeight >= 12
-      ? 0.1
-      : pendingGarbage > 0 && imminentPreClearHeight >= 10
-        ? 0.35
-        : 1.0;
+  let tacticalWellRelax = 1.0;
+  if (sealsRaceVictory) {
+    tacticalWellRelax = 0.0;
+  } else if (pendingGarbage > 0 && imminentPreClearHeight >= 12) {
+    tacticalWellRelax = 0.1;
+  } else if (pendingGarbage > 0 && imminentPreClearHeight >= 10) {
+    tacticalWellRelax = 0.35;
+  } else if (closeToRaceTarget) {
+    tacticalWellRelax = 0.35;
+  } else if (
+    rules === 'attack' &&
+    pendingGarbage === 0 &&
+    opponentMaxHeight >= 15 &&
+    aggressionSkill >= 0.35
+  ) {
+    tacticalWellRelax = Math.max(0.25, 0.75 - aggressionSkill * 0.45);
+  }
 
   const disciplineScale =
     (rules === 'attack' ? 0.65 : 1.0) *
     Math.max(0, Math.min(1.25, wellAwareness)) *
-    garbageDisciplineRelax;
+    tacticalWellRelax;
 
   const wellViolationPenalty = Math.min(
     6.8,
@@ -448,6 +487,14 @@ export function scorePlacementFeatures(
   );
 
   let combatBonus = 0;
+  if (sealsRaceVictory) {
+    // Decisive guaranteed match-winning clear in Race mode
+    combatBonus += 24.0;
+  } else if (closeToRaceTarget && cleared > 0) {
+    const progressShare = Math.min(1, estClearPoints / Math.max(1, pointsToWin));
+    combatBonus += progressShare * 4.5;
+  }
+
   if (pendingGarbage > 0) {
     const canceled = Math.min(pendingGarbage, cleared);
     const remainingGarbage = Math.max(0, pendingGarbage - cleared);
@@ -464,6 +511,23 @@ export function scorePlacementFeatures(
     if (remainingGarbage > 0 && effectiveHeight > 14) {
       const extraDanger = effectiveHeight - Math.max(14, features.maxHeight || 0);
       combatBonus += extraDanger * (w.dangerPenalty || -3.2) * 0.85;
+    }
+  }
+
+  // Opponent Knockout Pressure in Attack mode: when opponent is near ceiling (14..18+ rows),
+  // skilled bots press immediate garbage attacks (Double / Triple / Combo) instead of passive hoarding!
+  if (
+    rules === 'attack' &&
+    opponentMaxHeight >= 14 &&
+    aggressionSkill >= 0.35 &&
+    (features.maxHeight || 0) <= 13
+  ) {
+    const sentEst =
+      (cleared === 2 ? 1 : cleared === 3 ? 2 : cleared >= 4 ? 4 : 0) +
+      (cleared > 0 && combo >= 1 ? Math.min(3, Math.floor((combo + 1) / 2)) : 0);
+    if (sentEst > 0) {
+      const koUrgency = 1 + Math.min(1.2, (opponentMaxHeight - 13) * 0.28);
+      combatBonus += sentEst * 1.15 * aggressionSkill * koUrgency;
     }
   }
 
@@ -490,7 +554,8 @@ export function scorePlacementFeatures(
 }
 
 /**
- * Fast bitmask placement enumeration used directly by 2nd-ply lookahead with zero 2D board allocations.
+ * Fast bitmask placement enumeration used directly by 1-ply & 2-ply lookahead with zero 2D board allocations.
+ * When `options.allowTucks` is true (1150+ MMR / Master), also discovers 1-cell horizontal overhang tucks/slides.
  */
 export function enumerateLegalPlacementsFromMasks(rowMasks, type, startY = 0, options = {}) {
   if (!PIECE_TYPES.includes(type) || !Array.isArray(rowMasks) || rowMasks.length !== BOARD_HEIGHT) {
@@ -498,13 +563,17 @@ export function enumerateLegalPlacementsFromMasks(rowMasks, type, startY = 0, op
   }
   const includeBoard = Boolean(options?.includeBoard);
   const includeMasks = Boolean(options?.includeMasks);
+  const allowTucks = Boolean(options?.allowTucks);
   const preInfo = inspectPreBoardMasks(rowMasks);
   const maxRots = type === 'O' ? 1 : 4;
   const placements = [];
+  const directDropsByRot = allowTucks ? new Array(maxRots) : null;
 
   for (let rot = 0; rot < maxRots; rot++) {
     const spec = getPieceRowSpecs(type, rot);
     const spawnY = Math.max(startY, -spec.minFilledY);
+    const directMap = allowTucks ? new Map() : null;
+    if (directDropsByRot) directDropsByRot[rot] = directMap;
 
     for (let x = -2; x < BOARD_WIDTH + 2; x++) {
       if (collidesOnMasks(rowMasks, spec.rows, x, spawnY)) continue;
@@ -512,6 +581,7 @@ export function enumerateLegalPlacementsFromMasks(rowMasks, type, startY = 0, op
       while (!collidesOnMasks(rowMasks, spec.rows, x, dropY + 1)) {
         dropY++;
       }
+      if (directMap) directMap.set(x, dropY);
       const features = extractFeaturesFromMasks(
         rowMasks,
         preInfo,
@@ -529,11 +599,71 @@ export function enumerateLegalPlacementsFromMasks(rowMasks, type, startY = 0, op
       placements.push({
         rot,
         x,
+        entryX: x,
+        entryDropY: dropY,
+        tuckDx: 0,
+        isTuck: false,
         dropY,
         features,
         afterBoard: afterBoard || null,
         afterMasks: afterMasks || null
       });
+    }
+  }
+
+  // Overhang Tuck Discovery: from each direct landing (rot, entryX, entryDropY), test 1-cell horizontal slide under roof
+  if (allowTucks) {
+    const seenTuckKeys = new Set();
+    const directCount = placements.length;
+    for (let idx = 0; idx < directCount; idx++) {
+      const base = placements[idx];
+      const spec = getPieceRowSpecs(base.rot, base.rot);
+      const rotSpec = getPieceRowSpecs(type, base.rot);
+      const directMap = directDropsByRot[base.rot];
+      void spec;
+
+      for (const dx of [-1, 1]) {
+        const tuckX = base.x + dx;
+        if (collidesOnMasks(rowMasks, rotSpec.rows, tuckX, base.dropY)) continue;
+
+        let tuckY = base.dropY;
+        while (!collidesOnMasks(rowMasks, rotSpec.rows, tuckX, tuckY + 1)) {
+          tuckY++;
+        }
+
+        // Only register as a tuck if (tuckX, tuckY) was NOT already reachable via direct vertical drop!
+        if (directMap.get(tuckX) === tuckY) continue;
+        const key = `${base.rot}:${tuckX}:${tuckY}`;
+        if (seenTuckKeys.has(key)) continue;
+        seenTuckKeys.add(key);
+
+        const features = extractFeaturesFromMasks(
+          rowMasks,
+          preInfo,
+          rotSpec.matrix,
+          tuckX,
+          tuckY,
+          includeBoard,
+          includeMasks
+        );
+        if (features.toppedOut) continue;
+        const afterBoard = features.afterBoard;
+        const afterMasks = features.afterMasks;
+        delete features.afterBoard;
+        delete features.afterMasks;
+        placements.push({
+          rot: base.rot,
+          x: tuckX,
+          entryX: base.x,
+          entryDropY: base.dropY,
+          tuckDx: dx,
+          isTuck: true,
+          dropY: tuckY,
+          features,
+          afterBoard: afterBoard || null,
+          afterMasks: afterMasks || null
+        });
+      }
     }
   }
 

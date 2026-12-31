@@ -130,9 +130,9 @@ export function fitWeightsFromMoveSamples(currentWeights, moveSamples, options =
   // Weight higher-quality games stronger than short top-outs
   const qualityFactor = clamp(0.55 + Math.min(1, lines / 25) * 0.65, 0.5, 1.2);
   const rawLr = Number(options.learningRate);
-  const baseLr = clamp(Number.isFinite(rawLr) ? rawLr : 0.045, 0.005, 0.2) * qualityFactor;
+  const baseLr = clamp(Number.isFinite(rawLr) ? rawLr : 0.05, 0.005, 0.2) * qualityFactor;
   const rawReg = Number(options.l2Reg);
-  const l2Reg = clamp(Number.isFinite(rawReg) ? rawReg : 0.012, 0, 0.1);
+  const l2Reg = clamp(Number.isFinite(rawReg) ? rawReg : 0.0035, 0, 0.1);
   const cappedSamples = moveSamples.slice(0, 32);
 
   let acceptedSamples = 0;
@@ -208,8 +208,20 @@ export function fitWeightsFromMoveSamples(currentWeights, moveSamples, options =
 
     const stepLr = baseLr * moveQualityScale;
     for (const key of WEIGHT_KEYS) {
-      const grad = (chosenVec[key] - expectedVec[key]) * (FEATURE_GRAD_SCALES[key] || 0.1);
-      const regPull = l2Reg * moveQualityScale * (weights[key] - DEFAULT_HEURISTIC_WEIGHTS[key]);
+      const scale = FEATURE_GRAD_SCALES[key] || 0.1;
+      const grad = (chosenVec[key] - expectedVec[key]) * scale;
+      // Scale L2 pull strictly by feature presence on this board so rare events (e.g. 4-line Tetris clears)
+      // suffer zero decay on the ~90% of turns where no such candidate existed on the board
+      const featurePresence = clamp(
+        (Math.abs(chosenVec[key]) + Math.abs(expectedVec[key])) * scale,
+        0,
+        1.0
+      );
+      const regPull =
+        l2Reg *
+        moveQualityScale *
+        featurePresence *
+        (weights[key] - DEFAULT_HEURISTIC_WEIGHTS[key]);
       const [minV, maxV] = WEIGHT_BOUNDS[key];
       weights[key] = clamp(weights[key] + stepLr * grad - regPull, minV, maxV);
     }

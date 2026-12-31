@@ -7,6 +7,25 @@ import {
 } from '../../bot/index.js';
 import { restoreLockedBotBoardRows, sendJson } from './validation.js';
 
+export function estimateCompactStackHeight(compactRows) {
+  if (!Array.isArray(compactRows) || compactRows.length === 0) return 0;
+  // Scan bottom-up for contiguous occupied rows so falling active piece at top is ignored
+  let height = 0;
+  for (let y = compactRows.length - 1; y >= 0; y--) {
+    const row = String(compactRows[y] || '');
+    let hasBlock = false;
+    for (let x = 0; x < row.length; x++) {
+      if (row[x] !== '.') {
+        hasBlock = true;
+        break;
+      }
+    }
+    if (!hasBlock) break;
+    height = compactRows.length - y;
+  }
+  return height;
+}
+
 export function resolveCalibratedBotProfile(store, { playerMmr, difficulty, inputMethod }) {
   return store.bot
     ? store.bot.getCalibratedProfile({ playerMmr, difficulty, inputMethod })

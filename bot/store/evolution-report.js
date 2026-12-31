@@ -173,6 +173,7 @@ export function buildDetailedEvolutionReport({
       warmBorrowed: Boolean(calibratedProfile.warmBorrowed),
       weightAlpha,
       lookaheadBranches: calibratedProfile.lookaheadBranches || 0,
+      allowTucks: Boolean(calibratedProfile.allowTucks),
       updatedAt: state.updatedAt,
       prior: {
         thinkMs: priorProfile.thinkMs,

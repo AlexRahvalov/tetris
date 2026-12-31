@@ -8,6 +8,7 @@ import {
   sendJson
 } from './matchmaker/validation.js';
 import {
+  estimateCompactStackHeight,
   hydrateOrphanBotDuelRoom,
   prepareRoomBotForCountdown,
   resolveCalibratedBotProfile,
@@ -552,7 +553,11 @@ export class Matchmaker {
     }
 
     if (room.kind === 'bot' && room.botPlayer) {
-      room.botPlayer.notifyHumanScore(self.score);
+      room.botPlayer.notifyOpponentContext({
+        score: self.score,
+        toppedOut: self.toppedOut,
+        maxHeight: estimateCompactStackHeight(self.board)
+      });
     }
 
     if (opponent && opponent.client) {
@@ -614,6 +619,14 @@ export class Matchmaker {
     applyValidatedProgress(self, msg);
     self.level = Math.floor(self.lines / 10);
     self.toppedOut = true;
+
+    if (room.kind === 'bot' && room.botPlayer) {
+      room.botPlayer.notifyOpponentContext({
+        score: self.score,
+        toppedOut: true,
+        maxHeight: estimateCompactStackHeight(self.board)
+      });
+    }
 
     if (!opponent) {
       this._finishMatch(room, null, 'solo_end');

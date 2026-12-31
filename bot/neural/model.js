@@ -31,14 +31,19 @@ function fillInputBuffer(out, features, context = {}) {
     out.fill(0);
     return out;
   }
-  const pendingGarbage = Math.max(0, Number(context?.pendingGarbage) || 0);
+  const rawPendingGarbage = Math.max(0, Number(context?.pendingGarbage) || 0);
+  const cleared =
+    Number(features.linesCleared) ||
+    (features.tetris ? 4 : features.triple ? 3 : features.double ? 2 : features.single ? 1 : 0);
+  const canceledGarbage = Math.min(rawPendingGarbage, cleared);
+  const remainingGarbage = Math.max(0, rawPendingGarbage - cleared);
   const isAttack = context?.rules === 'attack' ? 1 : 0;
 
   out[0] = features.single ? 1 : 0;
   out[1] = features.double ? 1 : 0;
   out[2] = features.triple ? 1 : 0;
   out[3] = features.tetris ? 1 : 0;
-  out[4] = clamp((Number(features.highClearUrgency) || 0) / 4, 0, 1);
+  out[4] = clamp(((Number(features.highClearUrgency) || 0) + canceledGarbage * 1.25) / 4, 0, 1);
   out[5] = clamp((Number(features.holes) || 0) / 10, 0, 1);
   out[6] = clamp((Number(features.coveredWeight) || 0) / 20, 0, 1);
   out[7] = clamp((Number(features.aggregateHeight) || 0) / 160, 0, 1);
@@ -46,7 +51,7 @@ function fillInputBuffer(out, features, context = {}) {
   out[9] = clamp((Number(features.bumpiness) || 0) / 30, 0, 1);
   out[10] = clamp((Number(features.wellBonus) || 0) / 5.2, 0, 1);
   out[11] = clamp((Number(features.wellViolation) || 0) / 1.5, 0, 1);
-  out[12] = clamp(pendingGarbage / 8, 0, 1);
+  out[12] = clamp(remainingGarbage / 8, 0, 1);
   out[13] = isAttack;
   return out;
 }
@@ -84,7 +89,7 @@ export function computeStructuralBoardHealth(features, context = {}) {
   else if (cleared === 1) score += pendingGarbage > 0 || effectiveHeight >= 13 ? 0.22 : 0.04;
 
   if (canceledGarbage > 0) {
-    score += Math.min(0.42, canceledGarbage * 0.11);
+    score += Math.min(0.54, canceledGarbage * (rules === 'attack' ? 0.18 : 0.11));
   }
   if (remainingGarbage === 0 && holes === 0 && effectiveHeight <= 9) {
     score += 0.18 + Math.min(0.28, well * 0.075);
@@ -93,8 +98,10 @@ export function computeStructuralBoardHealth(features, context = {}) {
   score -= holes * 0.19;
   score -= covered * 0.042;
   score -= Math.max(0, bump - 6) * 0.022;
-  if (effectiveHeight > 10) {
-    score -= (effectiveHeight - 10) * 0.085;
+  const heightForStackPenalty =
+    canceledGarbage > 0 ? Number(features.maxHeight) || 0 : effectiveHeight;
+  if (heightForStackPenalty > 10) {
+    score -= (heightForStackPenalty - 10) * 0.085;
   }
   if (effectiveHeight >= 15) {
     score -= (effectiveHeight - 14) * 0.14;
@@ -113,13 +120,17 @@ export function computeStructuralBoardHealth(features, context = {}) {
  * Reconstructs structural board health directly from an encoded 14-element neural input vector `xVec`.
  */
 export function estimateHealthFromEncodedVec(xVec) {
+  const linesCleared = xVec[3] ? 4 : xVec[2] ? 3 : xVec[1] ? 2 : xVec[0] ? 1 : 0;
+  const remainingGarbage = xVec[12] * 8;
+  const isAttack = xVec[13] >= 0.5;
+  const estCanceled = isAttack && linesCleared > 0 && xVec[4] > 0.25 ? linesCleared : 0;
   const features = {
-    linesCleared: xVec[3] ? 4 : xVec[2] ? 3 : xVec[1] ? 2 : xVec[0] ? 1 : 0,
+    linesCleared,
     single: xVec[0],
     double: xVec[1],
     triple: xVec[2],
     tetris: xVec[3],
-    highClearUrgency: xVec[4] * 4,
+    highClearUrgency: Math.max(0, xVec[4] * 4 - estCanceled * 1.25),
     holes: xVec[5] * 10,
     coveredWeight: xVec[6] * 20,
     aggregateHeight: xVec[7] * 160,
@@ -129,8 +140,8 @@ export function estimateHealthFromEncodedVec(xVec) {
     wellViolation: xVec[11] * 1.5
   };
   return computeStructuralBoardHealth(features, {
-    pendingGarbage: xVec[12] * 8,
-    rules: xVec[13] >= 0.5 ? 'attack' : 'race'
+    pendingGarbage: remainingGarbage + estCanceled,
+    rules: isAttack ? 'attack' : 'race'
   });
 }
 
@@ -320,14 +331,29 @@ export function applyContinualDangerAnchors(model, lr, trainedSteps) {
     dangerLr
   );
 
-  const dangerAnchorB = [0, 0, 0, 0, 0, 0.25, 0.3, 0.72, 0.72, 0.4, 0.3, 0, 0.65, 1];
-  const dFwdB = forwardNeuralVec(model, dangerAnchorB);
-  applyBackpropStep(
-    model,
-    dangerAnchorB,
-    (dFwdB.predNorm - -0.78) * (1 - dFwdB.predNorm * dFwdB.predNorm),
-    dangerLr * 0.85
-  );
+  // Zero-mean contrastive Attack pair (`isAttack = 1`): passive high-stack garbage (-0.84) vs
+  // active counter-clear canceling garbage (+0.84), adding zero net bias to Race (`isAttack = 0`) probes
+  const attackPairLr = lr * clamp(trainedSteps * 0.055, 0.11, 0.92);
+  const dangerAnchorB = [0, 0, 0, 0, 0, 0.25, 0.3, 0.72, 0.72, 0.4, 0.1, 0, 0.65, 1];
+  const counterAttackAnchor = [0, 1, 0, 0, 1.0, 0.1, 0.05, 0.5125, 0.55, 0.2333, 0, 0, 0.25, 1];
+
+  for (let pass = 0; pass < 2; pass++) {
+    const dFwdB = forwardNeuralVec(model, dangerAnchorB);
+    applyBackpropStep(
+      model,
+      dangerAnchorB,
+      (dFwdB.predNorm - -0.88) * (1 - dFwdB.predNorm * dFwdB.predNorm),
+      attackPairLr * 0.92
+    );
+
+    const cFwd = forwardNeuralVec(model, counterAttackAnchor);
+    applyBackpropStep(
+      model,
+      counterAttackAnchor,
+      (cFwd.predNorm - 0.84) * (1 - cFwd.predNorm * cFwd.predNorm),
+      attackPairLr * 0.88
+    );
+  }
 }
 
 export function recordNeuralHistoryPoint(model, batchLoss, episodeReward, now = Date.now()) {
