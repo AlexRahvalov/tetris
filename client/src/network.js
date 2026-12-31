@@ -322,8 +322,9 @@ export class NetworkClient {
     return this.requestJson('/api/leaderboard/records');
   }
 
-  async fetchRankedLeaderboard() {
-    return this.requestJson('/api/leaderboard/ranked');
+  async fetchRankedLeaderboard(rules = 'race') {
+    const clean = rules === 'attack' ? 'attack' : 'race';
+    return this.requestJson(`/api/leaderboard/ranked?rules=${encodeURIComponent(clean)}`);
   }
 
   async fetchUserProfile(userId) {

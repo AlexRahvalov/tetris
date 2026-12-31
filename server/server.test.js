@@ -5,7 +5,8 @@ import { once } from 'node:events';
 import WebSocket from 'ws';
 
 import { TetrisEngine } from '../shared/tetris-core.js';
-import { calculateEloUpdate, getAllowedMmrGap } from './elo.js';
+import { resolveRankTier } from '../shared/ranks.js';
+import { calculateBotDuelEloUpdate, calculateEloUpdate, getAllowedMmrGap } from './elo.js';
 import { verifyTelegramLoginWidget, verifyTelegramWebAppInitData } from './auth.js';
 import {
   buildTelegramBotMessageResponse,
@@ -338,6 +339,33 @@ test('Elo calculator, leagues, and expanding matchmaking window match roadmap ru
   // Underdog beating heavy favorite gets bigger bonus than 16
   const upset = calculateEloUpdate({ mmrA: 1000, gamesA: 12, mmrB: 1300, gamesB: 12, outcomeA: 1 });
   assert.ok(upset.deltaA >= 19);
+
+  // Rank divisions (Rookie -> Bronze -> Silver -> Gold -> Master)
+  assert.equal(resolveRankTier(850).id, 'rookie');
+  assert.equal(resolveRankTier(1000).id, 'bronze');
+  assert.equal(resolveRankTier(1120).id, 'silver');
+  assert.equal(resolveRankTier(1260).id, 'gold');
+  assert.equal(resolveRankTier(1400).id, 'master');
+
+  // Reduced-step Bot Elo: 'match' awards ~+9/-9 on calibration, while 'easy' and 'master' award 0
+  const botWin = calculateBotDuelEloUpdate({
+    playerMmr: 1000,
+    playerGames: 0,
+    botEffectiveMmr: 1000,
+    difficulty: 'match',
+    outcomePlayer: 1
+  });
+  assert.equal(botWin.delta, 9);
+  assert.equal(
+    calculateBotDuelEloUpdate({
+      playerMmr: 1000,
+      playerGames: 0,
+      botEffectiveMmr: 800,
+      difficulty: 'easy',
+      outcomePlayer: 1
+    }).delta,
+    0
+  );
 });
 
 test('Digital Asset Links (/.well-known/assetlinks.json) serves valid Android App Links JSON', async () => {
@@ -858,7 +886,7 @@ test('Attack mode WS duel: validates garbage attacks against cleared lines and a
   }
 });
 
-test('Adaptive Bot Duel (start_bot_duel) streams live bot moves, preserves MMR, updates personal best, and supports instant rematch', async () => {
+test('Adaptive Bot Duel (start_bot_duel) streams live bot moves, updates mode MMR on Match tier, blocks Easy farming, and supports instant rematch', async () => {
   const srv = await startTestServer({ botSpeedScale: 0.04 });
   try {
     const u1 = srv.store.upsertTelegramUser({ id: '901', first_name: 'Игрок' });
@@ -867,7 +895,7 @@ test('Adaptive Bot Duel (start_bot_duel) streams live bot moves, preserves MMR, 
     const c1 = connectWsClient(srv.wsUrl, t1);
     await c1.waitFor('connected');
 
-    c1.send({ type: 'start_bot_duel', rules: 'attack' });
+    c1.send({ type: 'start_bot_duel', rules: 'attack', difficulty: 'match' });
     const startMsg = await c1.waitFor('match_start');
     assert.equal(startMsg.kind, 'bot');
     assert.equal(startMsg.rules, 'attack');
@@ -879,12 +907,13 @@ test('Adaptive Bot Duel (start_bot_duel) streams live bot moves, preserves MMR, 
     assert.ok(botState.score > 0);
     assert.equal(botState.board.length, 20);
 
-    // Human achieves a personal best (1400 pts, 8 lines) and tops out -> bot wins by knockout, MMR unchanged (1000), bestScore saved!
+    // Human achieves a personal best (1400 pts, 8 lines) and tops out in Attack -> reduced Elo deduction in Attack ONLY, Race stays 1000!
     c1.send({ type: 'game_over', score: 1400, lines: 8, level: 0, board: [] });
     const endMsg = await c1.waitFor('match_end');
     assert.equal(endMsg.kind, 'bot');
-    assert.equal(endMsg.mmrDelta, 0);
-    assert.equal(endMsg.user.mmr, 1000);
+    assert.ok(endMsg.mmrDelta < 0 && endMsg.mmrDelta >= -12, `Expected reduced negative Elo delta, got ${endMsg.mmrDelta}`);
+    assert.equal(endMsg.user.attackMmr, 1000 + endMsg.mmrDelta);
+    assert.equal(endMsg.user.raceMmr, 1000, 'Race MMR must remain untouched by Attack duel');
     assert.equal(endMsg.user.bestScore, 1400);
 
     // Instant rematch with bot
@@ -892,6 +921,17 @@ test('Adaptive Bot Duel (start_bot_duel) streams live bot moves, preserves MMR, 
     const rematchStart = await c1.waitFor('match_start');
     assert.equal(rematchStart.kind, 'bot');
     assert.equal(rematchStart.series.opponent, 1);
+    c1.send({ type: 'leave_room' });
+    await c1.waitFor('match_end');
+
+    // Easy difficulty bot ('easy') must NEVER grant or deduct MMR (anti-farming protection)
+    const attackBeforeEasy = srv.store.publicUser(srv.store.getUserById(u1.id)).attackMmr;
+    c1.send({ type: 'start_bot_duel', rules: 'attack', difficulty: 'easy' });
+    await c1.waitFor('match_start');
+    c1.send({ type: 'game_over', score: 500, lines: 4, level: 0, board: [] });
+    const easyEnd = await c1.waitFor('match_end');
+    assert.equal(easyEnd.mmrDelta, 0);
+    assert.equal(easyEnd.user.attackMmr, attackBeforeEasy);
 
     c1.ws.close();
   } finally {
@@ -1288,6 +1328,82 @@ test('Bot Duel resilience: recovers orphan bot after server restart, never drops
     const raceEnd = await c1.waitFor('match_end', 4000);
     assert.equal(raceEnd.kind, 'bot');
     assert.equal(raceEnd.yourScore, 3575);
+
+    c1.ws.close();
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Separate Race vs Attack ratings, mode-scoped leaderboards, and mode-specific Bot calibration', async () => {
+  const srv = await startTestServer({ botSpeedScale: 0.25, adminTelegramIds: '777999' });
+  try {
+    const admin = srv.store.upsertTelegramUser({ id: '777999', first_name: 'Админ' });
+    const p1 = srv.store.upsertTelegramUser({ id: '888111', first_name: 'Гонщик' });
+    const p2 = srv.store.upsertTelegramUser({ id: '888222', first_name: 'Атакер' });
+    const adminToken = srv.store.createSession(admin.id);
+    const t1 = srv.store.createSession(p1.id);
+
+    // Admin sets Гонщик to 1360 MMR (Мастер) in Race, but 920 MMR (Бронза) in Attack
+    const patchRes = await fetch(`${srv.baseUrl}/api/admin/users/${p1.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`
+      },
+      body: JSON.stringify({ raceMmr: 1360, attackMmr: 920 })
+    });
+    assert.equal(patchRes.status, 200);
+    const patchedUser = (await patchRes.json()).user;
+    assert.equal(patchedUser.raceMmr, 1360);
+    assert.equal(patchedUser.raceRank.id, 'master');
+    assert.equal(patchedUser.attackMmr, 920);
+    assert.equal(patchedUser.attackRank.id, 'bronze');
+
+    // Атакер wins an Attack match against Гонщик -> Атакер leads Attack leaderboard, Гонщик still leads Race leaderboard!
+    srv.store.recordDuelMatch({
+      kind: 'ranked',
+      rules: 'attack',
+      p1: { userId: p2.id, score: 1500, lines: 10, level: 1 },
+      p2: { userId: p1.id, score: 800, lines: 5, level: 0 },
+      winnerUserId: p2.id,
+      reason: 'knockout'
+    });
+
+    const raceBoard = await fetch(`${srv.baseUrl}/api/leaderboard/ranked?rules=race`, {
+      headers: { Authorization: `Bearer ${t1}` }
+    }).then((r) => r.json());
+    const attackBoard = await fetch(`${srv.baseUrl}/api/leaderboard/ranked?rules=attack`, {
+      headers: { Authorization: `Bearer ${t1}` }
+    }).then((r) => r.json());
+
+    assert.equal(raceBoard.rules, 'race');
+    assert.equal(raceBoard.top[0].id, p1.id);
+    assert.equal(raceBoard.top[0].mmr, 1360);
+    assert.equal(raceBoard.top[0].rankTier.id, 'master');
+
+    assert.equal(attackBoard.rules, 'attack');
+    assert.equal(attackBoard.top[0].id, p2.id);
+    assert.ok(attackBoard.top[0].mmr > 1000);
+
+    // When Гонщик starts a 'match' Bot duel in Race vs Attack, the Bot matches his mode-specific MMR (1360 vs ~907)!
+    const c1 = connectWsClient(srv.wsUrl, t1);
+    await c1.waitFor('connected');
+
+    c1.send({ type: 'start_bot_duel', rules: 'race', difficulty: 'match' });
+    const raceBotStart = await c1.waitFor('match_start');
+    assert.equal(raceBotStart.opponent.mmr, 1360);
+    c1.send({ type: 'leave_room' });
+    await c1.waitFor('match_end');
+
+    c1.send({ type: 'start_bot_duel', rules: 'attack', difficulty: 'match' });
+    const attackBotStart = await c1.waitFor('match_start');
+    assert.ok(
+      attackBotStart.opponent.mmr < 950,
+      `Expected Attack bot MMR to match player's low Attack rating (<950), got ${attackBotStart.opponent.mmr}`
+    );
+    c1.send({ type: 'leave_room' });
+    await c1.waitFor('match_end');
 
     c1.ws.close();
   } finally {

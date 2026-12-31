@@ -4,6 +4,7 @@ import {
   getLastRecordId,
   loadLeaderboard
 } from '@shared/leaderboard.js';
+import { getUserModeStats, resolveRankTier } from '@shared/ranks.js';
 import { $, escapeHtml } from '../ui/dom.js';
 
 export function createLeaderboardAndProfileController({
@@ -12,6 +13,21 @@ export function createLeaderboardAndProfileController({
   screens,
   openBottomSheet
 }) {
+  function syncRankedModeButtons() {
+    const switchWrap = $('leaders-mode-switch');
+    if (!switchWrap) return;
+    const isRankedTab = state.leadersTab === 'ranked';
+    switchWrap.classList.toggle('hidden', !isRankedTab);
+
+    const activeRules = state.leadersRankedRules === 'attack' ? 'attack' : 'race';
+    state.leadersRankedRules = activeRules;
+    switchWrap.querySelectorAll('.mode-switch-btn').forEach((btn) => {
+      const active = btn.dataset.rankedMode === activeRules;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-checked', String(active));
+    });
+  }
+
   function renderLocalLeaderboardRows() {
     $('leaders-subtitle').textContent = 'Топ-10 на устройстве';
     const head = $('leaders-head');
@@ -114,11 +130,14 @@ export function createLeaderboardAndProfileController({
     }
   }
 
-  function renderGlobalRankedRows(data, loading = false) {
-    $('leaders-subtitle').textContent = loading ? 'Загрузка...' : 'Нажмите на игрока для профиля';
+  function renderGlobalRankedRows(data, loading = false, rules = 'race') {
+    const modeLabel = rules === 'attack' ? 'Атака' : 'Гонка';
+    $('leaders-subtitle').textContent = loading
+      ? 'Загрузка...'
+      : `${modeLabel} · нажмите на игрока для профиля`;
     const head = $('leaders-head');
     head.className = 'table-head cols-ranked';
-    head.innerHTML = '<span>#</span><span>Игрок</span><span>Рейтинг</span><span>В/П</span>';
+    head.innerHTML = '<span>#</span><span>Игрок · Звание</span><span>Рейтинг</span><span>В/П</span>';
 
     const top = data?.top || [];
     const myId = net.user?.id;
@@ -129,6 +148,7 @@ export function createLeaderboardAndProfileController({
       if (item) {
         const isTop = i === 0;
         const isMe = myId && item.id === myId;
+        const tier = item.rankTier || resolveRankTier(item.mmr);
         const cls = [
           'leader-item',
           'cols-ranked',
@@ -138,11 +158,12 @@ export function createLeaderboardAndProfileController({
         ]
           .filter(Boolean)
           .join(' ');
+        const rankPill = `<span class="rank-pill rank-${escapeHtml(tier.id)}" title="${escapeHtml(tier.title)}">${escapeHtml(tier.short)}</span>`;
         const meTag = isMe ? '<span class="new-tag me-tag">ВЫ</span>' : '';
         rows.push(`
           <li class="${cls}" data-user-id="${item.id}" role="button" tabindex="0">
             <span class="leader-rank">${item.rank}</span>
-            <span class="leader-name">${escapeHtml(item.displayName)}${meTag}</span>
+            <span class="leader-name">${rankPill}<span>${escapeHtml(item.displayName)}</span>${meTag}</span>
             <span class="leader-score leader-score-right">${item.mmr}</span>
             <span class="leader-cell-right">${item.wins}/${item.losses}</span>
           </li>
@@ -163,19 +184,27 @@ export function createLeaderboardAndProfileController({
     const footer = $('leaders-me-footer');
     footer.classList.remove('hidden');
     if (data?.me) {
+      const myTier = data.me.rankTier || resolveRankTier(data.me.mmr);
       footer.classList.add('is-clickable');
       footer.dataset.userId = String(data.me.id);
-      footer.innerHTML = `<span>Ваше место: #${data.me.rank}</span><span>Рейтинг: ${data.me.mmr} · Побед: ${data.me.wins} →</span>`;
+      footer.innerHTML = `<span>#${data.me.rank} в «${modeLabel}» · ${escapeHtml(myTier.title)}</span><span>${data.me.mmr} MMR · Побед: ${data.me.wins} →</span>`;
     } else {
+      const myStats = getUserModeStats(net.user, rules);
       footer.classList.remove('is-clickable');
       delete footer.dataset.userId;
-      footer.innerHTML = `<span>Ваш рейтинг: ${net.user?.mmr ?? 1000}</span><span>Соревнования 1×1</span>`;
+      footer.innerHTML = `<span>${modeLabel}: ${myStats.mmr} MMR</span><span>${escapeHtml(myStats.rank.title)}</span>`;
     }
   }
 
   async function renderLeaderboard() {
+    syncRankedModeButtons();
+    const activeRules = state.leadersRankedRules === 'attack' ? 'attack' : 'race';
     $('btn-leaders-play-text').textContent =
-      state.leadersTab === 'ranked' ? 'Соревнование 1×1' : 'Одиночная игра';
+      state.leadersTab === 'ranked'
+        ? activeRules === 'attack'
+          ? 'Соревнование · Атака'
+          : 'Соревнование · Гонка'
+        : 'Одиночная игра';
 
     if (state.leadersTab === 'local') {
       renderLocalLeaderboardRows();
@@ -200,15 +229,27 @@ export function createLeaderboardAndProfileController({
     }
 
     if (state.leadersTab === 'ranked') {
-      renderGlobalRankedRows(state.cachedRankedBoard, !state.cachedRankedBoard);
+      if (!state.cachedRankedBoards) {
+        state.cachedRankedBoards = { race: null, attack: null };
+      }
+      const cached = state.cachedRankedBoards[activeRules];
+      renderGlobalRankedRows(cached, !cached, activeRules);
       try {
-        const fresh = await net.fetchRankedLeaderboard();
-        state.cachedRankedBoard = fresh;
-        if (screens.leaders.classList.contains('active') && state.leadersTab === 'ranked') {
-          renderGlobalRankedRows(fresh, false);
+        const fresh = await net.fetchRankedLeaderboard(activeRules);
+        state.cachedRankedBoards[activeRules] = fresh;
+        if (
+          screens.leaders.classList.contains('active') &&
+          state.leadersTab === 'ranked' &&
+          state.leadersRankedRules === activeRules
+        ) {
+          renderGlobalRankedRows(fresh, false, activeRules);
         }
       } catch {
-        if (screens.leaders.classList.contains('active') && state.leadersTab === 'ranked') {
+        if (
+          screens.leaders.classList.contains('active') &&
+          state.leadersTab === 'ranked' &&
+          state.leadersRankedRules === activeRules
+        ) {
           $('leaders-subtitle').textContent = 'Нет связи с сервером';
         }
       }
@@ -230,25 +271,33 @@ export function createLeaderboardAndProfileController({
     $('profile-me-badge').classList.toggle('hidden', !isMe);
     $('profile-sheet-name').textContent = profile.displayName || 'Игрок';
 
+    const raceMmr = profile.raceMmr ?? profile.mmr ?? 1000;
+    const attackMmr = profile.attackMmr ?? 1000;
+    const raceRank = profile.raceRank || resolveRankTier(raceMmr);
+    const attackRank = profile.attackRank || resolveRankTier(attackMmr);
+    const topRank = profile.rank || resolveRankTier(Math.max(raceMmr, attackMmr));
+
     $('profile-stat-best').textContent = String(profile.bestScore || 0);
     $('profile-stat-best-meta').textContent =
-      profile.bestScore > 0 && profile.recordsRank
-        ? `Место #${profile.recordsRank} в рекордах`
+      profile.bestScore > 0
+        ? `${profile.recordsRank ? `#${profile.recordsRank} · ` : ''}${profile.bestLines || 0} лин. · ур. ${profile.bestLevel || 0}`
         : 'Пока без рекорда';
 
-    $('profile-stat-mmr').textContent = String(profile.mmr ?? 1000);
-    $('profile-stat-mmr-meta').textContent = profile.rankedRank
-      ? `Место #${profile.rankedRank} в рейтинге`
-      : 'Стартовый рейтинг';
-
-    $('profile-stat-wl').textContent = `${profile.rankedWins ?? 0}В / ${profile.rankedLosses ?? 0}П`;
+    $('profile-stat-wl').textContent = topRank.title;
     $('profile-stat-wl-meta').textContent =
       profile.rankedGames > 0
         ? `Игр: ${profile.rankedGames} · Побед ${profile.winRate}%`
-        : 'Рейтинговых игр: 0';
+        : 'Стартовый дивизион';
 
-    $('profile-stat-lines').textContent = String(profile.bestLines || 0);
-    $('profile-stat-lines-meta').textContent = `Уровень ${profile.bestLevel || 0}`;
+    $('profile-stat-mmr').textContent = String(raceMmr);
+    $('profile-stat-mmr-meta').textContent = `${raceRank.title}${
+      profile.raceRankPos ? ` · #${profile.raceRankPos}` : ''
+    } · ${profile.raceWins ?? 0}В/${profile.raceLosses ?? 0}П`;
+
+    $('profile-stat-lines').textContent = String(attackMmr);
+    $('profile-stat-lines-meta').textContent = `${attackRank.title}${
+      profile.attackRankPos ? ` · #${profile.attackRankPos}` : ''
+    } · ${profile.attackWins ?? 0}В/${profile.attackLosses ?? 0}П`;
 
     const listEl = $('profile-matches-list');
     const matches = Array.isArray(profile.recentMatches) ? profile.recentMatches : [];
@@ -262,12 +311,12 @@ export function createLeaderboardAndProfileController({
             m.outcome === 'win' ? 'is-win' : m.outcome === 'loss' ? 'is-loss' : 'is-draw';
           const outcomeWord =
             m.outcome === 'win' ? 'Победа' : m.outcome === 'loss' ? 'Поражение' : 'Ничья';
-          const isRanked = m.kind === 'ranked';
+          const hasMmrDelta = m.kind === 'ranked' || (m.kind === 'bot' && m.mmrDelta !== 0);
           const deltaSign = m.mmrDelta > 0 ? '+' : '';
-          const deltaLabel = isRanked
+          const deltaLabel = hasMmrDelta
             ? `${deltaSign}${m.mmrDelta} MMR`
             : m.kind === 'bot'
-              ? 'С БОТОМ'
+              ? 'ТРЕНИРОВКА · БЕЗ MMR'
               : 'ПРИВАТНАЯ КОМНАТА';
           const isAttackRules = m.rules === 'attack';
           const modeTag = `<span class="profile-rules-tag ${isAttackRules ? 'is-attack' : ''}">${
@@ -282,7 +331,7 @@ export function createLeaderboardAndProfileController({
               </div>
               <div class="profile-match-right">
                 <span class="profile-match-score">${m.yourScore} : ${m.opponentScore}</span>
-                <span class="profile-match-delta ${isRanked ? 'is-ranked' : ''}">${deltaLabel}</span>
+                <span class="profile-match-delta ${hasMmrDelta ? 'is-ranked' : ''}">${deltaLabel}</span>
               </div>
             </li>
           `;
@@ -327,6 +376,15 @@ export function createLeaderboardAndProfileController({
 
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => setLeaderboardTab(btn.dataset.tab));
+  });
+
+  document.querySelectorAll('#leaders-mode-switch .mode-switch-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextMode = btn.dataset.rankedMode === 'attack' ? 'attack' : 'race';
+      if (state.leadersRankedRules === nextMode) return;
+      state.leadersRankedRules = nextMode;
+      renderLeaderboard();
+    });
   });
 
   $('leaders-rows')?.addEventListener('click', (e) => {

@@ -1,3 +1,4 @@
+import { getUserModeStats } from '@shared/ranks.js';
 import { $ } from '../ui/dom.js';
 
 export function createDuelSessionController({
@@ -136,19 +137,28 @@ export function createDuelSessionController({
     const tone = msg.draw ? 'yellow' : msg.youWon ? 'blue' : 'red';
     const title = msg.draw ? 'Ничья' : msg.youWon ? 'Победа!' : 'Поражение';
 
+    const cleanRules = msg.rules === 'attack' ? 'attack' : 'race';
+    const modeTag = cleanRules === 'attack' ? 'АТАКА' : 'ГОНКА';
+    const modeStats = getUserModeStats(msg.user || net.user, cleanRules);
+    const nextModeMmr = msg.modeMmr ?? modeStats.mmr;
+    const rankTitle = (msg.modeRank?.title || modeStats.rank.title).toUpperCase();
+    const botDiff = msg.botDifficulty || state.duel.botDifficulty || 'match';
+    const isRankedBotMatch =
+      msg.kind === 'bot' && (botDiff === 'match' || (Number(msg.mmrDelta) || 0) !== 0);
+
     let badge = '';
-    if (msg.kind === 'ranked') {
-      const sign = msg.mmrDelta > 0 ? '+' : '';
-      const newMmr = msg.user?.mmr ?? net.user?.mmr ?? 1000;
-      badge = `${sign}${msg.mmrDelta} MMR → ${newMmr} MMR`;
+    if (msg.kind === 'ranked' || isRankedBotMatch) {
+      const delta = Number(msg.mmrDelta) || 0;
+      const sign = delta > 0 ? '+' : '';
+      badge = `${modeTag}: ${sign}${delta} MMR → ${nextModeMmr} MMR · ${rankTitle}`;
     } else if (msg.kind === 'bot') {
       const sYou = msg.series?.you ?? 0;
       const sOpp = msg.series?.opponent ?? 0;
-      badge = `СЕРИЯ ${sYou} : ${sOpp} · ДУЭЛЬ С БОТОМ`;
+      badge = `СЕРИЯ ${sYou} : ${sOpp} · ТРЕНИРОВКА С БОТОМ (БЕЗ MMR)`;
     } else {
       const sYou = msg.series?.you ?? 0;
       const sOpp = msg.series?.opponent ?? 0;
-      badge = `СЧЁТ СЕРИИ ${sYou} : ${sOpp} · БЕЗ MMR`;
+      badge = `СЧЁТ СЕРИИ ${sYou} : ${sOpp} · КОМНАТА (БЕЗ MMR)`;
     }
 
     const isRematchable = msg.kind === 'room' || msg.kind === 'bot';
@@ -178,7 +188,7 @@ export function createDuelSessionController({
     });
 
     state.cachedRecordsBoard = null;
-    state.cachedRankedBoard = null;
+    state.cachedRankedBoards = { race: null, attack: null };
   }
 
   function armDuelTopOutSafetyFallback(delayMs = 4200) {
@@ -246,16 +256,20 @@ export function createDuelSessionController({
     clearTimeout(state.duel.leaveConfirmTimer);
 
     const countdownMs = Math.max(0, Number(msg.countdownMs) || 0);
+    const cleanRules = msg.rules === 'attack' ? 'attack' : 'race';
+    const botDifficulty = msg.botDifficulty || state.selectedBotDifficulty || 'match';
     state.duel = {
       active: true,
       kind: msg.kind,
-      rules: msg.rules === 'attack' ? 'attack' : 'race',
+      rules: cleanRules,
+      botDifficulty,
       code: msg.code,
       seed: msg.seed,
       countdownEndAt: performance.now() + countdownMs,
       waitingForOpponent: false,
       targetScore: null,
       opponentName: msg.opponent?.displayName || 'Соперник',
+      opponentRank: msg.opponent?.rank || null,
       opponentScore: msg.opponent?.score || 0,
       opponentLines: msg.opponent?.lines || 0,
       opponentLevel: msg.opponent?.level || 0,
@@ -274,8 +288,16 @@ export function createDuelSessionController({
       leaveConfirmTimer: null
     };
 
-    $('duel-your-name').textContent = net.user?.displayName || 'Вы';
-    $('duel-opp-name').textContent = state.duel.opponentName;
+    const myModeStats = getUserModeStats(net.user, cleanRules);
+    const showRanksInHeader =
+      msg.kind === 'ranked' || (msg.kind === 'bot' && botDifficulty === 'match');
+    $('duel-your-name').textContent = showRanksInHeader
+      ? `${net.user?.displayName || 'Вы'} · ${myModeStats.rank.short}`
+      : net.user?.displayName || 'Вы';
+    $('duel-opp-name').textContent =
+      msg.kind === 'ranked' && msg.opponent?.rank?.short
+        ? `${state.duel.opponentName} · ${msg.opponent.rank.short}`
+        : state.duel.opponentName;
 
     applyGameLayoutMode(true);
     engine.reset(msg.seed);

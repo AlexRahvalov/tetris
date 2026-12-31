@@ -2,6 +2,7 @@ import './styles.css';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { TetrisEngine } from '@shared/tetris-core.js';
 import { loadLeaderboard, recordGameScore } from '@shared/leaderboard.js';
+import { getUserModeStats, resolveRankTier } from '@shared/ranks.js';
 import { PlayerTelemetryTracker } from '@bot/index.js';
 import { sfx } from './audio.js';
 import { net } from './network.js';
@@ -162,10 +163,17 @@ function renderHomeSummary() {
   const user = net.user;
   if (user) {
     $('home-user-name').textContent = user.displayName || 'Игрок';
-    $('home-mmr-score').textContent = String(user.mmr ?? 1000);
-    $('home-league-meta').textContent = `Побед: ${user.rankedWins ?? 0} · Игр: ${
-      user.rankedGames ?? 0
-    }`;
+    const race = getUserModeStats(user, 'race');
+    const attack = getUserModeStats(user, 'attack');
+    const headlineMmr = user.mmr ?? Math.max(race.mmr, attack.mmr);
+    const headlineRank = user.rank || resolveRankTier(headlineMmr);
+    $('home-mmr-score').textContent = String(headlineMmr);
+    const badgeEl = $('home-rank-badge');
+    if (badgeEl) {
+      badgeEl.textContent = headlineRank.title;
+      badgeEl.className = `rank-pill rank-${headlineRank.id}`;
+    }
+    $('home-league-meta').textContent = `Гонка: ${race.mmr} · Атака: ${attack.mmr}`;
   }
 
   const entries = loadLeaderboard();
@@ -801,6 +809,7 @@ $('btn-leaders-back')?.addEventListener('click', () => {
 
 $('btn-leaders-play')?.addEventListener('click', () => {
   if (state.leadersTab === 'ranked') {
+    state.selectedDuelRules = state.leadersRankedRules === 'attack' ? 'attack' : 'race';
     showScreen('home');
     lobby.openRankedSearchLobby();
   } else {
@@ -846,7 +855,11 @@ $('btn-poster-secondary')?.addEventListener('click', () => {
     startSoloGame();
   } else if (state.posterMode === 'duel_end') {
     state.leadersReturnTo = 'over';
-    state.leadersTab = state.duel.kind === 'ranked' ? 'ranked' : 'records';
+    const isCompetitiveDuel =
+      state.duel.kind === 'ranked' ||
+      (state.duel.kind === 'bot' && state.duel.botDifficulty === 'match');
+    state.leadersRankedRules = state.duel.rules === 'attack' ? 'attack' : 'race';
+    state.leadersTab = isCompetitiveDuel ? 'ranked' : 'records';
     leaderboardProfile.setLeaderboardTab(state.leadersTab);
     $('poster-overlay').classList.add('hidden');
     showScreen('leaders');

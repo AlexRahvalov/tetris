@@ -2,7 +2,7 @@ export const INITIAL_MMR = 1000;
 export const MIN_MMR = 100;
 
 /**
- * Calculates new Elo ratings and deltas for two players.
+ * Calculates new Elo ratings and deltas for two human players in a competitive mode.
  * @param {{ mmrA: number, gamesA?: number, mmrB: number, gamesB?: number, outcomeA: 1 | 0.5 | 0 }} params
  */
 export function calculateEloUpdate({ mmrA, gamesA = 0, mmrB, gamesB = 0, outcomeA }) {
@@ -26,6 +26,37 @@ export function calculateEloUpdate({ mmrA, gamesA = 0, mmrB, gamesB = 0, outcome
     nextB,
     deltaA: nextA - rA,
     deltaB: nextB - rB
+  };
+}
+
+/**
+ * Calculates reduced-step Elo rating update for a human player facing the adaptive 'match' («Мой уровень») Bot.
+ * Uses ~55% of human K-factor (`K = 18` during first 10 mode games, `K = 14` thereafter -> ~±7..9 MMR)
+ * against the bot's actual calibrated `botEffectiveMmr`.
+ * Training/benchmark tiers ('easy' and 'master') never change MMR (`delta = 0`), preventing farming.
+ */
+export function calculateBotDuelEloUpdate({
+  playerMmr,
+  playerGames = 0,
+  botEffectiveMmr,
+  difficulty = 'match',
+  outcomePlayer
+}) {
+  const rPlayer = Number(playerMmr) || INITIAL_MMR;
+  if (difficulty !== 'match') {
+    return {
+      nextMmr: rPlayer,
+      delta: 0
+    };
+  }
+  const rBot = Number(botEffectiveMmr) || rPlayer;
+  const kBot = playerGames < 10 ? 18 : 14;
+  const expected = 1 / (1 + Math.pow(10, (rBot - rPlayer) / 400));
+  const rawNext = Math.round(rPlayer + kBot * (outcomePlayer - expected));
+  const nextMmr = Math.max(MIN_MMR, rawNext);
+  return {
+    nextMmr,
+    delta: nextMmr - rPlayer
   };
 }
 

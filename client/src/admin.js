@@ -16,6 +16,7 @@ export function createAdminPanel({ rootEl, net, onBack, showToast }) {
     searchQuery: '',
     sortBy: 'mmr',
     editingUserId: null,
+    botMode: 'race',
     selectedBucket: 'intermediate',
     armedConfirmKey: null,
     armedTimer: null
@@ -149,6 +150,14 @@ export function createAdminPanel({ rootEl, net, onBack, showToast }) {
       return;
     }
 
+    const botModeBtn = e.target.closest('[data-adm-bot-mode]');
+    if (botModeBtn) {
+      ui.botMode = botModeBtn.dataset.admBotMode === 'attack' ? 'attack' : 'race';
+      ui.armedConfirmKey = null;
+      render();
+      return;
+    }
+
     const bucketBtn = e.target.closest('[data-adm-bucket]');
     if (bucketBtn) {
       ui.selectedBucket = bucketBtn.dataset.admBucket;
@@ -186,10 +195,12 @@ export function createAdminPanel({ rootEl, net, onBack, showToast }) {
       }
       if (act === 'save-user') {
         const nickEl = document.getElementById(`adm-nick-${uid}`);
-        const mmrEl = document.getElementById(`adm-mmr-${uid}`);
+        const raceMmrEl = document.getElementById(`adm-race-mmr-${uid}`);
+        const attackMmrEl = document.getElementById(`adm-attack-mmr-${uid}`);
         await net.adminUpdateUser(uid, {
           nickname: nickEl ? nickEl.value : undefined,
-          mmr: mmrEl ? Number(mmrEl.value) : undefined
+          raceMmr: raceMmrEl ? Number(raceMmrEl.value) : undefined,
+          attackMmr: attackMmrEl ? Number(attackMmrEl.value) : undefined
         });
         showToast?.('Данные игрока сохранены');
         await refresh();

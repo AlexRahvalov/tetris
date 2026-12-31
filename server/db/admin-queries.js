@@ -35,6 +35,7 @@ export function createAdminQueries({ db, publicUser, getUserById, adminTelegramI
         `SELECT
            COUNT(*) AS total,
            SUM(CASE WHEN kind = 'ranked' THEN 1 ELSE 0 END) AS ranked,
+           SUM(CASE WHEN kind = 'bot' THEN 1 ELSE 0 END) AS bot,
            SUM(CASE WHEN kind = 'room' THEN 1 ELSE 0 END) AS room
          FROM matches`
       )
@@ -64,13 +65,14 @@ export function createAdminQueries({ db, publicUser, getUserById, adminTelegramI
           mmrDelta: m.p1_mmr_delta
         },
         p2: {
-          id: m.p2_id,
-          displayName: (m.p2_nickname && m.p2_nickname.trim()) || m.p2_tg_name,
+          id: m.bot_name ? -1 : m.p2_id,
+          displayName: m.bot_name || (m.p2_nickname && m.p2_nickname.trim()) || m.p2_tg_name,
           score: m.p2_score,
           lines: m.p2_lines,
           mmrDelta: m.p2_mmr_delta
         },
         winnerId: m.winner_id,
+        botWon: Boolean(m.bot_won),
         reason: m.reason || 'normal',
         createdAt: m.created_at
       }));
@@ -86,6 +88,7 @@ export function createAdminQueries({ db, publicUser, getUserById, adminTelegramI
         activeSessions,
         totalMatches: Number(matchStats?.total) || 0,
         rankedMatches: Number(matchStats?.ranked) || 0,
+        botMatches: Number(matchStats?.bot) || 0,
         roomMatches: Number(matchStats?.room) || 0
       },
       users,
@@ -110,18 +113,54 @@ export function createAdminQueries({ db, publicUser, getUserById, adminTelegramI
       nextNickname = clean.length >= 2 ? clean : null;
     }
 
-    let nextMmr = existing.mmr;
+    let nextRaceMmr = existing.race_mmr ?? existing.mmr ?? INITIAL_MMR;
+    let nextAttackMmr = existing.attack_mmr ?? INITIAL_MMR;
+
+    const parseValidMmr = (val) => {
+      const parsed = Math.round(Number(val));
+      if (!Number.isFinite(parsed) || parsed < 100 || parsed > 5000) {
+        throw new Error('MMR должен быть в диапазоне от 100 до 5000');
+      }
+      return parsed;
+    };
+
+    const hasExplicitModeMmr =
+      (Object.prototype.hasOwnProperty.call(patch, 'raceMmr') &&
+        patch.raceMmr !== null &&
+        patch.raceMmr !== '') ||
+      (Object.prototype.hasOwnProperty.call(patch, 'attackMmr') &&
+        patch.attackMmr !== null &&
+        patch.attackMmr !== '');
+
     if (
+      Object.prototype.hasOwnProperty.call(patch, 'raceMmr') &&
+      patch.raceMmr !== null &&
+      patch.raceMmr !== ''
+    ) {
+      nextRaceMmr = parseValidMmr(patch.raceMmr);
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(patch, 'attackMmr') &&
+      patch.attackMmr !== null &&
+      patch.attackMmr !== ''
+    ) {
+      nextAttackMmr = parseValidMmr(patch.attackMmr);
+    }
+    if (
+      !hasExplicitModeMmr &&
       Object.prototype.hasOwnProperty.call(patch, 'mmr') &&
       patch.mmr !== null &&
       patch.mmr !== ''
     ) {
-      const parsedMmr = Math.round(Number(patch.mmr));
-      if (!Number.isFinite(parsedMmr) || parsedMmr < 100 || parsedMmr > 5000) {
-        throw new Error('MMR должен быть в диапазоне от 100 до 5000');
-      }
-      nextMmr = parsedMmr;
+      nextRaceMmr = parseValidMmr(patch.mmr);
     }
+
+    const nextMmr =
+      nextRaceMmr !== INITIAL_MMR && nextAttackMmr === INITIAL_MMR
+        ? nextRaceMmr
+        : nextAttackMmr !== INITIAL_MMR && nextRaceMmr === INITIAL_MMR
+          ? nextAttackMmr
+          : Math.max(nextRaceMmr, nextAttackMmr);
 
     let nextBanned = existing.is_banned ? 1 : 0;
     if (Object.prototype.hasOwnProperty.call(patch, 'isBanned')) {
@@ -141,9 +180,9 @@ export function createAdminQueries({ db, publicUser, getUserById, adminTelegramI
 
     db.prepare(
       `UPDATE users
-       SET nickname = ?, mmr = ?, is_banned = ?, is_admin = ?
+       SET nickname = ?, mmr = ?, race_mmr = ?, attack_mmr = ?, is_banned = ?, is_admin = ?
        WHERE id = ?`
-    ).run(nextNickname, nextMmr, nextBanned, nextAdmin, id);
+    ).run(nextNickname, nextMmr, nextRaceMmr, nextAttackMmr, nextBanned, nextAdmin, id);
 
     if (nextBanned === 1) {
       db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
@@ -165,9 +204,11 @@ export function createAdminQueries({ db, publicUser, getUserById, adminTelegramI
     try {
       db.prepare(
         `UPDATE users
-         SET mmr = ?, ranked_games = 0, ranked_wins = 0, ranked_losses = 0
+         SET mmr = ?, ranked_games = 0, ranked_wins = 0, ranked_losses = 0,
+             race_mmr = ?, race_games = 0, race_wins = 0, race_losses = 0,
+             attack_mmr = ?, attack_games = 0, attack_wins = 0, attack_losses = 0
          WHERE id = ?`
-      ).run(INITIAL_MMR, id);
+      ).run(INITIAL_MMR, INITIAL_MMR, INITIAL_MMR, id);
       const del = db.prepare('DELETE FROM matches WHERE p1_id = ? OR p2_id = ?').run(id, id);
       db.exec('COMMIT;');
       return {
@@ -224,9 +265,11 @@ export function createAdminQueries({ db, publicUser, getUserById, adminTelegramI
       const uRes = db
         .prepare(
           `UPDATE users
-           SET mmr = ?, ranked_games = 0, ranked_wins = 0, ranked_losses = 0`
+           SET mmr = ?, ranked_games = 0, ranked_wins = 0, ranked_losses = 0,
+               race_mmr = ?, race_games = 0, race_wins = 0, race_losses = 0,
+               attack_mmr = ?, attack_games = 0, attack_wins = 0, attack_losses = 0`
         )
-        .run(INITIAL_MMR);
+        .run(INITIAL_MMR, INITIAL_MMR, INITIAL_MMR);
       const mRes = db.prepare('DELETE FROM matches').run();
       db.prepare("DELETE FROM sqlite_sequence WHERE name = 'matches'").run();
       db.exec('COMMIT;');

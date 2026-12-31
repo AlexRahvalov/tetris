@@ -302,6 +302,7 @@ test('SQLite bot repository blends player telemetry by MMR bucket & input method
   const learnedKeyboard = repo.getCalibratedProfile({
     playerMmr: 1000,
     difficulty: BOT_DIFFICULTIES.MATCH,
+    rules: 'attack',
     inputMethod: 'keyboard'
   });
 
@@ -1074,4 +1075,80 @@ test('active-feature L2 regularization, novice warm-start protection, Attack cou
     2,
     `Expected Master bot to physically soft-drop and tuck O under col-0 overhang to clear 2 lines, got ${tuckBot.engine.lines}`
   );
+
+  // 6. Mode-isolated Bot learning: Race telemetry & winrate offset never pollute Attack mode buckets
+  const modeDb = new DatabaseSync(':memory:');
+  const modeRepo = createBotRepository(modeDb);
+  for (let i = 0; i < 12; i++) {
+    modeRepo.ingestTelemetry({
+      userMmr: 1020,
+      payload: {
+        mode: 'bot',
+        rules: 'race',
+        inputMethod: 'touch',
+        piecesPlaced: 60,
+        score: 14000,
+        lines: 24,
+        avgPieceMs: 2200,
+        avgThinkMs: 780,
+        avgActionsPerPiece: 4.0,
+        hardDropRate: 0.9,
+        softDropRate: 0.05,
+        holdRate: 0.1,
+        holesCreatedRate: 0.14,
+        tetrisRate: 0.35,
+        samples: []
+      }
+    });
+    modeRepo.recordBotMatchOutcome({
+      playerMmr: 1020,
+      difficulty: 'match',
+      rules: 'race',
+      botWon: true
+    });
+  }
+  for (let i = 0; i < 12; i++) {
+    modeRepo.ingestTelemetry({
+      userMmr: 1020,
+      payload: {
+        mode: 'bot',
+        rules: 'attack',
+        inputMethod: 'touch',
+        piecesPlaced: 45,
+        score: 6500,
+        lines: 18,
+        avgPieceMs: 1350,
+        avgThinkMs: 390,
+        avgActionsPerPiece: 4.2,
+        hardDropRate: 0.45,
+        softDropRate: 0.25,
+        holdRate: 0.35,
+        holesCreatedRate: 0.18,
+        tetrisRate: 0.1,
+        samples: []
+      }
+    });
+    modeRepo.recordBotMatchOutcome({
+      playerMmr: 1020,
+      difficulty: 'match',
+      rules: 'attack',
+      botWon: false
+    });
+  }
+
+  const raceCal = modeRepo.getCalibratedProfile({
+    playerMmr: 1020,
+    difficulty: 'match',
+    rules: 'race',
+    inputMethod: 'touch'
+  });
+  const attackCal = modeRepo.getCalibratedProfile({
+    playerMmr: 1020,
+    difficulty: 'match',
+    rules: 'attack',
+    inputMethod: 'touch'
+  });
+  assert.ok(raceCal.winrateOffsetMmr < -80, 'Race bot won 12:0 -> negative offset in Race');
+  assert.ok(attackCal.winrateOffsetMmr > 80, 'Attack bot lost 0:12 -> positive offset in Attack');
+  assert.ok(attackCal.thinkMs < raceCal.thinkMs - 120, 'Attack mode learned faster human reaction');
 });

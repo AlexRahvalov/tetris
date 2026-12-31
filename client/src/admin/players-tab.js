@@ -1,3 +1,4 @@
+import { resolveRankTier } from '@shared/ranks.js';
 import { escapeHtml, formatDateTime } from '../ui/dom.js';
 
 export function getFilteredUsers(rawUsers = [], searchQuery = '', sortBy = 'mmr') {
@@ -69,6 +70,11 @@ export function renderPlayersTabHtml(ui, currentUserId = null) {
               ? `@${escapeHtml(u.username)}`
               : `TG #${escapeHtml(u.telegramId || '—')}`;
 
+            const raceMmr = u.raceMmr ?? u.mmr ?? 1000;
+            const attackMmr = u.attackMmr ?? 1000;
+            const raceTier = u.raceRank || resolveRankTier(raceMmr);
+            const attackTier = u.attackRank || resolveRankTier(attackMmr);
+
             const editorHtml = isEditing
               ? `
                 <div class="admin-editor-box" data-editor-for="${u.id}">
@@ -78,8 +84,12 @@ export function renderPlayersTabHtml(ui, currentUserId = null) {
                       <input id="adm-nick-${u.id}" class="admin-input" type="text" maxlength="20" value="${escapeHtml(u.nickname || '')}" placeholder="${escapeHtml(u.tgName)}" />
                     </div>
                     <div class="admin-field">
-                      <label for="adm-mmr-${u.id}">Рейтинг MMR (100–5000)</label>
-                      <input id="adm-mmr-${u.id}" class="admin-input" type="number" min="100" max="5000" value="${u.mmr}" />
+                      <label for="adm-race-mmr-${u.id}">MMR · Гонка (100–5000)</label>
+                      <input id="adm-race-mmr-${u.id}" class="admin-input" type="number" min="100" max="5000" value="${raceMmr}" />
+                    </div>
+                    <div class="admin-field">
+                      <label for="adm-attack-mmr-${u.id}">MMR · Атака (100–5000)</label>
+                      <input id="adm-attack-mmr-${u.id}" class="admin-input" type="number" min="100" max="5000" value="${attackMmr}" />
                     </div>
                   </div>
                   <div class="admin-editor-actions">
@@ -124,8 +134,8 @@ export function renderPlayersTabHtml(ui, currentUserId = null) {
                     <span class="admin-user-sub">${escapeHtml(u.tgName)} · ${handle} · Сессий: ${u.activeSessions || 0}</span>
                   </div>
                   <div class="admin-user-stat">
-                    <span class="admin-stat-val">${u.mmr} MMR</span>
-                    <span class="admin-stat-sub">${u.rankedWins}В / ${u.rankedLosses}П (игр: ${u.rankedGames})</span>
+                    <span class="admin-stat-val">Г: ${raceMmr} <span class="rank-pill rank-${escapeHtml(raceTier.id)}">${escapeHtml(raceTier.short)}</span> · А: ${attackMmr} <span class="rank-pill rank-${escapeHtml(attackTier.id)}">${escapeHtml(attackTier.short)}</span></span>
+                    <span class="admin-stat-sub">Гонка ${u.raceWins ?? 0}В/${u.raceLosses ?? 0}П · Атака ${u.attackWins ?? 0}В/${u.attackLosses ?? 0}П</span>
                   </div>
                   <div class="admin-user-stat">
                     <span class="admin-stat-val">${u.bestScore || 0}</span>
@@ -149,10 +159,15 @@ export function renderPlayersTabHtml(ui, currentUserId = null) {
       : `<div class="admin-events-list">${recentMatches
           .map((m) => {
             const tag = m.rules === 'attack' ? 'АТАКА' : 'ГОНКА';
-            const kind = m.kind === 'ranked' ? 'Рейтинг' : 'Комната';
+            const kind =
+              m.kind === 'ranked' ? 'Рейтинг' : m.kind === 'bot' ? 'С ботом' : 'Комната';
+            const deltaText =
+              m.p1?.mmrDelta && m.p1.mmrDelta !== 0
+                ? ` [${m.p1.mmrDelta > 0 ? '+' : ''}${m.p1.mmrDelta} MMR]`
+                : '';
             return `
               <div class="admin-event-item">
-                <span><strong>${kind} · ${tag}</strong> — ${escapeHtml(m.p1.displayName)} (${m.p1.score}) vs ${escapeHtml(m.p2.displayName)} (${m.p2.score})</span>
+                <span><strong>${kind} · ${tag}</strong> — ${escapeHtml(m.p1.displayName)} (${m.p1.score}) vs ${escapeHtml(m.p2.displayName)} (${m.p2.score})${escapeHtml(deltaText)}</span>
                 <span class="admin-user-sub">${formatDateTime(m.createdAt)}</span>
               </div>
             `;
@@ -174,7 +189,7 @@ export function renderPlayersTabHtml(ui, currentUserId = null) {
       <div class="admin-kpi-card">
         <span class="admin-kpi-label">Матчей 1×1 в базе</span>
         <div class="admin-kpi-num is-blue">${stats.totalMatches || 0}</div>
-        <span class="admin-kpi-meta">Рейтинг: ${stats.rankedMatches || 0} · Комнаты: ${stats.roomMatches || 0}</span>
+        <span class="admin-kpi-meta">Люди: ${stats.rankedMatches || 0} · Бот: ${stats.botMatches || 0} · Код: ${stats.roomMatches || 0}</span>
       </div>
       <div class="admin-kpi-card">
         <span class="admin-kpi-label">Активных сессий</span>

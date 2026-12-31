@@ -1,4 +1,4 @@
-import { clamp } from '../../shared/utils.js';
+import { clamp, normalizeDuelRules } from '../../shared/utils.js';
 import { DEFAULT_HEURISTIC_WEIGHTS, WEIGHT_KEYS } from '../features.js';
 import { BOT_DIFFICULTIES, MMR_BUCKETS } from '../calibration.js';
 import { computeWinrateSkillOffset } from '../learner.js';
@@ -9,8 +9,26 @@ export const DIFF_KEYS = Object.freeze([
   BOT_DIFFICULTIES.MASTER
 ]);
 
+export function parseScopedBucketKey(rawKey = '') {
+  const str = String(rawKey || '');
+  if (str.startsWith('attack:')) {
+    return { rules: 'attack', bucketId: str.slice('attack:'.length) };
+  }
+  if (str.startsWith('race:')) {
+    return { rules: 'race', bucketId: str.slice('race:'.length) };
+  }
+  return { rules: 'race', bucketId: str };
+}
+
+export function toScopedBucketKey(bucketId, rules = 'race') {
+  const cleanBucket = parseScopedBucketKey(bucketId).bucketId;
+  const cleanRules = normalizeDuelRules(rules);
+  return cleanRules === 'attack' ? `attack:${cleanBucket}` : cleanBucket;
+}
+
 export function getBucketMeta(bucketId) {
-  return MMR_BUCKETS.find((b) => b.id === bucketId) || MMR_BUCKETS[1];
+  const cleanId = parseScopedBucketKey(bucketId).bucketId;
+  return MMR_BUCKETS.find((b) => b.id === cleanId) || MMR_BUCKETS[1];
 }
 
 export function createEmptyTierDuelStats() {
@@ -99,107 +117,131 @@ export function resolveBlendedInputBehavior(behaviorGroup, inputMethod = null) {
 }
 
 /**
- * Computes a global warm prior across all populated buckets so neighboring cold buckets
- * inherit real mobile drop habits & tactical weights without a cliff at 1150 / 1350 MMR.
+ * Computes a mode-aware warm prior across buckets of the target `rules` mode ('race' or 'attack').
+ * If 'attack' mode has < 5 games total, gently blends basic motor cadence from 'race' at reduced alpha
+ * while keeping tactical board weights unpolluted for Attack's fast garbage counter-play.
  */
-export function computeGlobalWarmPrior(readBucketState, inputMethod = null) {
-  let totalGames = 0;
-  let totalPieces = 0;
-  let totalMoves = 0;
-  let weightedAnchorMmr = 0;
+export function computeGlobalWarmPrior(readBucketState, inputMethod = null, rules = 'race') {
+  const cleanRules = normalizeDuelRules(rules);
+  function aggregateForRules(targetRules) {
+    let totalGames = 0;
+    let totalPieces = 0;
+    let totalMoves = 0;
+    let weightedAnchorMmr = 0;
 
-  const behAccum = {
-    thinkMs: 0,
-    stepMs: 0,
-    hardDropRate: 0,
-    softDropRate: 0,
-    holdRate: 0,
-    mistakeRate: 0,
-    tetrisRate: 0
-  };
-  let behWeightSum = 0;
+    const behAccum = {
+      thinkMs: 0,
+      stepMs: 0,
+      hardDropRate: 0,
+      softDropRate: 0,
+      holdRate: 0,
+      mistakeRate: 0,
+      tetrisRate: 0
+    };
+    let behWeightSum = 0;
 
-  const weightAccum = {};
-  for (const k of WEIGHT_KEYS) weightAccum[k] = 0;
-  let moveWeightSum = 0;
+    const weightAccum = {};
+    for (const k of WEIGHT_KEYS) weightAccum[k] = 0;
+    let moveWeightSum = 0;
 
-  for (const meta of MMR_BUCKETS) {
-    const st = readBucketState(meta.id);
-    if (st.sampleGames <= 0 && st.sampleMoves <= 0) continue;
+    for (const meta of MMR_BUCKETS) {
+      const st = readBucketState(toScopedBucketKey(meta.id, targetRules));
+      if (st.sampleGames <= 0 && st.sampleMoves <= 0) continue;
 
-    totalGames += st.sampleGames;
-    totalPieces += st.samplePieces;
-    totalMoves += st.sampleMoves;
+      totalGames += st.sampleGames;
+      totalPieces += st.samplePieces;
+      totalMoves += st.sampleMoves;
 
-    const beh = resolveBlendedInputBehavior(st.behavior, inputMethod);
-    if (beh && st.samplePieces > 0) {
-      const w = st.samplePieces;
-      behWeightSum += w;
-      weightedAnchorMmr += w * meta.centerMmr;
-      behAccum.thinkMs += w * (beh.thinkMs || 600);
-      behAccum.stepMs += w * (beh.stepMs || 235);
-      behAccum.hardDropRate += w * (beh.hardDropRate ?? 0.45);
-      behAccum.softDropRate += w * (beh.softDropRate ?? 0.35);
-      behAccum.holdRate += w * (beh.holdRate ?? 0.15);
-      behAccum.mistakeRate += w * (beh.mistakeRate ?? 0.16);
-      behAccum.tetrisRate += w * (beh.tetrisRate ?? 0.15);
-    }
+      const beh = resolveBlendedInputBehavior(st.behavior, inputMethod);
+      if (beh && st.samplePieces > 0) {
+        const w = st.samplePieces;
+        behWeightSum += w;
+        weightedAnchorMmr += w * meta.centerMmr;
+        behAccum.thinkMs += w * (beh.thinkMs || 600);
+        behAccum.stepMs += w * (beh.stepMs || 235);
+        behAccum.hardDropRate += w * (beh.hardDropRate ?? 0.45);
+        behAccum.softDropRate += w * (beh.softDropRate ?? 0.35);
+        behAccum.holdRate += w * (beh.holdRate ?? 0.15);
+        behAccum.mistakeRate += w * (beh.mistakeRate ?? 0.16);
+        behAccum.tetrisRate += w * (beh.tetrisRate ?? 0.15);
+      }
 
-    if (st.sampleMoves > 0) {
-      const mw = st.sampleMoves;
-      moveWeightSum += mw;
-      for (const k of WEIGHT_KEYS) {
-        weightAccum[k] += mw * st.weights[k];
+      if (st.sampleMoves > 0) {
+        const mw = st.sampleMoves;
+        moveWeightSum += mw;
+        for (const k of WEIGHT_KEYS) {
+          weightAccum[k] += mw * st.weights[k];
+        }
       }
     }
+
+    if (behWeightSum <= 0 && moveWeightSum <= 0) {
+      return null;
+    }
+
+    const warmBehavior =
+      behWeightSum > 0
+        ? {
+            thinkMs: Math.round(behAccum.thinkMs / behWeightSum),
+            stepMs: Math.round(behAccum.stepMs / behWeightSum),
+            hardDropRate: Number((behAccum.hardDropRate / behWeightSum).toFixed(4)),
+            softDropRate: Number((behAccum.softDropRate / behWeightSum).toFixed(4)),
+            holdRate: Number((behAccum.holdRate / behWeightSum).toFixed(4)),
+            mistakeRate: Number((behAccum.mistakeRate / behWeightSum).toFixed(4)),
+            tetrisRate: Number((behAccum.tetrisRate / behWeightSum).toFixed(4))
+          }
+        : null;
+
+    const warmWeights = { ...DEFAULT_HEURISTIC_WEIGHTS };
+    if (moveWeightSum > 0) {
+      for (const k of WEIGHT_KEYS) {
+        warmWeights[k] = Number((weightAccum[k] / moveWeightSum).toFixed(5));
+      }
+    }
+
+    return {
+      totalGames,
+      totalPieces,
+      totalMoves,
+      anchorMmr: behWeightSum > 0 ? Math.round(weightedAnchorMmr / behWeightSum) : 1020,
+      warmAlpha: clamp(totalGames / (totalGames + 40), 0, 0.42),
+      warmWeightAlpha: clamp(totalMoves / (totalMoves + 240), 0, 0.48),
+      behavior: warmBehavior,
+      weights: warmWeights
+    };
   }
 
-  if (behWeightSum <= 0 && moveWeightSum <= 0) {
-    return null;
+  const sameMode = aggregateForRules(cleanRules);
+  if (sameMode && (sameMode.totalGames >= 5 || cleanRules === 'race')) {
+    return sameMode;
   }
-
-  const warmBehavior =
-    behWeightSum > 0
-      ? {
-          thinkMs: Math.round(behAccum.thinkMs / behWeightSum),
-          stepMs: Math.round(behAccum.stepMs / behWeightSum),
-          hardDropRate: Number((behAccum.hardDropRate / behWeightSum).toFixed(4)),
-          softDropRate: Number((behAccum.softDropRate / behWeightSum).toFixed(4)),
-          holdRate: Number((behAccum.holdRate / behWeightSum).toFixed(4)),
-          mistakeRate: Number((behAccum.mistakeRate / behWeightSum).toFixed(4)),
-          tetrisRate: Number((behAccum.tetrisRate / behWeightSum).toFixed(4))
-        }
-      : null;
-
-  const warmWeights = { ...DEFAULT_HEURISTIC_WEIGHTS };
-  if (moveWeightSum > 0) {
-    for (const k of WEIGHT_KEYS) {
-      warmWeights[k] = Number((weightAccum[k] / moveWeightSum).toFixed(5));
+  if (cleanRules === 'attack') {
+    const raceFallback = aggregateForRules('race');
+    if (!sameMode && raceFallback) {
+      // Gently borrow only motor cadence at 50% reduced alpha, keeping Attack default weights clean
+      return {
+        ...raceFallback,
+        warmAlpha: Number((raceFallback.warmAlpha * 0.5).toFixed(3)),
+        warmWeightAlpha: 0,
+        weights: { ...DEFAULT_HEURISTIC_WEIGHTS }
+      };
     }
   }
-
-  return {
-    totalGames,
-    totalPieces,
-    totalMoves,
-    anchorMmr: behWeightSum > 0 ? Math.round(weightedAnchorMmr / behWeightSum) : 1020,
-    warmAlpha: clamp(totalGames / (totalGames + 40), 0, 0.42),
-    warmWeightAlpha: clamp(totalMoves / (totalMoves + 240), 0, 0.48),
-    behavior: warmBehavior,
-    weights: warmWeights
-  };
+  return sameMode;
 }
 
 /**
- * Builds the full calibration context for a bucket state (blending warm prior when cold + attaching live Value Net).
+ * Builds the full calibration context for a mode-scoped bucket state.
  */
 export function composeBucketLearnedContext({
   state,
   tier,
+  rules = 'race',
   inputMethod = null,
   readBucketState,
   neuralModel = null
 }) {
+  const cleanRules = normalizeDuelRules(rules);
   const meta = getBucketMeta(state.bucket);
   const localBeh = resolveBlendedInputBehavior(state.behavior, inputMethod);
   const winrateOffsetMmr =
@@ -208,7 +250,7 @@ export function composeBucketLearnedContext({
       : 0;
 
   if (state.sampleGames < 10) {
-    const globalWarm = computeGlobalWarmPrior(readBucketState, inputMethod);
+    const globalWarm = computeGlobalWarmPrior(readBucketState, inputMethod, cleanRules);
     if (globalWarm && globalWarm.totalGames > state.sampleGames) {
       const localShare = state.sampleGames / 10;
       const blendedBeh =

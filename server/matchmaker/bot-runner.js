@@ -1,4 +1,5 @@
 import { computeMaxPlausibleScore } from '../../shared/tetris-core.js';
+import { getUserModeMmr, resolveRankTier } from '../../shared/ranks.js';
 import { normalizeDuelRules } from '../../shared/utils.js';
 import {
   TetrisBotPlayer,
@@ -26,9 +27,12 @@ export function estimateCompactStackHeight(compactRows) {
   return height;
 }
 
-export function resolveCalibratedBotProfile(store, { playerMmr, difficulty, inputMethod }) {
+export function resolveCalibratedBotProfile(
+  store,
+  { playerMmr, difficulty, rules = 'race', inputMethod }
+) {
   return store.bot
-    ? store.bot.getCalibratedProfile({ playerMmr, difficulty, inputMethod })
+    ? store.bot.getCalibratedProfile({ playerMmr, difficulty, rules, inputMethod })
     : calibrateBotProfile(playerMmr, difficulty);
 }
 
@@ -42,10 +46,13 @@ export function prepareRoomBotForCountdown(room, store, botSpeedScale = 1) {
   const botProfile = resolveCalibratedBotProfile(store, {
     playerMmr,
     difficulty: diff,
+    rules: room.rules,
     inputMethod: room.humanInputMethod
   });
   botSlot.displayName = botProfile.displayName;
   botSlot.mmr = botProfile.botMmr;
+  botSlot.effectiveMmr = botProfile.effectiveMmr ?? botProfile.botMmr ?? playerMmr;
+  botSlot.rank = resolveRankTier(botProfile.botMmr);
   room.botPlayer = new TetrisBotPlayer({
     seed: room.seed,
     playerMmr,
@@ -186,10 +193,11 @@ export function hydrateOrphanBotDuelRoom({
   humanSlot.level = Math.floor(cleanHumanLines / 10);
   humanSlot.score = Math.min(rawHumanScore, computeMaxPlausibleScore(cleanHumanLines));
 
-  const playerMmr = client.user.mmr || 1000;
+  const playerMmr = getUserModeMmr(client.user, room.rules);
   const botProfile = resolveCalibratedBotProfile(store, {
     playerMmr,
     difficulty: room.botDifficulty,
+    rules: room.rules,
     inputMethod: room.humanInputMethod
   });
 
@@ -223,6 +231,8 @@ export function hydrateOrphanBotDuelRoom({
     isBot: true,
     displayName: botProfile.displayName,
     mmr: botProfile.botMmr,
+    effectiveMmr: botProfile.effectiveMmr ?? botProfile.botMmr ?? playerMmr,
+    rank: resolveRankTier(botProfile.botMmr),
     league: null,
     client: null,
     score: room.botPlayer.engine.score,

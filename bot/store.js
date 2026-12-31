@@ -1,5 +1,5 @@
 import { computeMaxPlausibleScore } from '../shared/tetris-core.js';
-import { formatBotDifficultyLabel, safeJsonParse } from '../shared/utils.js';
+import { formatBotDifficultyLabel, normalizeDuelRules, safeJsonParse } from '../shared/utils.js';
 import { DEFAULT_HEURISTIC_WEIGHTS, sanitizeWeights } from './features.js';
 import {
   BOT_DIFFICULTIES,
@@ -26,7 +26,9 @@ import {
   createEmptyTierDuelStats,
   getBucketMeta,
   normalizeDuelStatsMap,
-  summarizeTierDuelStats
+  parseScopedBucketKey,
+  summarizeTierDuelStats,
+  toScopedBucketKey
 } from './store/context-builder.js';
 import {
   buildDetailedEvolutionReport,
@@ -239,9 +241,11 @@ export function createBotRepository(db) {
   }
 
   function buildContextForState(state, tier, inputMethod = null) {
+    const { rules } = parseScopedBucketKey(state.bucket);
     return composeBucketLearnedContext({
       state,
       tier,
+      rules,
       inputMethod,
       readBucketState,
       neuralModel: readNeuralModel()
@@ -361,17 +365,19 @@ export function createBotRepository(db) {
       effectiveTelemetryMmr = 960;
     }
 
-    const bucketId = resolveMmrBucket(effectiveTelemetryMmr);
-    const state = readBucketState(bucketId);
+    const cleanRules = normalizeDuelRules(payload.rules);
+    const baseBucketId = resolveMmrBucket(effectiveTelemetryMmr);
+    const scopedBucketKey = toScopedBucketKey(baseBucketId, cleanRules);
+    const state = readBucketState(scopedBucketKey);
     const isFirstEver = state.sampleGames === 0 && state.botWins === 0 && state.humanWins === 0;
     const inputKey = payload.inputMethod === 'keyboard' ? 'keyboard' : 'touch';
     const now = Date.now();
 
     if (isFirstEver && insertEventStmt) {
-      const meta = getBucketMeta(bucketId);
+      const meta = getBucketMeta(baseBucketId);
       const prior = buildPriorBotProfile(meta.centerMmr, BOT_DIFFICULTIES.MATCH, meta.centerMmr);
       insertEventStmt.run(
-        bucketId,
+        scopedBucketKey,
         'baseline',
         null,
         0,
@@ -386,7 +392,7 @@ export function createBotRepository(db) {
         prior.hardDropRate,
         prior.mistakeRate,
         JSON.stringify(DEFAULT_HEURISTIC_WEIGHTS),
-        'Стартовая базовая калибровка',
+        `Стартовая базовая калибровка (${cleanRules === 'attack' ? 'Атака' : 'Гонка'})`,
         now - 1000
       );
     }
@@ -397,7 +403,7 @@ export function createBotRepository(db) {
     const fitRes =
       lines >= 3 && piecesPlaced >= 12
         ? fitWeightsFromMoveSamples(state.weights, payload.samples, {
-            rules: payload.rules,
+            rules: cleanRules,
             lines
           })
         : { weights: sanitizeWeights(state.weights), acceptedSamples: 0 };
@@ -410,16 +416,20 @@ export function createBotRepository(db) {
 
     if (fitRes.acceptedSamples > 0 && Array.isArray(payload.samples) && payload.samples.length > 0) {
       const targetUpperBuckets = [];
-      if ((lines >= 55 || score >= 45_000) && bucketId !== 'advanced' && bucketId !== 'master') {
+      if (
+        (lines >= 55 || score >= 45_000) &&
+        baseBucketId !== 'advanced' &&
+        baseBucketId !== 'master'
+      ) {
         targetUpperBuckets.push('advanced');
       }
-      if ((lines >= 80 || score >= 75_000) && bucketId !== 'master') {
+      if ((lines >= 80 || score >= 75_000) && baseBucketId !== 'master') {
         targetUpperBuckets.push('master');
       }
       for (const upperId of targetUpperBuckets) {
-        const upperState = readBucketState(upperId);
+        const upperState = readBucketState(toScopedBucketKey(upperId, cleanRules));
         const upperFit = fitWeightsFromMoveSamples(upperState.weights, payload.samples, {
-          rules: payload.rules,
+          rules: cleanRules,
           lines,
           learningRate: 0.035
         });
@@ -450,16 +460,19 @@ export function createBotRepository(db) {
           : payload.mode === 'room'
             ? 'Комната'
             : 'Одиночная';
+    const rulesTag = cleanRules === 'attack' ? 'Атака' : 'Гонка';
     appendEvolutionEvent(state, {
       eventType: 'telemetry',
       inputMethod: inputKey,
-      note: `${modeLabel} · ${piecesPlaced} фиг. · ${lines} лин. · ${score} очк.`,
+      note: `[${rulesTag}] ${modeLabel} · ${piecesPlaced} фиг. · ${lines} лин. · ${score} очк.`,
       createdAt: now
     });
 
     return {
       ok: true,
-      bucket: bucketId,
+      bucket: baseBucketId,
+      scopedBucket: scopedBucketKey,
+      rules: cleanRules,
       sampleGames: state.sampleGames,
       samplePieces: state.samplePieces,
       acceptedMoves: fitRes.acceptedSamples,
@@ -482,6 +495,7 @@ export function createBotRepository(db) {
     botTrajectory = null
   }) {
     const tier = normalizeBotDifficulty(difficulty);
+    const cleanRules = normalizeDuelRules(rules);
     const targetMmr =
       tier === BOT_DIFFICULTIES.EASY
         ? 800
@@ -489,8 +503,9 @@ export function createBotRepository(db) {
           ? 1450
           : Number(playerMmr) || 1000;
 
-    const bucketId = resolveMmrBucket(targetMmr);
-    const state = readBucketState(bucketId);
+    const baseBucketId = resolveMmrBucket(targetMmr);
+    const scopedBucketKey = toScopedBucketKey(baseBucketId, cleanRules);
+    const state = readBucketState(scopedBucketKey);
     if (!state.duelStats) {
       state.duelStats = normalizeDuelStatsMap(null, state.botWins, state.humanWins);
     }
@@ -552,14 +567,17 @@ export function createBotRepository(db) {
         : '';
     const outcomeLabel = draw ? 'Ничья' : botWon ? 'Победа бота' : 'Победа игрока';
 
+    const rulesTag = cleanRules === 'attack' ? 'Атака' : 'Гонка';
     appendEvolutionEvent(state, {
       eventType: draw ? 'duel_draw' : botWon ? 'bot_win' : 'human_win',
-      note: `[${tierLabel}] ${outcomeLabel}${scoreNote} · баланс ${state.humanWins}:${state.botWins} (${offset >= 0 ? '+' : ''}${offset} MMR)${rlNote}`,
+      note: `[${rulesTag} · ${tierLabel}] ${outcomeLabel}${scoreNote} · баланс ${state.humanWins}:${state.botWins} (${offset >= 0 ? '+' : ''}${offset} MMR)${rlNote}`,
       createdAt: now
     });
 
     return {
-      bucket: bucketId,
+      bucket: baseBucketId,
+      scopedBucket: scopedBucketKey,
+      rules: cleanRules,
       difficulty: tier,
       botWins: state.botWins,
       humanWins: state.humanWins,
@@ -570,8 +588,14 @@ export function createBotRepository(db) {
     };
   }
 
-  function getLearnedContext({ playerMmr = 1000, difficulty = 'match', inputMethod = null } = {}) {
+  function getLearnedContext({
+    playerMmr = 1000,
+    difficulty = 'match',
+    rules = 'race',
+    inputMethod = null
+  } = {}) {
     const tier = normalizeBotDifficulty(difficulty);
+    const cleanRules = normalizeDuelRules(rules);
     const targetMmr =
       tier === BOT_DIFFICULTIES.EASY
         ? 800
@@ -579,17 +603,18 @@ export function createBotRepository(db) {
           ? 1450
           : Number(playerMmr) || 1000;
 
-    const bucketId = resolveMmrBucket(targetMmr);
-    const state = readBucketState(bucketId);
+    const baseBucketId = resolveMmrBucket(targetMmr);
+    const state = readBucketState(toScopedBucketKey(baseBucketId, cleanRules));
     return buildContextForState(state, tier, inputMethod);
   }
 
   function getCalibratedProfile({
     playerMmr = 1000,
     difficulty = 'match',
+    rules = 'race',
     inputMethod = null
   } = {}) {
-    const ctx = getLearnedContext({ playerMmr, difficulty, inputMethod });
+    const ctx = getLearnedContext({ playerMmr, difficulty, rules, inputMethod });
     return calibrateBotProfile(playerMmr, difficulty, ctx);
   }
 
@@ -613,10 +638,20 @@ export function createBotRepository(db) {
       db.prepare('DELETE FROM bot_neural_models').run();
       return { resetBucket: 'neural' };
     }
-    if (bucketId && bucketId !== 'all' && MMR_BUCKETS.some((b) => b.id === bucketId)) {
-      db.prepare('DELETE FROM bot_bucket_profiles WHERE bucket = ?').run(bucketId);
-      db.prepare('DELETE FROM bot_learning_events WHERE bucket = ?').run(bucketId);
-      return { resetBucket: bucketId };
+    const parsed = parseScopedBucketKey(bucketId);
+    if (bucketId && bucketId !== 'all' && MMR_BUCKETS.some((b) => b.id === parsed.bucketId)) {
+      if (String(bucketId).startsWith('attack:') || String(bucketId).startsWith('race:')) {
+        const exactKey = toScopedBucketKey(parsed.bucketId, parsed.rules);
+        db.prepare('DELETE FROM bot_bucket_profiles WHERE bucket = ?').run(exactKey);
+        db.prepare('DELETE FROM bot_learning_events WHERE bucket = ?').run(exactKey);
+        return { resetBucket: exactKey };
+      }
+      for (const r of ['race', 'attack']) {
+        const key = toScopedBucketKey(parsed.bucketId, r);
+        db.prepare('DELETE FROM bot_bucket_profiles WHERE bucket = ?').run(key);
+        db.prepare('DELETE FROM bot_learning_events WHERE bucket = ?').run(key);
+      }
+      return { resetBucket: parsed.bucketId };
     }
     db.prepare('DELETE FROM bot_bucket_profiles').run();
     db.prepare('DELETE FROM bot_learning_events').run();

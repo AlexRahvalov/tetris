@@ -1,4 +1,5 @@
 import { Capacitor } from '@capacitor/core';
+import { getUserModeStats } from '@shared/ranks.js';
 import { BOT_DIFFICULTIES, normalizeBotDifficulty } from '@bot/index.js';
 import { DEFAULT_BOT_USERNAME } from '../network.js';
 import { $, copyTextSafe, getTelegramWebApp, getVibeWebApp } from '../ui/dom.js';
@@ -116,24 +117,48 @@ export function createLobbyController({
     return 'Ожидание > 15 сек: начните бой с адаптивным ботом вашего уровня или ждите игрока!';
   }
 
-  function formatBotButtonCaption(userMmr) {
+  function getActiveSearchModeMeta() {
+    const stats = getUserModeStats(net.user, state.selectedDuelRules);
+    const modeLabel = state.selectedDuelRules === 'attack' ? 'Атака' : 'Гонка';
+    return {
+      mmr: stats.mmr,
+      rankTitle: stats.rank.title,
+      modeLabel
+    };
+  }
+
+  function syncSearchLobbySubtitle() {
+    if (state.lobbyMode !== 'search') return;
+    const { mmr, rankTitle, modeLabel } = getActiveSearchModeMeta();
+    $('lobby-sub').textContent = `${net.user?.displayName || 'Вы'} · ${modeLabel}: ${mmr} MMR (${rankTitle})`;
+  }
+
+  function formatBotButtonCaption(modeMmr) {
     if (state.selectedBotDifficulty === BOT_DIFFICULTIES.EASY) {
-      return 'Сыграть с ботом (Лёгкий · 800)';
+      return 'Сыграть с ботом (Лёгкий · без MMR)';
     }
     if (state.selectedBotDifficulty === BOT_DIFFICULTIES.MASTER) {
-      return 'Сыграть с ботом (Мастер · 1450)';
+      return 'Сыграть с ботом (Мастер · без MMR)';
     }
-    return `Сыграть с ботом (~${userMmr} MMR)`;
+    return `Сыграть с ботом (~${modeMmr} MMR · рейтинг)`;
   }
 
   function updateLobbyBotNote() {
     const noteEl = $('lobby-bot-note');
     if (!noteEl) return;
-    const learnedGames = state.botLearningSummary?.totalGamesLearned || 0;
-    if (learnedGames > 0) {
-      noteEl.textContent = `Обучен на ${learnedGames} партиях игроков · подстраивается под ваш темп`;
+    const rules = state.selectedDuelRules === 'attack' ? 'attack' : 'race';
+    const modeBuckets = state.botLearningSummary?.bucketsByRules?.[rules];
+    const modeGames = Array.isArray(modeBuckets)
+      ? modeBuckets.reduce((acc, b) => acc + (b.sampleGames || 0), 0)
+      : state.botLearningSummary?.totalGamesLearned || 0;
+    const isRankedBot = state.selectedBotDifficulty === BOT_DIFFICULTIES.MATCH;
+    const mmrNote = isRankedBot
+      ? 'начисляет рейтинг этого режима (уменьшенный шаг)'
+      : 'тренировочный бой без изменения рейтинга';
+    if (modeGames > 0) {
+      noteEl.textContent = `Изучено ${modeGames} парт. режима · ${mmrNote}`;
     } else {
-      noteEl.textContent = 'Бот учится на партиях живых игроков и подстраивается под ваш темп';
+      noteEl.textContent = `Бот калибруется отдельно под этот режим · ${mmrNote}`;
     }
   }
 
@@ -151,18 +176,18 @@ export function createLobbyController({
       btn.setAttribute('tabindex', isSel ? '0' : '-1');
     });
 
-    const userMmr = net.user?.mmr ?? 1000;
+    const { mmr: userModeMmr } = getActiveSearchModeMeta();
     if ($('lobby-bot-diff-tech')) {
       $('lobby-bot-diff-tech').textContent =
         clean === BOT_DIFFICULTIES.EASY
-          ? '800 MMR'
+          ? '800 · без MMR'
           : clean === BOT_DIFFICULTIES.MASTER
-            ? '1450 MMR'
-            : `${userMmr} MMR`;
+            ? '1450 · без MMR'
+            : `${userModeMmr} MMR · ±рейтинг`;
     }
 
     if (state.lobbyMode === 'search') {
-      const label = formatBotButtonCaption(userMmr);
+      const label = formatBotButtonCaption(userModeMmr);
       if (state.botOfferPromoted) {
         $('btn-lobby-primary-text').textContent = label;
       } else {
@@ -203,15 +228,15 @@ export function createLobbyController({
     state.lobbyMode = 'search';
     state.botOfferPromoted = false;
     state.searchStartedAt = Date.now();
-    const userMmr = net.user?.mmr ?? 1000;
 
     setLobbySquareColor('sq-red');
     $('lobby-badge').textContent = 'РЕЙТИНГОВЫЙ МАТЧ 1×1';
     $('lobby-title').textContent = 'Поиск соперника';
-    $('lobby-sub').textContent = `${net.user?.displayName || 'Вы'} · Рейтинг ${userMmr} MMR`;
 
     renderLobbyRulesSelector(true, state.selectedDuelRules);
+    syncSearchLobbySubtitle();
     renderLobbyBotDifficultySelector(true, state.selectedBotDifficulty);
+    const { mmr: userModeMmr } = getActiveSearchModeMeta();
 
     $('lobby-big-display-wrap').classList.remove('hidden');
     setLobbyCopyCardInteractive(false);
@@ -224,7 +249,7 @@ export function createLobbyController({
 
     $('btn-lobby-primary').classList.add('hidden');
     $('btn-lobby-secondary').classList.remove('hidden');
-    $('btn-lobby-secondary-text').textContent = formatBotButtonCaption(userMmr);
+    $('btn-lobby-secondary-text').textContent = formatBotButtonCaption(userModeMmr);
     $('btn-lobby-cancel-text').textContent = 'Отменить поиск';
 
     openBottomSheet('lobby');
@@ -238,7 +263,9 @@ export function createLobbyController({
         state.botOfferPromoted = true;
         $('btn-lobby-secondary').classList.add('hidden');
         $('btn-lobby-primary').classList.remove('hidden');
-        $('btn-lobby-primary-text').textContent = formatBotButtonCaption(net.user?.mmr ?? 1000);
+        $('btn-lobby-primary-text').textContent = formatBotButtonCaption(
+          getActiveSearchModeMeta().mmr
+        );
       }
     }, 500);
 
@@ -529,12 +556,14 @@ export function createLobbyController({
       if (state.lobbyMode === 'search') {
         state.searchStartedAt = Date.now();
         state.botOfferPromoted = false;
-        const userMmr = net.user?.mmr ?? 1000;
+        syncSearchLobbySubtitle();
+        renderLobbyBotDifficultySelector(true, state.selectedBotDifficulty);
+        const { mmr: userModeMmr } = getActiveSearchModeMeta();
         $('lobby-big-display').textContent = '00:00';
         $('lobby-hint').textContent = getSearchWindowHint(0);
         $('btn-lobby-primary').classList.add('hidden');
         $('btn-lobby-secondary').classList.remove('hidden');
-        $('btn-lobby-secondary-text').textContent = formatBotButtonCaption(userMmr);
+        $('btn-lobby-secondary-text').textContent = formatBotButtonCaption(userModeMmr);
         sendWsWhenReady({ type: 'find_ranked', rules: nextRules });
       } else if (state.lobbyMode === 'room_host' && state.hostedRoomCode) {
         sendWsWhenReady({ type: 'set_room_rules', rules: nextRules });

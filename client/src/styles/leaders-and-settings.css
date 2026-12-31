@@ -46,6 +46,114 @@
   color: var(--ground);
 }
 
+.leaders-mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 0 16px 6px;
+  flex-shrink: 0;
+}
+
+.mode-switch-btn {
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--field);
+  border: 1.5px solid var(--line);
+  font-family: var(--font-poster);
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--muted);
+  transition: background-color 140ms var(--ease-out-strong), color 140ms var(--ease-out-strong),
+    border-color 140ms var(--ease-out-strong);
+}
+
+.mode-switch-btn.active {
+  background: var(--shade);
+  border-color: var(--ink);
+  color: var(--ink);
+}
+
+.home-caption-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.rank-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 5px;
+  border: 1.5px solid currentColor;
+  font-family: var(--font-sans);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  line-height: 1.25;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+.rank-rookie {
+  color: var(--muted);
+  background: var(--shade);
+}
+
+.rank-bronze {
+  color: #9a5318;
+  background: rgba(210, 125, 45, 0.14);
+}
+
+[data-theme='dark'] .rank-bronze,
+[data-theme='amoled'] .rank-bronze {
+  color: #e29b58;
+  background: rgba(226, 155, 88, 0.14);
+}
+
+.rank-silver {
+  color: #465a6e;
+  background: rgba(110, 134, 158, 0.16);
+}
+
+[data-theme='dark'] .rank-silver,
+[data-theme='amoled'] .rank-silver {
+  color: #b7c8d9;
+  background: rgba(183, 200, 217, 0.14);
+}
+
+.rank-gold {
+  color: #8f6500;
+  background: rgba(245, 184, 0, 0.22);
+}
+
+[data-theme='dark'] .rank-gold,
+[data-theme='amoled'] .rank-gold {
+  color: #ffd24c;
+  background: rgba(245, 184, 0, 0.16);
+}
+
+.rank-master {
+  color: #6f2dbd;
+  background: rgba(155, 93, 229, 0.16);
+}
+
+[data-theme='dark'] .rank-master,
+[data-theme='amoled'] .rank-master {
+  color: #c594ff;
+  background: rgba(163, 102, 240, 0.18);
+}
+
+.leader-item.is-top .rank-pill {
+  color: var(--ink-on-yellow);
+  border-color: var(--ink-on-yellow);
+  background: rgba(0, 0, 0, 0.08);
+}
+
 .table-wrap {
   flex: 1;
   min-height: 0;

@@ -245,9 +245,12 @@
             <p id="home-best-meta" class="home-stat-meta">Ур. 0 · Линий 0</p>
           </div>
           <div class="home-stat-box home-stat-right">
-            <span class="section-caption">Рейтинг 1×1</span>
+            <div class="home-caption-row">
+              <span class="section-caption">Рейтинг 1×1</span>
+              <span id="home-rank-badge" class="rank-pill rank-bronze">Бронза</span>
+            </div>
             <div id="home-mmr-score" class="big-number home-stat-num">1000</div>
-            <p id="home-league-meta" class="home-stat-meta">Побед: 0 · Игр: 0</p>
+            <p id="home-league-meta" class="home-stat-meta">Гонка: 1000 · Атака: 1000</p>
           </div>
         </div>
 
@@ -465,6 +468,32 @@
           </button>
           <button class="tab-btn" role="tab" aria-selected="false" data-tab="ranked">
             Соревнования
+          </button>
+        </div>
+
+        <div
+          id="leaders-mode-switch"
+          class="leaders-mode-switch hidden"
+          role="radiogroup"
+          aria-label="Режим соревнований"
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked="true"
+            class="mode-switch-btn active"
+            data-ranked-mode="race"
+          >
+            Гонка на очки
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked="false"
+            class="mode-switch-btn"
+            data-ranked-mode="attack"
+          >
+            Атака (мусор)
           </button>
         </div>
 
@@ -1301,19 +1330,19 @@
                   <span id="profile-stat-best-meta" class="profile-stat-meta">Пока без рекорда</span>
                 </div>
                 <div class="profile-stat-card">
-                  <span class="section-caption">Рейтинг 1×1</span>
-                  <div id="profile-stat-mmr" class="big-number profile-stat-num is-blue">1000</div>
-                  <span id="profile-stat-mmr-meta" class="profile-stat-meta">1000 MMR</span>
-                </div>
-                <div class="profile-stat-card">
-                  <span class="section-caption">Дуэли (рейт.)</span>
-                  <div id="profile-stat-wl" class="big-number profile-stat-num">0 / 0</div>
+                  <span class="section-caption">Звание 1×1</span>
+                  <div id="profile-stat-wl" class="big-number profile-stat-num">Бронза</div>
                   <span id="profile-stat-wl-meta" class="profile-stat-meta">Игр: 0</span>
                 </div>
                 <div class="profile-stat-card">
-                  <span class="section-caption">Линий в рекорде</span>
-                  <div id="profile-stat-lines" class="big-number profile-stat-num">0</div>
-                  <span id="profile-stat-lines-meta" class="profile-stat-meta">Уровень 0</span>
+                  <span class="section-caption">Рейтинг · Гонка</span>
+                  <div id="profile-stat-mmr" class="big-number profile-stat-num is-blue">1000</div>
+                  <span id="profile-stat-mmr-meta" class="profile-stat-meta">Бронза · 0В / 0П</span>
+                </div>
+                <div class="profile-stat-card">
+                  <span class="section-caption">Рейтинг · Атака</span>
+                  <div id="profile-stat-lines" class="big-number profile-stat-num is-blue">1000</div>
+                  <span id="profile-stat-lines-meta" class="profile-stat-meta">Бронза · 0В / 0П</span>
                 </div>
               </div>
 

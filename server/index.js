@@ -275,7 +275,8 @@ export function createAppServer(options = {}) {
 
   app.get('/api/leaderboard/ranked', (req, res) => {
     const viewer = store.getUserByToken(extractBearer(req));
-    const data = store.getRankedLeaderboard(10, viewer?.id || null);
+    const rules = req.query.rules === 'attack' ? 'attack' : 'race';
+    const data = store.getRankedLeaderboard(10, viewer?.id || null, rules);
     res.json(data);
   });
 
@@ -300,8 +301,12 @@ export function createAppServer(options = {}) {
     const user = requireUser(req, res);
     if (!user) return;
     try {
+      const modeMmr =
+        req.body?.rules === 'attack'
+          ? user.attack_mmr || user.mmr || 1000
+          : user.race_mmr || user.mmr || 1000;
       const result = store.bot.ingestTelemetry({
-        userMmr: user.mmr || 1000,
+        userMmr: modeMmr,
         userBestScore: user.best_score || 0,
         userBestLines: user.best_lines || 0,
         payload: req.body

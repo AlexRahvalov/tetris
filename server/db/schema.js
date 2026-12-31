@@ -22,6 +22,14 @@ export function initCoreSchema(db, dbPath, adminTelegramIds) {
       ranked_games INTEGER NOT NULL DEFAULT 0,
       ranked_wins INTEGER NOT NULL DEFAULT 0,
       ranked_losses INTEGER NOT NULL DEFAULT 0,
+      race_mmr INTEGER NOT NULL DEFAULT ${INITIAL_MMR},
+      race_games INTEGER NOT NULL DEFAULT 0,
+      race_wins INTEGER NOT NULL DEFAULT 0,
+      race_losses INTEGER NOT NULL DEFAULT 0,
+      attack_mmr INTEGER NOT NULL DEFAULT ${INITIAL_MMR},
+      attack_games INTEGER NOT NULL DEFAULT 0,
+      attack_wins INTEGER NOT NULL DEFAULT 0,
+      attack_losses INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL
     );
 
@@ -63,22 +71,75 @@ export function initCoreSchema(db, dbPath, adminTelegramIds) {
   `);
 
   const userCols = db.prepare('PRAGMA table_info(users)').all();
-  if (!userCols.some((c) => c.name === 'auth_provider')) {
+  const hasCol = (name) => userCols.some((c) => c.name === name);
+
+  if (!hasCol('auth_provider')) {
     db.exec("ALTER TABLE users ADD COLUMN auth_provider TEXT NOT NULL DEFAULT 'telegram';");
   }
-  if (!userCols.some((c) => c.name === 'is_admin')) {
+  if (!hasCol('is_admin')) {
     db.exec('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0;');
   }
-  if (!userCols.some((c) => c.name === 'is_banned')) {
+  if (!hasCol('is_banned')) {
     db.exec('ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0;');
   }
 
-  for (const adminTgId of adminTelegramIds) {
-    db.prepare('UPDATE users SET is_admin = 1 WHERE telegram_id = ?').run(adminTgId);
+  let addedPerModeColumns = false;
+  if (!hasCol('race_mmr')) {
+    db.exec(`ALTER TABLE users ADD COLUMN race_mmr INTEGER NOT NULL DEFAULT ${INITIAL_MMR};`);
+    addedPerModeColumns = true;
   }
+  if (!hasCol('race_games')) {
+    db.exec('ALTER TABLE users ADD COLUMN race_games INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!hasCol('race_wins')) {
+    db.exec('ALTER TABLE users ADD COLUMN race_wins INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!hasCol('race_losses')) {
+    db.exec('ALTER TABLE users ADD COLUMN race_losses INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!hasCol('attack_mmr')) {
+    db.exec(`ALTER TABLE users ADD COLUMN attack_mmr INTEGER NOT NULL DEFAULT ${INITIAL_MMR};`);
+  }
+  if (!hasCol('attack_games')) {
+    db.exec('ALTER TABLE users ADD COLUMN attack_games INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!hasCol('attack_wins')) {
+    db.exec('ALTER TABLE users ADD COLUMN attack_wins INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!hasCol('attack_losses')) {
+    db.exec('ALTER TABLE users ADD COLUMN attack_losses INTEGER NOT NULL DEFAULT 0;');
+  }
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_users_race_mmr ON users(race_mmr DESC, race_wins DESC);
+    CREATE INDEX IF NOT EXISTS idx_users_attack_mmr ON users(attack_mmr DESC, attack_wins DESC);
+  `);
 
   const matchCols = db.prepare('PRAGMA table_info(matches)').all();
   if (!matchCols.some((c) => c.name === 'rules')) {
     db.exec("ALTER TABLE matches ADD COLUMN rules TEXT NOT NULL DEFAULT 'race';");
+  }
+  if (!matchCols.some((c) => c.name === 'bot_name')) {
+    db.exec('ALTER TABLE matches ADD COLUMN bot_name TEXT DEFAULT NULL;');
+  }
+  if (!matchCols.some((c) => c.name === 'bot_won')) {
+    db.exec('ALTER TABLE matches ADD COLUMN bot_won INTEGER NOT NULL DEFAULT 0;');
+  }
+
+  if (addedPerModeColumns) {
+    // Migrate existing competitive rating into Race mode (all prior ranked games were Race)
+    // while leaving Attack mode at clean 1000 MMR so players start Attack fairly
+    db.prepare(
+      `UPDATE users
+       SET race_mmr = mmr,
+           race_games = ranked_games,
+           race_wins = ranked_wins,
+           race_losses = ranked_losses
+       WHERE ranked_games > 0 OR mmr != ?`
+    ).run(INITIAL_MMR);
+  }
+
+  for (const adminTgId of adminTelegramIds) {
+    db.prepare('UPDATE users SET is_admin = 1 WHERE telegram_id = ?').run(adminTgId);
   }
 }

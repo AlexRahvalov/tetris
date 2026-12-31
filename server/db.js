@@ -2,8 +2,9 @@ import { DatabaseSync } from 'node:sqlite';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { calculateEloUpdate } from './elo.js';
+import { INITIAL_MMR, calculateBotDuelEloUpdate, calculateEloUpdate } from './elo.js';
 import { computeMaxPlausibleScore } from '../shared/tetris-core.js';
+import { resolveRankTier } from '../shared/ranks.js';
 import { normalizeDuelRules } from '../shared/utils.js';
 import { createBotRepository } from '../bot/index.js';
 import { initCoreSchema } from './db/schema.js';
@@ -23,6 +24,15 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH, options = {}) {
 
   initCoreSchema(db, dbPath, adminTelegramIds);
 
+  function computeSummaryMmr(raceMmr, raceGames, attackMmr, attackGames) {
+    if (raceGames > 0 && attackGames > 0) return Math.max(raceMmr, attackMmr);
+    if (raceGames > 0) return raceMmr;
+    if (attackGames > 0) return attackMmr;
+    if (raceMmr !== INITIAL_MMR && attackMmr === INITIAL_MMR) return raceMmr;
+    if (attackMmr !== INITIAL_MMR && raceMmr === INITIAL_MMR) return attackMmr;
+    return Math.max(raceMmr, attackMmr);
+  }
+
   function publicUser(row) {
     if (!row) return null;
     const rawExtId = String(row.telegram_id || '');
@@ -30,6 +40,16 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH, options = {}) {
       row.auth_provider === 'vibe' || rawExtId.startsWith('vibe:') ? 'vibe' : 'telegram';
     const cleanExtId = provider === 'vibe' ? rawExtId.replace(/^vibe:/, '') : rawExtId;
     const displayName = (row.nickname && row.nickname.trim()) || row.tg_name;
+    const raceMmr = row.race_mmr ?? row.mmr ?? INITIAL_MMR;
+    const raceGames = row.race_games ?? 0;
+    const raceWins = row.race_wins ?? 0;
+    const raceLosses = row.race_losses ?? 0;
+    const attackMmr = row.attack_mmr ?? INITIAL_MMR;
+    const attackGames = row.attack_games ?? 0;
+    const attackWins = row.attack_wins ?? 0;
+    const attackLosses = row.attack_losses ?? 0;
+    const summaryMmr = row.mmr ?? computeSummaryMmr(raceMmr, raceGames, attackMmr, attackGames);
+
     return {
       id: row.id,
       provider,
@@ -44,10 +64,21 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH, options = {}) {
       bestLevel: row.best_level,
       bestLines: row.best_lines,
       bestUpdatedAt: row.best_updated_at,
-      mmr: row.mmr,
+      mmr: summaryMmr,
+      rank: resolveRankTier(summaryMmr),
       rankedGames: row.ranked_games,
       rankedWins: row.ranked_wins,
       rankedLosses: row.ranked_losses,
+      raceMmr,
+      raceGames,
+      raceWins,
+      raceLosses,
+      raceRank: resolveRankTier(raceMmr),
+      attackMmr,
+      attackGames,
+      attackWins,
+      attackLosses,
+      attackRank: resolveRankTier(attackMmr),
       isAdmin: Boolean(row.is_admin) || adminTelegramIds.has(rawExtId),
       isBanned: Boolean(row.is_banned)
     };
@@ -318,54 +349,117 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH, options = {}) {
     return { top, me };
   }
 
-  function getRankedLeaderboard(limit = 10, viewerUserId = null) {
+  function getRankedLeaderboard(limit = 10, viewerUserId = null, rawRules = 'race') {
+    const cleanRules = normalizeDuelRules(rawRules);
+    const isAttack = cleanRules === 'attack';
+    const mmrCol = isAttack ? 'attack_mmr' : 'race_mmr';
+    const winsCol = isAttack ? 'attack_wins' : 'race_wins';
+    const lossesCol = isAttack ? 'attack_losses' : 'race_losses';
+    const gamesCol = isAttack ? 'attack_games' : 'race_games';
+
     const cap = Math.min(50, Math.max(1, Number(limit) || 10));
     const rows = db
       .prepare(
         `SELECT * FROM users
          WHERE is_banned = 0
-         ORDER BY mmr DESC, ranked_wins DESC, best_score DESC
+         ORDER BY ${mmrCol} DESC, ${winsCol} DESC, best_score DESC
          LIMIT ?`
       )
       .all(cap);
 
-    const top = rows.map((row, idx) => ({
-      rank: idx + 1,
-      id: row.id,
-      displayName: (row.nickname && row.nickname.trim()) || row.tg_name,
-      mmr: row.mmr,
-      wins: row.ranked_wins,
-      losses: row.ranked_losses,
-      games: row.ranked_games
-    }));
+    const top = rows.map((row, idx) => {
+      const modeMmr = row[mmrCol] ?? INITIAL_MMR;
+      return {
+        rank: idx + 1,
+        id: row.id,
+        displayName: (row.nickname && row.nickname.trim()) || row.tg_name,
+        rules: cleanRules,
+        mmr: modeMmr,
+        rankTier: resolveRankTier(modeMmr),
+        wins: row[winsCol] ?? 0,
+        losses: row[lossesCol] ?? 0,
+        games: row[gamesCol] ?? 0
+      };
+    });
 
     let me = null;
     if (viewerUserId) {
       const user = getUserById(viewerUserId);
       if (user && !user.is_banned) {
+        const myMmr = user[mmrCol] ?? INITIAL_MMR;
+        const myWins = user[winsCol] ?? 0;
         const ahead = db
           .prepare(
             `SELECT COUNT(*) AS cnt FROM users
              WHERE is_banned = 0 AND (
-               mmr > ?
-               OR (mmr = ? AND ranked_wins > ?)
-               OR (mmr = ? AND ranked_wins = ? AND id < ?)
+               ${mmrCol} > ?
+               OR (${mmrCol} = ? AND ${winsCol} > ?)
+               OR (${mmrCol} = ? AND ${winsCol} = ? AND id < ?)
              )`
           )
-          .get(user.mmr, user.mmr, user.ranked_wins, user.mmr, user.ranked_wins, user.id);
+          .get(myMmr, myMmr, myWins, myMmr, myWins, user.id);
         me = {
           rank: (ahead?.cnt || 0) + 1,
           id: user.id,
           displayName: (user.nickname && user.nickname.trim()) || user.tg_name,
-          mmr: user.mmr,
-          wins: user.ranked_wins,
-          losses: user.ranked_losses,
-          games: user.ranked_games
+          rules: cleanRules,
+          mmr: myMmr,
+          rankTier: resolveRankTier(myMmr),
+          wins: myWins,
+          losses: user[lossesCol] ?? 0,
+          games: user[gamesCol] ?? 0
         };
       }
     }
 
-    return { top, me };
+    return { rules: cleanRules, top, me };
+  }
+
+  function applyUserModeEloResult(userRow, cleanRules, nextModeMmr, won, lost) {
+    const isAttack = cleanRules === 'attack';
+    const nextRaceMmr = isAttack ? userRow.race_mmr : nextModeMmr;
+    const nextRaceGames = isAttack ? userRow.race_games : userRow.race_games + 1;
+    const nextRaceWins = isAttack ? userRow.race_wins : userRow.race_wins + (won ? 1 : 0);
+    const nextRaceLosses = isAttack ? userRow.race_losses : userRow.race_losses + (lost ? 1 : 0);
+
+    const nextAttackMmr = isAttack ? nextModeMmr : userRow.attack_mmr;
+    const nextAttackGames = isAttack ? userRow.attack_games + 1 : userRow.attack_games;
+    const nextAttackWins = isAttack ? userRow.attack_wins + (won ? 1 : 0) : userRow.attack_wins;
+    const nextAttackLosses = isAttack
+      ? userRow.attack_losses + (lost ? 1 : 0)
+      : userRow.attack_losses;
+
+    const nextSummaryMmr = computeSummaryMmr(
+      nextRaceMmr,
+      nextRaceGames,
+      nextAttackMmr,
+      nextAttackGames
+    );
+    const nextRankedGames = nextRaceGames + nextAttackGames;
+    const nextRankedWins = nextRaceWins + nextAttackWins;
+    const nextRankedLosses = nextRaceLosses + nextAttackLosses;
+
+    db.prepare(
+      `UPDATE users
+       SET mmr = ?, ranked_games = ?, ranked_wins = ?, ranked_losses = ?,
+           race_mmr = ?, race_games = ?, race_wins = ?, race_losses = ?,
+           attack_mmr = ?, attack_games = ?, attack_wins = ?, attack_losses = ?
+       WHERE id = ?`
+    ).run(
+      nextSummaryMmr,
+      nextRankedGames,
+      nextRankedWins,
+      nextRankedLosses,
+      nextRaceMmr,
+      nextRaceGames,
+      nextRaceWins,
+      nextRaceLosses,
+      nextAttackMmr,
+      nextAttackGames,
+      nextAttackWins,
+      nextAttackLosses,
+      userRow.id
+    );
   }
 
   function recordDuelMatch({
@@ -377,6 +471,8 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH, options = {}) {
     winnerUserId = null,
     reason = 'normal'
   }) {
+    const cleanRules = normalizeDuelRules(rules);
+    const isAttack = cleanRules === 'attack';
     const u1 = getUserById(p1.userId);
     const u2 = getUserById(p2.userId);
     if (!u1 || !u2) return { delta1: 0, delta2: 0, u1: null, u2: null };
@@ -401,38 +497,43 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH, options = {}) {
 
     if (kind === 'ranked') {
       const outcomeA = winnerUserId === null ? 0.5 : winnerUserId === u1.id ? 1 : 0;
+      const u1ModeMmr = isAttack ? u1.attack_mmr : u1.race_mmr;
+      const u1ModeGames = isAttack ? u1.attack_games : u1.race_games;
+      const u2ModeMmr = isAttack ? u2.attack_mmr : u2.race_mmr;
+      const u2ModeGames = isAttack ? u2.attack_games : u2.race_games;
+
       const elo = calculateEloUpdate({
-        mmrA: u1.mmr,
-        gamesA: u1.ranked_games,
-        mmrB: u2.mmr,
-        gamesB: u2.ranked_games,
+        mmrA: u1ModeMmr,
+        gamesA: u1ModeGames,
+        mmrB: u2ModeMmr,
+        gamesB: u2ModeGames,
         outcomeA
       });
       delta1 = elo.deltaA;
       delta2 = elo.deltaB;
 
-      db.prepare(
-        `UPDATE users
-         SET mmr = ?, ranked_games = ranked_games + 1,
-             ranked_wins = ranked_wins + ?, ranked_losses = ranked_losses + ?
-         WHERE id = ?`
-      ).run(elo.nextA, winnerUserId === u1.id ? 1 : 0, winnerUserId === u2.id ? 1 : 0, u1.id);
-
-      db.prepare(
-        `UPDATE users
-         SET mmr = ?, ranked_games = ranked_games + 1,
-             ranked_wins = ranked_wins + ?, ranked_losses = ranked_losses + ?
-         WHERE id = ?`
-      ).run(elo.nextB, winnerUserId === u2.id ? 1 : 0, winnerUserId === u1.id ? 1 : 0, u2.id);
+      applyUserModeEloResult(
+        u1,
+        cleanRules,
+        elo.nextA,
+        winnerUserId === u1.id,
+        winnerUserId === u2.id
+      );
+      applyUserModeEloResult(
+        u2,
+        cleanRules,
+        elo.nextB,
+        winnerUserId === u2.id,
+        winnerUserId === u1.id
+      );
     }
 
-    const cleanRules = normalizeDuelRules(rules);
     db.prepare(
       `INSERT INTO matches (
         kind, rules, room_code, p1_id, p2_id, winner_id,
         p1_score, p2_score, p1_lines, p2_lines,
-        p1_mmr_delta, p2_mmr_delta, reason, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        p1_mmr_delta, p2_mmr_delta, reason, bot_name, bot_won, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?)`
     ).run(
       kind,
       cleanRules,
@@ -458,6 +559,87 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH, options = {}) {
     };
   }
 
+  function recordBotDuelMatch({
+    userId,
+    rules = 'race',
+    difficulty = 'match',
+    botEffectiveMmr = INITIAL_MMR,
+    botDisplayName = 'Бот',
+    humanScore = 0,
+    humanLines = 0,
+    humanLevel = 0,
+    botScore = 0,
+    botLines = 0,
+    humanWon = false,
+    draw = false,
+    reason = 'normal',
+    persistHistory = true
+  }) {
+    const cleanRules = normalizeDuelRules(rules);
+    const isAttack = cleanRules === 'attack';
+    let userRow = getUserById(userId);
+    if (!userRow) return { delta: 0, user: null };
+
+    if (humanScore > userRow.best_score) {
+      try {
+        submitBestRecord(userRow.id, {
+          score: humanScore,
+          level: humanLevel || 0,
+          lines: humanLines || 0
+        });
+        userRow = getUserById(userId);
+      } catch {
+        // ignore
+      }
+    }
+
+    const modeMmr = isAttack ? userRow.attack_mmr : userRow.race_mmr;
+    const modeGames = isAttack ? userRow.attack_games : userRow.race_games;
+    const outcomePlayer = draw ? 0.5 : humanWon ? 1 : 0;
+
+    let delta = 0;
+    if (difficulty === 'match') {
+      const elo = calculateBotDuelEloUpdate({
+        playerMmr: modeMmr,
+        playerGames: modeGames,
+        botEffectiveMmr,
+        difficulty,
+        outcomePlayer
+      });
+      delta = elo.delta;
+      applyUserModeEloResult(userRow, cleanRules, elo.nextMmr, !draw && humanWon, !draw && !humanWon);
+    }
+
+    if (persistHistory) {
+      db.prepare(
+        `INSERT INTO matches (
+          kind, rules, room_code, p1_id, p2_id, winner_id,
+          p1_score, p2_score, p1_lines, p2_lines,
+          p1_mmr_delta, p2_mmr_delta, reason, bot_name, bot_won, created_at
+        ) VALUES ('bot', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
+      ).run(
+        cleanRules,
+        userRow.id,
+        userRow.id,
+        !draw && humanWon ? userRow.id : null,
+        humanScore || 0,
+        botScore || 0,
+        humanLines || 0,
+        botLines || 0,
+        delta,
+        reason,
+        botDisplayName || 'Бот',
+        !draw && !humanWon ? 1 : 0,
+        Date.now()
+      );
+    }
+
+    return {
+      delta,
+      user: publicUser(getUserById(userRow.id))
+    };
+  }
+
   function getUserPublicProfile(targetUserId) {
     const id = Math.floor(Number(targetUserId) || 0);
     if (id <= 0) return null;
@@ -471,9 +653,11 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH, options = {}) {
       const recAhead = db
         .prepare(
           `SELECT COUNT(*) AS cnt FROM users
-           WHERE best_score > ?
-              OR (best_score = ? AND best_lines > ?)
-              OR (best_score = ? AND best_lines = ? AND best_updated_at < ?)`
+           WHERE is_banned = 0 AND (
+             best_score > ?
+             OR (best_score = ? AND best_lines > ?)
+             OR (best_score = ? AND best_lines = ? AND best_updated_at < ?)
+           )`
         )
         .get(
           user.best_score,
@@ -486,15 +670,40 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH, options = {}) {
       recordsRank = (recAhead?.cnt || 0) + 1;
     }
 
-    const rankAhead = db
+    const raceAhead = db
       .prepare(
         `SELECT COUNT(*) AS cnt FROM users
-         WHERE mmr > ?
-            OR (mmr = ? AND ranked_wins > ?)
-            OR (mmr = ? AND ranked_wins = ? AND id < ?)`
+         WHERE is_banned = 0 AND (
+           race_mmr > ?
+           OR (race_mmr = ? AND race_wins > ?)
+           OR (race_mmr = ? AND race_wins = ? AND id < ?)
+         )`
       )
-      .get(user.mmr, user.mmr, user.ranked_wins, user.mmr, user.ranked_wins, user.id);
-    const rankedRank = (rankAhead?.cnt || 0) + 1;
+      .get(user.race_mmr, user.race_mmr, user.race_wins, user.race_mmr, user.race_wins, user.id);
+    const raceRankPos = (raceAhead?.cnt || 0) + 1;
+
+    const attackAhead = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM users
+         WHERE is_banned = 0 AND (
+           attack_mmr > ?
+           OR (attack_mmr = ? AND attack_wins > ?)
+           OR (attack_mmr = ? AND attack_wins = ? AND id < ?)
+         )`
+      )
+      .get(
+        user.attack_mmr,
+        user.attack_mmr,
+        user.attack_wins,
+        user.attack_mmr,
+        user.attack_wins,
+        user.id
+      );
+    const attackRankPos = (attackAhead?.cnt || 0) + 1;
+    const rankedRank =
+      user.attack_games > 0 && user.race_games === 0
+        ? attackRankPos
+        : Math.min(raceRankPos, user.attack_games > 0 ? attackRankPos : raceRankPos);
 
     const matchRows = db
       .prepare(
@@ -511,6 +720,29 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH, options = {}) {
       .all(user.id, user.id);
 
     const recentMatches = matchRows.map((m) => {
+      const isBotMatch = Boolean(m.bot_name);
+      if (isBotMatch) {
+        const outcome = m.bot_won ? 'loss' : m.winner_id === user.id ? 'win' : 'draw';
+        return {
+          id: m.id,
+          kind: m.kind,
+          rules: normalizeDuelRules(m.rules),
+          outcome,
+          yourScore: m.p1_score,
+          yourLines: m.p1_lines,
+          opponentScore: m.p2_score,
+          opponentLines: m.p2_lines,
+          mmrDelta: m.p1_mmr_delta,
+          opponent: {
+            id: -1,
+            isBot: true,
+            displayName: m.bot_name
+          },
+          reason: m.reason || 'normal',
+          createdAt: m.created_at
+        };
+      }
+
       const isP1 = m.p1_id === user.id;
       const oppId = isP1 ? m.p2_id : m.p1_id;
       const oppNick = isP1 ? m.p2_nickname : m.p1_nickname;
@@ -549,11 +781,24 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH, options = {}) {
       bestUpdatedAt: pub.bestUpdatedAt,
       recordsRank,
       mmr: pub.mmr,
+      rank: pub.rank,
       rankedRank,
       rankedGames: pub.rankedGames,
       rankedWins: pub.rankedWins,
       rankedLosses: pub.rankedLosses,
       winRate,
+      raceMmr: pub.raceMmr,
+      raceGames: pub.raceGames,
+      raceWins: pub.raceWins,
+      raceLosses: pub.raceLosses,
+      raceRank: pub.raceRank,
+      raceRankPos,
+      attackMmr: pub.attackMmr,
+      attackGames: pub.attackGames,
+      attackWins: pub.attackWins,
+      attackLosses: pub.attackLosses,
+      attackRank: pub.attackRank,
+      attackRankPos,
       recentMatches
     };
   }
@@ -595,6 +840,7 @@ export function createDatabase(dbPath = DEFAULT_DB_PATH, options = {}) {
     getRecordsLeaderboard,
     getRankedLeaderboard,
     recordDuelMatch,
+    recordBotDuelMatch,
     getUserPublicProfile,
     ...adminQueries,
     pruneExpired

@@ -25,8 +25,11 @@ export function renderBotTabHtml(ui) {
     return '<p class="admin-empty-note">Данные обучения бота загружаются...</p>';
   }
 
-  const buckets = bot.buckets || [];
+  const activeBotMode = ui.botMode === 'attack' ? 'attack' : 'race';
+  const modeSlice = bot.modes?.[activeBotMode] || bot;
+  const buckets = modeSlice.buckets || bot.buckets || [];
   const curBucket = buckets.find((b) => b.id === ui.selectedBucket) || buckets[1] || buckets[0];
+  const curScopedKey = curBucket?.scopedKey || curBucket?.id;
   const behPct = Math.round(((curBucket?.learnedAlpha || 0) / 0.85) * 100);
   const weightPct = Math.round(((curBucket?.weightAlpha || 0) / 0.85) * 100);
 
@@ -90,7 +93,7 @@ export function renderBotTabHtml(ui) {
     </div>
   `;
 
-  const duelsByDiff = bot.duelsByDifficulty || {};
+  const duelsByDiff = modeSlice.duelsByDifficulty || bot.duelsByDifficulty || {};
   const duelsByDiffHtml = `
     <div class="admin-compare-grid">
       ${DIFFS_META.map(({ key, title }) => {
@@ -174,7 +177,23 @@ export function renderBotTabHtml(ui) {
 
     <section class="admin-card">
       <div class="admin-card-head">
-        <h3 class="admin-card-title"><span class="group-square sq-red"></span>Дуэли с ботом по уровням сложности</h3>
+        <h3 class="admin-card-title"><span class="group-square sq-red"></span>Профиль обучения по режиму игры</h3>
+        <div class="admin-toolbar">
+          <button
+            type="button"
+            class="admin-btn ${activeBotMode === 'race' ? 'is-primary' : ''}"
+            data-adm-bot-mode="race"
+          >
+            Гонка на очки (${bot.modes?.race?.totalGamesLearned ?? bot.totalGamesLearned} парт.)
+          </button>
+          <button
+            type="button"
+            class="admin-btn ${activeBotMode === 'attack' ? 'is-primary' : ''}"
+            data-adm-bot-mode="attack"
+          >
+            Атака (${bot.modes?.attack?.totalGamesLearned ?? 0} парт.)
+          </button>
+        </div>
       </div>
       ${duelsByDiffHtml}
     </section>
@@ -187,14 +206,14 @@ export function renderBotTabHtml(ui) {
         <div class="admin-toolbar">
           <button
             type="button"
-            class="admin-btn is-danger ${ui.armedConfirmKey === `rbot-${curBucket.id}` ? 'is-armed' : ''}"
+            class="admin-btn is-danger ${ui.armedConfirmKey === `rbot-${curScopedKey}` ? 'is-armed' : ''}"
             data-adm-act="reset-bot-bucket"
-            data-bucket="${curBucket.id}"
+            data-bucket="${escapeHtml(curScopedKey)}"
           >
             ${
-              ui.armedConfirmKey === `rbot-${curBucket.id}`
+              ui.armedConfirmKey === `rbot-${curScopedKey}`
                 ? 'Точно сбросить эту корзину?'
-                : 'Сбросить корзину'
+                : `Сбросить корзину (${activeBotMode === 'attack' ? 'Атака' : 'Гонка'})`
             }
           </button>
           <button

@@ -275,9 +275,10 @@ export function createAppState() {
     boardImpactAt: 0,
     lastNewRecordId: null,
     leadersTab: 'local', // 'local' | 'records' | 'ranked'
+    leadersRankedRules: 'race', // 'race' | 'attack'
     leadersReturnTo: 'home', // 'home' | 'over'
     cachedRecordsBoard: null,
-    cachedRankedBoard: null,
+    cachedRankedBoards: { race: null, attack: null },
     posterMode: null, // 'pause' | 'over' | 'duel_end'
     lobbyMode: null, // 'search' | 'room_host' | 'room_join' | 'room_wait_peer'
     selectedDuelRules: 'race', // 'race' | 'attack'

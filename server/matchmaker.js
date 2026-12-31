@@ -1,4 +1,5 @@
 import { getAllowedMmrGap } from './elo.js';
+import { getUserModeMmr, resolveRankTier } from '../shared/ranks.js';
 import { normalizeDuelRules } from '../shared/utils.js';
 import { normalizeBotDifficulty } from '../bot/index.js';
 import {
@@ -174,9 +175,11 @@ export class Matchmaker {
 
     this.rankedQueue.push({ client, rules, enqueuedAt: this.now() });
 
+    const modeMmr = getUserModeMmr(client.user, rules);
     sendJson(client.ws, {
       type: 'queued',
-      mmr: client.user.mmr,
+      mmr: modeMmr,
+      rank: resolveRankTier(modeMmr),
       league: client.user.league,
       rules
     });
@@ -208,8 +211,12 @@ export class Matchmaker {
         const maxWait = Math.max(waitA, waitB);
         if (a.rules !== b.rules && maxWait < 12000) continue;
 
+        const candidateRules = waitA >= waitB ? a.rules : b.rules;
         const allowedGap = getAllowedMmrGap(maxWait);
-        const diff = Math.abs((a.client.user.mmr || 1000) - (b.client.user.mmr || 1000));
+        const diff = Math.abs(
+          getUserModeMmr(a.client.user, candidateRules) -
+            getUserModeMmr(b.client.user, candidateRules)
+        );
 
         if (diff <= allowedGap && diff < bestDiff) {
           bestDiff = diff;
@@ -249,10 +256,11 @@ export class Matchmaker {
     room.humanInputMethod = inputMethod;
     this._addPlayer(room, client);
 
-    const playerMmr = client.user.mmr || 1000;
+    const playerMmr = getUserModeMmr(client.user, rules);
     const botProfile = resolveCalibratedBotProfile(this.store, {
       playerMmr,
       difficulty: botDifficulty,
+      rules,
       inputMethod
     });
     const botId = -1;
@@ -262,6 +270,8 @@ export class Matchmaker {
       isBot: true,
       displayName: botProfile.displayName,
       mmr: botProfile.botMmr,
+      effectiveMmr: botProfile.effectiveMmr ?? botProfile.botMmr ?? playerMmr,
+      rank: resolveRankTier(botProfile.botMmr),
       league: null,
       client: null,
       score: 0,
@@ -411,11 +421,13 @@ export class Matchmaker {
     if (!room.seriesWins.has(client.user.id)) {
       room.seriesWins.set(client.user.id, 0);
     }
+    const modeMmr = getUserModeMmr(client.user, room.rules);
     room.players.push({
       userId: client.user.id,
       isBot: false,
       displayName: client.user.displayName,
-      mmr: client.user.mmr,
+      mmr: modeMmr,
+      rank: resolveRankTier(modeMmr),
       league: client.user.league,
       client,
       score: 0,
@@ -455,8 +467,10 @@ export class Matchmaker {
       if (!p.isBot) {
         const fresh = this.store.publicUser(this.store.getUserById(p.userId));
         if (fresh) {
+          const modeMmr = getUserModeMmr(fresh, room.rules);
           p.displayName = fresh.displayName;
-          p.mmr = fresh.mmr;
+          p.mmr = modeMmr;
+          p.rank = resolveRankTier(modeMmr);
           p.league = fresh.league;
         }
       }
@@ -484,6 +498,7 @@ export class Matchmaker {
         code: room.code,
         kind: room.kind,
         rules: room.rules,
+        botDifficulty: room.kind === 'bot' ? room.botDifficulty || 'match' : null,
         seed: room.seed,
         countdownMs: this.countdownMs,
         series: this._serializeSeries(room, self, opp),
@@ -492,6 +507,7 @@ export class Matchmaker {
           isBot: Boolean(opp.isBot),
           displayName: opp.displayName,
           mmr: opp.mmr,
+          rank: opp.rank || resolveRankTier(opp.mmr),
           league: opp.league,
           board: opp.board
         }
@@ -731,13 +747,19 @@ export class Matchmaker {
       const botSlot = room.players.find((p) => p.isBot);
       if (!humanSlot || !botSlot) return;
 
+      const diff = room.botDifficulty || 'match';
+      const humanWon = winnerUserId === humanSlot.userId;
+      const draw = winnerUserId === null;
+      const isZeroPointAbort =
+        reason === 'forfeit' && humanSlot.score === 0 && (botSlot.score === 0 || diff !== 'match');
+
       if (this.store.bot && reason !== 'forfeit') {
         try {
           this.store.bot.recordBotMatchOutcome({
             playerMmr: humanSlot.mmr || 1000,
-            difficulty: room.botDifficulty || 'match',
+            difficulty: diff,
             botWon: winnerUserId === botSlot.userId,
-            draw: winnerUserId === null,
+            draw,
             botScore: botSlot.score,
             botLines: botSlot.lines,
             humanScore: humanSlot.score,
@@ -749,8 +771,32 @@ export class Matchmaker {
         }
       }
 
+      let mmrDelta = 0;
       let updatedHuman = this.store.publicUser(this.store.getUserById(humanSlot.userId));
-      if (humanSlot.score > (updatedHuman?.bestScore || 0)) {
+      if (typeof this.store.recordBotDuelMatch === 'function') {
+        try {
+          const botMatchRes = this.store.recordBotDuelMatch({
+            userId: humanSlot.userId,
+            rules: room.rules,
+            difficulty: isZeroPointAbort ? 'abort' : diff,
+            botEffectiveMmr: botSlot.effectiveMmr || botSlot.mmr || humanSlot.mmr || 1000,
+            botDisplayName: botSlot.displayName || 'Бот',
+            humanScore: humanSlot.score,
+            humanLines: humanSlot.lines,
+            humanLevel: humanSlot.level || 0,
+            botScore: botSlot.score,
+            botLines: botSlot.lines,
+            humanWon,
+            draw,
+            reason,
+            persistHistory: !isZeroPointAbort
+          });
+          mmrDelta = botMatchRes.delta || 0;
+          if (botMatchRes.user) updatedHuman = botMatchRes.user;
+        } catch {
+          // ignore
+        }
+      } else if (humanSlot.score > (updatedHuman?.bestScore || 0)) {
         try {
           const saved = this.store.submitBestRecord(humanSlot.userId, {
             score: humanSlot.score,
@@ -766,22 +812,26 @@ export class Matchmaker {
         humanSlot.client.user = updatedHuman;
       }
 
+      const nextModeMmr = getUserModeMmr(updatedHuman, room.rules);
       const botEndPayload = {
         type: 'match_end',
         code: room.code,
         kind: room.kind,
         rules: room.rules,
+        botDifficulty: diff,
         reason,
         winnerId: winnerUserId,
-        youWon: winnerUserId === humanSlot.userId,
-        draw: winnerUserId === null,
+        youWon: humanWon,
+        draw,
         yourScore: humanSlot.score,
         yourLines: humanSlot.lines,
         yourLevel: humanSlot.level,
         opponentScore: botSlot.score,
         opponentLines: botSlot.lines,
         opponentLevel: botSlot.level,
-        mmrDelta: 0,
+        mmrDelta,
+        modeMmr: nextModeMmr,
+        modeRank: resolveRankTier(nextModeMmr),
         user: updatedHuman,
         series: this._serializeSeries(room, humanSlot, botSlot)
       };
@@ -806,8 +856,10 @@ export class Matchmaker {
     ];
 
     for (const { self, opp, mmrDelta, updatedUser } of pairs) {
+      const nextModeMmr = getUserModeMmr(updatedUser, room.rules);
       if (updatedUser) {
-        self.mmr = updatedUser.mmr;
+        self.mmr = nextModeMmr;
+        self.rank = resolveRankTier(nextModeMmr);
         self.league = updatedUser.league;
         if (self.client) self.client.user = updatedUser;
       }
@@ -827,6 +879,8 @@ export class Matchmaker {
         opponentLines: opp.lines,
         opponentLevel: opp.level,
         mmrDelta,
+        modeMmr: nextModeMmr,
+        modeRank: resolveRankTier(nextModeMmr),
         user: updatedUser,
         series: this._serializeSeries(room, self, opp)
       };
