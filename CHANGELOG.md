@@ -3,6 +3,14 @@
 Все заметные изменения проекта **Tetris Online** документируются в этом файле.
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), проект придерживается [Семантического версионирования (SemVer)](https://semver.org/lang/ru/).
 
+## [0.3.1-dev.8] - 2026-12-31
+
+### Рефакторинг и архитектура
+- **Модульная декомпозиция проекта и вынос общих переиспользуемых компонентов** (`shared/`, `bot/`, `server/`, `client/src/`):
+  - **Общие утилиты и UI-хелперы:** повторяющиеся математические, JSON- и форматные функции вынесены в единый кросс-пакетный модуль `shared/utils.js`, а общие DOM-, буфер-, форматные и Mini App-утилиты клиента и админки объединены в `client/src/ui/dom.js`.
+  - **Декомпозиция клиентского монолита (`client/src/main.js`: `4 931 → 1 135` строк, `−77%`) и стилей (`client/src/styles.css`: `3 090 → 6` строк манифеста + 6 тематических таблиц):** выделены независимые контроллеры состояния и тем (`state/settings-store.js`), HiDPI-рендера поля (`canvas/board-renderer.js`), онлайн-дуэлей (`features/duel-session.js`), лобби и комнат (`features/lobby-controller.js`), настроек и шторок (`features/settings-sheet.js`), лидерборда и профилей (`features/leaderboard-profile.js`), авторизации (`features/auth-flow.js`), APK-обновлений (`features/apk-updater.js`), ввода (`features/input-controls.js`) и deep-link интеграций (`features/deep-links.js`), а также модули веб-админки (`client/src/admin.js`: `1 043 → 277` строк + `admin/charts.js`, `admin/players-tab.js`, `admin/bot-tab.js`).
+  - **Декомпозиция сервера и ИИ-бота (`server/*`, `bot/*`):** монолиты матчмейкера (`1 399 → 996` строк), HTTP-сервера (`938 → 471` строк), SQLite-слоя (`933 → 602` строк), хранилища обучения бота (`1 160 → 636` строк) и нейросети (`940 → 422` строк) разделены на профильные подмодули (`server/matchmaker/*`, `server/bots/*`, `server/routes/*`, `server/db/*`, `bot/store/*`, `bot/neural/*`) с полной обратной совместимостью публичных экспортов.
+
 ## [0.3.1-dev.7] - 2026-12-31
 
 ### Оптимизировано и исправлено

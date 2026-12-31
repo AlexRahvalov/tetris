@@ -1,3 +1,4 @@
+import { clamp, lerp } from '../shared/utils.js';
 import { DEFAULT_HEURISTIC_WEIGHTS, WEIGHT_KEYS, sanitizeWeights } from './features.js';
 import { computeNeuralScale, sanitizeNeuralModel } from './neural.js';
 
@@ -32,14 +33,6 @@ export function resolveMmrBucketMeta(mmr = 1000) {
 
 export function resolveMmrBucket(mmr = 1000) {
   return resolveMmrBucketMeta(mmr).id;
-}
-
-function clamp(v, minV, maxV) {
-  return Math.max(minV, Math.min(maxV, v));
-}
-
-function lerp(a, b, t) {
-  return a + (b - a) * t;
 }
 
 /**

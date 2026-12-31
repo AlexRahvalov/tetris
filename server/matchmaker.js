@@ -1,52 +1,35 @@
 import { getAllowedMmrGap } from './elo.js';
+import { normalizeDuelRules } from '../shared/utils.js';
+import { normalizeBotDifficulty } from '../bot/index.js';
 import {
-  BOARD_HEIGHT,
-  BOARD_WIDTH,
-  GARBAGE_CELL,
-  PIECE_TYPES,
-  computeMaxPlausibleScore
-} from '../shared/tetris-core.js';
+  applyValidatedProgress,
+  deliverValidatedGarbage,
+  handleOrphanGameOverFallback,
+  sendJson
+} from './matchmaker/validation.js';
 import {
-  TetrisBotPlayer,
-  calibrateBotProfile,
-  normalizeBotDifficulty
-} from '../bot/index.js';
+  hydrateOrphanBotDuelRoom,
+  prepareRoomBotForCountdown,
+  resolveCalibratedBotProfile,
+  tickBotInRoom
+} from './matchmaker/bot-runner.js';
 
-const MAX_LINES_STEP_PER_PACKET = 24;
-
-export function normalizeDuelRules(raw) {
-  return raw === 'attack' ? 'attack' : 'race';
-}
-
-function sendJson(ws, payload) {
-  if (ws && ws.readyState === 1) {
-    ws.send(JSON.stringify(payload));
-  }
-}
+export { normalizeDuelRules };
 
 export class Matchmaker {
-  /**
-   * @param {{
-   *   store: ReturnType<import('./db.js').createDatabase>,
-   *   reconnectGraceMs?: number,
-   *   waitingRoomTtlMs?: number,
-   *   countdownMs?: number,
-   *   now?: () => number
-   * }} options
-   */
   constructor(options) {
     this.store = options.store;
     this.reconnectGraceMs = options.reconnectGraceMs ?? 15000;
-    this.waitingRoomTtlMs = options.waitingRoomTtlMs ?? 5 * 60 * 1000; // 5 minutes
-    this.finishedRoomTtlMs = options.finishedRoomTtlMs ?? 2 * 60 * 1000; // 2 minutes
+    this.waitingRoomTtlMs = options.waitingRoomTtlMs ?? 5 * 60 * 1000;
+    this.finishedRoomTtlMs = options.finishedRoomTtlMs ?? 2 * 60 * 1000;
     this.countdownMs = options.countdownMs ?? 3000;
     this.botSpeedScale = options.botSpeedScale ?? 1;
     this.now = options.now || (() => Date.now());
 
-    this.rooms = new Map(); // code -> Room
-    this.userRoom = new Map(); // userId -> roomCode
-    this.rankedQueue = []; // [{ client, enqueuedAt }]
-    this.clients = new Set(); // active WS clients
+    this.rooms = new Map();
+    this.userRoom = new Map();
+    this.rankedQueue = [];
+    this.clients = new Set();
 
     this.queueTimer = setInterval(() => this.tryMatchRankedQueue(), 1000);
     this.queueTimer.unref?.();
@@ -73,13 +56,16 @@ export class Matchmaker {
     return String(Math.floor(10000 + Math.random() * 90000));
   }
 
-  onClientConnected(client) {
-    this.clients.add(client);
-    // Refresh latest user snapshot from DB
+  _refreshClientUser(client) {
     const fresh = this.store.publicUser(this.store.getUserById(client.user.id));
     if (fresh) client.user = fresh;
+    return fresh;
+  }
 
-    // Check if player has an active match to resume within the 15s reconnect grace window
+  onClientConnected(client) {
+    this.clients.add(client);
+    this._refreshClientUser(client);
+
     const activeCode = this.userRoom.get(client.user.id);
     if (!activeCode) return false;
     const room = this.rooms.get(activeCode);
@@ -99,16 +85,12 @@ export class Matchmaker {
 
     const opp = room.players.find((p) => p.userId !== client.user.id);
 
-    // Resume waiting private room (5-minute TTL) after host/guest switches back from Telegram
     if (room.status === 'waiting') {
       if (room.expiresAt > 0 && this.now() >= room.expiresAt) {
         this._expireWaitingRoom(room);
         return false;
       }
-      if (
-        room.players.length === 2 &&
-        room.players.every((p) => !p.disconnected && p.client)
-      ) {
+      if (room.players.length === 2 && room.players.every((p) => !p.disconnected && p.client)) {
         clearTimeout(room.waitingTimer);
         room.waitingTimer = null;
         this._beginMatchCountdown(room);
@@ -184,19 +166,12 @@ export class Matchmaker {
   }
 
   enqueueRanked(client, rawRules = 'race') {
-    // Refresh latest MMR from DB
-    const fresh = this.store.publicUser(this.store.getUserById(client.user.id));
-    if (fresh) client.user = fresh;
-
+    this._refreshClientUser(client);
     const rules = normalizeDuelRules(rawRules);
     this.leaveRoom(client, true);
     this.leaveRankedQueue(client);
 
-    this.rankedQueue.push({
-      client,
-      rules,
-      enqueuedAt: this.now()
-    });
+    this.rankedQueue.push({ client, rules, enqueuedAt: this.now() });
 
     sendJson(client.ws, {
       type: 'queued',
@@ -210,7 +185,6 @@ export class Matchmaker {
 
   tryMatchRankedQueue() {
     const now = this.now();
-    // Prune closed sockets
     this.rankedQueue = this.rankedQueue.filter((e) => e.client.ws?.readyState === 1);
     if (this.rankedQueue.length < 2) return;
 
@@ -261,9 +235,7 @@ export class Matchmaker {
   }
 
   startBotDuel(client, rawRules = 'race', rawDifficulty = 'match', rawInputMethod = null) {
-    const fresh = this.store.publicUser(this.store.getUserById(client.user.id));
-    if (fresh) client.user = fresh;
-
+    this._refreshClientUser(client);
     const rules = normalizeDuelRules(rawRules);
     const botDifficulty = normalizeBotDifficulty(rawDifficulty);
     const inputMethod =
@@ -277,13 +249,11 @@ export class Matchmaker {
     this._addPlayer(room, client);
 
     const playerMmr = client.user.mmr || 1000;
-    const botProfile = this.store.bot
-      ? this.store.bot.getCalibratedProfile({
-          playerMmr,
-          difficulty: botDifficulty,
-          inputMethod
-        })
-      : calibrateBotProfile(playerMmr, botDifficulty);
+    const botProfile = resolveCalibratedBotProfile(this.store, {
+      playerMmr,
+      difficulty: botDifficulty,
+      inputMethod
+    });
     const botId = -1;
     room.seriesWins.set(botId, 0);
     room.players.push({
@@ -308,9 +278,7 @@ export class Matchmaker {
   }
 
   createPrivateRoom(client, rawRules = 'race') {
-    const fresh = this.store.publicUser(this.store.getUserById(client.user.id));
-    if (fresh) client.user = fresh;
-
+    this._refreshClientUser(client);
     const rules = normalizeDuelRules(rawRules);
     this.leaveRankedQueue(client);
     this.leaveRoom(client, true);
@@ -390,9 +358,7 @@ export class Matchmaker {
       return;
     }
 
-    const fresh = this.store.publicUser(this.store.getUserById(client.user.id));
-    if (fresh) client.user = fresh;
-
+    this._refreshClientUser(client);
     this.leaveRankedQueue(client);
     this.leaveRoom(client, true);
 
@@ -418,9 +384,9 @@ export class Matchmaker {
     const code = this._generatePinCode();
     const room = {
       code,
-      kind, // 'ranked' | 'room' | 'bot'
-      rules: normalizeDuelRules(rules), // 'race' | 'attack'
-      status: 'waiting', // 'waiting' | 'countdown' | 'playing' | 'finished'
+      kind,
+      rules: normalizeDuelRules(rules),
+      status: 'waiting',
       seed: 0,
       expiresAt: 0,
       players: [],
@@ -503,30 +469,7 @@ export class Matchmaker {
     }
 
     if (room.kind === 'bot') {
-      const humanSlot = room.players.find((p) => !p.isBot);
-      const botSlot = room.players.find((p) => p.isBot);
-      if (humanSlot && botSlot) {
-        const diff = room.botDifficulty || 'match';
-        const playerMmr = humanSlot.mmr || 1000;
-        const botProfile = this.store.bot
-          ? this.store.bot.getCalibratedProfile({
-              playerMmr,
-              difficulty: diff,
-              inputMethod: room.humanInputMethod
-            })
-          : calibrateBotProfile(playerMmr, diff);
-        botSlot.displayName = botProfile.displayName;
-        botSlot.mmr = botProfile.botMmr;
-        room.botPlayer = new TetrisBotPlayer({
-          seed: room.seed,
-          playerMmr,
-          difficulty: diff,
-          rules: room.rules,
-          speedScale: this.botSpeedScale,
-          profile: botProfile
-        });
-        botSlot.board = room.botPlayer.engine.serializeBoardCompact();
-      }
+      prepareRoomBotForCountdown(room, this.store, this.botSpeedScale);
     }
 
     const [p1, p2] = room.players;
@@ -572,117 +515,9 @@ export class Matchmaker {
     if (room.kind !== 'bot' || !room.botPlayer || room.status !== 'playing') return;
     clearInterval(room.botTimer);
     room.botTimer = setInterval(() => {
-      this._tickBot(room, 80);
+      tickBotInRoom(room, 80, (r, winnerId, reason) => this._finishMatch(r, winnerId, reason));
     }, 80);
     room.botTimer.unref?.();
-  }
-
-  _tickBot(room, dtMs) {
-    if (room.status !== 'playing' || !room.botPlayer) {
-      clearInterval(room.botTimer);
-      room.botTimer = null;
-      return;
-    }
-    const botSlot = room.players.find((p) => p.isBot);
-    const humanSlot = room.players.find((p) => !p.isBot);
-    if (!botSlot || !humanSlot || botSlot.toppedOut) {
-      clearInterval(room.botTimer);
-      room.botTimer = null;
-      return;
-    }
-
-    // Fast-forward bot 120x when human has already topped out in Score Race so result menu opens in ~1-2s!
-    const isBotChase = room.rules === 'race' && humanSlot.toppedOut;
-    const subSteps = isBotChase ? 120 : 1;
-    let anyChanged = false;
-    let totalGarbage = 0;
-    let botEnded = false;
-
-    for (let i = 0; i < subSteps; i++) {
-      const res = room.botPlayer.step(dtMs);
-      if (isBotChase) {
-        room.postTopOutSimMs = (room.postTopOutSimMs || 0) + dtMs;
-      }
-      if (res.changed) anyChanged = true;
-      if (res.garbageSent > 0) totalGarbage += res.garbageSent;
-      botSlot.score = room.botPlayer.engine.score;
-      botSlot.lines = room.botPlayer.engine.lines;
-      botSlot.level = room.botPlayer.engine.level;
-
-      if (room.rules === 'race' && humanSlot.toppedOut && botSlot.score > humanSlot.score) {
-        botSlot.board = room.botPlayer.engine.serializeBoardCompact();
-        if (humanSlot.client) {
-          sendJson(humanSlot.client.ws, {
-            type: 'opponent_state',
-            board: botSlot.board,
-            score: botSlot.score,
-            lines: botSlot.lines,
-            level: botSlot.level
-          });
-        }
-        this._finishMatch(room, botSlot.userId, 'overtake');
-        return;
-      }
-
-      if (res.gameOver || (isBotChase && room.postTopOutSimMs >= 600_000)) {
-        botEnded = true;
-        break;
-      }
-    }
-
-    if (anyChanged) {
-      botSlot.board = room.botPlayer.engine.serializeBoardCompact();
-      if (humanSlot.client) {
-        sendJson(humanSlot.client.ws, {
-          type: 'opponent_state',
-          board: botSlot.board,
-          score: botSlot.score,
-          lines: botSlot.lines,
-          level: botSlot.level
-        });
-      }
-    }
-
-    if (room.rules === 'attack' && totalGarbage > 0 && !humanSlot.toppedOut) {
-      botSlot.totalGarbageSent += totalGarbage;
-      if (humanSlot.client) {
-        sendJson(humanSlot.client.ws, {
-          type: 'garbage',
-          lines: totalGarbage,
-          hole: Math.floor(Math.random() * 10)
-        });
-      }
-    }
-
-    if (botEnded && !botSlot.toppedOut) {
-      botSlot.toppedOut = true;
-      clearInterval(room.botTimer);
-      room.botTimer = null;
-
-      if (!humanSlot.toppedOut) {
-        if (room.rules === 'attack') {
-          this._finishMatch(room, humanSlot.userId, 'knockout');
-          return;
-        }
-        if (humanSlot.score > botSlot.score) {
-          this._finishMatch(room, humanSlot.userId, 'ahead_on_topout');
-          return;
-        }
-        if (humanSlot.client) {
-          sendJson(humanSlot.client.ws, {
-            type: 'opponent_topped_out',
-            opponentScore: botSlot.score,
-            targetScore: botSlot.score + 1
-          });
-        }
-        return;
-      }
-
-      let winnerId = null;
-      if (botSlot.score > humanSlot.score) winnerId = botSlot.userId;
-      else if (humanSlot.score > botSlot.score) winnerId = humanSlot.userId;
-      this._finishMatch(room, winnerId, 'both_topped_out');
-    }
   }
 
   _findSlots(client) {
@@ -696,78 +531,13 @@ export class Matchmaker {
     return { room, self, opponent };
   }
 
-  _applyValidatedProgress(self, msg) {
-    const rawScore = Number(msg.score);
-    const rawLines = Number(msg.lines);
-    if (!Number.isFinite(rawScore) || !Number.isFinite(rawLines)) {
-      return false;
-    }
-
-    const nextScore = Math.max(0, Math.floor(rawScore));
-    const nextLines = Math.max(0, Math.floor(rawLines));
-
-    // Score and cleared lines in Tetris are strictly monotonic within a single match
-    if (nextScore < self.score || nextLines < self.lines) {
-      return false;
-    }
-
-    // Cap single-packet line jump (allows up to 6 Tetrises batched over a brief mobile reconnect)
-    const deltaLines = nextLines - self.lines;
-    if (deltaLines > MAX_LINES_STEP_PER_PACKET) {
-      return false;
-    }
-
-    // Verify both cumulative and incremental score ceilings against cleared lines
-    const maxTotalScore = computeMaxPlausibleScore(nextLines);
-    if (nextScore > maxTotalScore) {
-      return false;
-    }
-    const maxStepGain = maxTotalScore - computeMaxPlausibleScore(self.lines) + 2400;
-    if (nextScore - self.score > maxStepGain) {
-      return false;
-    }
-
-    self.score = nextScore;
-    self.lines = nextLines;
-    self.level = Math.floor(nextLines / 10);
-    if (Array.isArray(msg.board)) {
-      self.board = msg.board
-        .slice(0, 20)
-        .map((row) => String(row || '').slice(0, 10));
-    }
-    return true;
-  }
-
-  _deliverValidatedGarbage(room, self, opponent, rawCount) {
-    if (room.rules !== 'attack' || !opponent || opponent.toppedOut) return false;
-    const count = Math.floor(Number(rawCount) || 0);
-    // Max single-lock attack: 4 (Tetris) + 4 (max combo streak) = 8 rows
-    if (count < 1 || count > 8) return false;
-    // Mathematical anti-cheat invariant: with combo bonuses, cumulative garbage sent never exceeds 2x cleared lines
-    if (self.totalGarbageSent + count > self.lines * 2) {
-      return false;
-    }
-    self.totalGarbageSent += count;
-    const hole = Math.floor(Math.random() * 10);
-    if (opponent.isBot && room.botPlayer) {
-      room.botPlayer.receiveGarbage(count, hole);
-    } else if (opponent.client) {
-      sendJson(opponent.client.ws, {
-        type: 'garbage',
-        lines: count,
-        hole
-      });
-    }
-    return true;
-  }
-
   handleAttack(client, msg) {
     const found = this._findSlots(client);
     if (!found) return false;
     const { room, self, opponent } = found;
     if (room.status !== 'playing' && room.status !== 'countdown') return false;
     if (self.toppedOut) return false;
-    return this._deliverValidatedGarbage(room, self, opponent, msg.lines);
+    return deliverValidatedGarbage(room, self, opponent, msg.lines);
   }
 
   handleState(client, msg) {
@@ -777,7 +547,7 @@ export class Matchmaker {
     if (room.status !== 'playing' && room.status !== 'countdown') return false;
     if (self.toppedOut) return false;
 
-    if (!this._applyValidatedProgress(self, msg)) {
+    if (!applyValidatedProgress(self, msg)) {
       return false;
     }
 
@@ -796,140 +566,29 @@ export class Matchmaker {
     }
 
     if (msg.attack) {
-      this._deliverValidatedGarbage(room, self, opponent, msg.attack);
+      deliverValidatedGarbage(room, self, opponent, msg.attack);
     }
 
-    // "Гонка до обгона" (only in score race mode): if opponent already topped out and we just surpassed their score -> immediate win!
     if (room.rules === 'race' && opponent && opponent.toppedOut && self.score > opponent.score) {
       this._finishMatch(room, self.userId, 'overtake');
     }
     return true;
   }
 
-  /**
-   * Seamlessly reconstructs an in-progress Bot Duel if the server process restarted mid-match.
-   */
   resumeOrphanBotDuel(client, msg = {}) {
     if (this._findSlots(client)) return true;
+    this._refreshClientUser(client);
 
-    const fresh = this.store.publicUser(this.store.getUserById(client.user.id));
-    if (fresh) client.user = fresh;
-
-    const rules = normalizeDuelRules(msg.rules);
-    const botDifficulty = normalizeBotDifficulty(msg.difficulty);
-    const inputMethod =
-      msg.inputMethod === 'keyboard' ? 'keyboard' : msg.inputMethod === 'touch' ? 'touch' : null;
-
-    const room = this._createRoom('bot', rules);
-    room.status = 'playing';
-    room.seed = (Number(msg.seed) >>> 0) || (Math.floor(Math.random() * 0xffffffff) >>> 0) || 1;
-    room.botDifficulty = botDifficulty;
-    room.humanInputMethod = inputMethod;
+    const room = this._createRoom('bot', normalizeDuelRules(msg.rules));
     this._addPlayer(room, client);
 
-    const humanSlot = room.players[0];
-    const cleanHumanLines = Math.max(0, Math.min(20_000, Math.floor(Number(msg.yourLines) || 0)));
-    const rawHumanScore = Math.max(0, Math.floor(Number(msg.yourScore) || 0));
-    humanSlot.lines = cleanHumanLines;
-    humanSlot.level = Math.floor(cleanHumanLines / 10);
-    humanSlot.score = Math.min(rawHumanScore, computeMaxPlausibleScore(cleanHumanLines));
-
-    const playerMmr = client.user.mmr || 1000;
-    const botProfile = this.store.bot
-      ? this.store.bot.getCalibratedProfile({
-          playerMmr,
-          difficulty: botDifficulty,
-          inputMethod
-        })
-      : calibrateBotProfile(playerMmr, botDifficulty);
-
-    const botId = -1;
-    const sYou = Math.max(0, Math.min(99, Math.floor(Number(msg.series?.you) || 0)));
-    const sOpp = Math.max(0, Math.min(99, Math.floor(Number(msg.series?.opponent) || 0)));
-    room.seriesWins.set(client.user.id, sYou);
-    room.seriesWins.set(botId, sOpp);
-
-    room.botPlayer = new TetrisBotPlayer({
-      seed: room.seed,
-      playerMmr,
-      difficulty: botDifficulty,
-      rules: room.rules,
-      speedScale: this.botSpeedScale,
-      profile: botProfile
-    });
-
-    const cleanBotLines = Math.max(0, Math.min(20_000, Math.floor(Number(msg.botLines) || 0)));
-    const rawBotScore = Math.max(0, Math.floor(Number(msg.botScore) || 0));
-    room.botPlayer.engine.lines = cleanBotLines;
-    room.botPlayer.engine.level = Math.floor(cleanBotLines / 10);
-    room.botPlayer.engine.score = Math.min(rawBotScore, computeMaxPlausibleScore(cleanBotLines));
-    room.botPlayer.notifyHumanScore(humanSlot.score);
-
-    // Restore locked bottom stack rows (skipping top 4 spawn rows so active piece never collides on spawn)
-    if (Array.isArray(msg.botBoard) && msg.botBoard.length === BOARD_HEIGHT) {
-      const validCells = new Set([...PIECE_TYPES, GARBAGE_CELL]);
-      for (let y = 4; y < BOARD_HEIGHT; y++) {
-        const rowStr = String(msg.botBoard[y] || '');
-        const restoredRow = new Array(BOARD_WIDTH).fill(null);
-        let filled = 0;
-        for (let x = 0; x < BOARD_WIDTH; x++) {
-          const ch = rowStr[x];
-          if (validCells.has(ch)) {
-            restoredRow[x] = ch;
-            filled++;
-          }
-        }
-        if (filled < BOARD_WIDTH) {
-          room.botPlayer.engine.board[y] = restoredRow;
-        }
-      }
-    }
-
-    const botBoard = room.botPlayer.engine.serializeBoardCompact();
-    room.players.push({
-      userId: botId,
-      isBot: true,
-      displayName: botProfile.displayName,
-      mmr: botProfile.botMmr,
-      league: null,
-      client: null,
-      score: room.botPlayer.engine.score,
-      lines: room.botPlayer.engine.lines,
-      level: room.botPlayer.engine.level,
-      totalGarbageSent: 0,
-      board: botBoard,
-      toppedOut: false,
-      rematchRequested: true,
-      disconnected: false,
-      disconnectTimer: null
-    });
-
-    sendJson(client.ws, {
-      type: 'match_resume',
-      code: room.code,
-      kind: room.kind,
-      rules: room.rules,
-      status: 'playing',
-      seed: room.seed,
-      series: this._serializeSeries(room, humanSlot, room.players[1]),
-      you: {
-        score: humanSlot.score,
-        lines: humanSlot.lines,
-        level: humanSlot.level,
-        toppedOut: false
-      },
-      opponent: {
-        id: botId,
-        isBot: true,
-        displayName: botProfile.displayName,
-        mmr: botProfile.botMmr,
-        league: null,
-        score: room.botPlayer.engine.score,
-        lines: room.botPlayer.engine.lines,
-        level: room.botPlayer.engine.level,
-        toppedOut: false,
-        board: botBoard
-      }
+    hydrateOrphanBotDuelRoom({
+      room,
+      client,
+      msg,
+      store: this.store,
+      botSpeedScale: this.botSpeedScale,
+      serializeSeriesFn: (r, s, o) => this._serializeSeries(r, s, o)
     });
 
     this._startBotLoopIfNeeded(room);
@@ -939,58 +598,7 @@ export class Matchmaker {
   handleGameOver(client, msg) {
     const found = this._findSlots(client);
     if (!found) {
-      // Room vanished (e.g. server restarted while client was playing): never drop game_over silently!
-      const cleanLines = Math.max(0, Math.min(20_000, Math.floor(Number(msg?.lines) || 0)));
-      const rawScore = Math.max(0, Math.floor(Number(msg?.score) || 0));
-      const yourScore = Math.min(rawScore, computeMaxPlausibleScore(cleanLines));
-      const yourLevel = Math.floor(cleanLines / 10);
-      const oppLines = Math.max(0, Math.min(20_000, Math.floor(Number(msg?.opponentLines) || 0)));
-      const oppScore = Math.min(
-        Math.max(0, Math.floor(Number(msg?.opponentScore) || 0)),
-        computeMaxPlausibleScore(oppLines)
-      );
-      const oppLevel = Math.floor(oppLines / 10);
-
-      let updatedUser = this.store.publicUser(this.store.getUserById(client.user.id));
-      if (yourScore > (updatedUser?.bestScore || 0)) {
-        try {
-          const saved = this.store.submitBestRecord(client.user.id, {
-            score: yourScore,
-            level: yourLevel,
-            lines: cleanLines
-          });
-          if (saved?.user) updatedUser = saved.user;
-        } catch {
-          // ignore
-        }
-      }
-      if (updatedUser) client.user = updatedUser;
-
-      const kind = msg?.kind === 'bot' ? 'bot' : msg?.kind === 'room' ? 'room' : 'ranked';
-      const rules = normalizeDuelRules(msg?.rules);
-      const isKnockoutLoss = rules === 'attack';
-      const youWon = isKnockoutLoss ? false : yourScore > oppScore;
-      const draw = !isKnockoutLoss && yourScore === oppScore;
-
-      sendJson(client.ws, {
-        type: 'match_end',
-        code: null,
-        kind,
-        rules,
-        reason: isKnockoutLoss ? 'knockout' : 'both_topped_out',
-        winnerId: draw ? null : youWon ? client.user.id : -1,
-        youWon,
-        draw,
-        yourScore,
-        yourLines: cleanLines,
-        yourLevel,
-        opponentScore: oppScore,
-        opponentLines: oppLines,
-        opponentLevel: oppLevel,
-        mmrDelta: 0,
-        user: updatedUser,
-        series: { you: youWon ? 1 : 0, opponent: !draw && !youWon ? 1 : 0 }
-      });
+      handleOrphanGameOverFallback(this.store, client, msg);
       return;
     }
 
@@ -1003,8 +611,7 @@ export class Matchmaker {
     if (room.status !== 'playing' && room.status !== 'countdown') return;
     if (self.toppedOut) return;
 
-    // Apply final score/lines only if plausible; otherwise end game with last verified state
-    this._applyValidatedProgress(self, msg);
+    applyValidatedProgress(self, msg);
     self.level = Math.floor(self.lines / 10);
     self.toppedOut = true;
 
@@ -1013,7 +620,6 @@ export class Matchmaker {
       return;
     }
 
-    // Sync final board/score to opponent
     if (opponent.client) {
       sendJson(opponent.client.ws, {
         type: 'opponent_state',
@@ -1025,19 +631,15 @@ export class Matchmaker {
     }
 
     if (!opponent.toppedOut) {
-      // In Attack mode, topping out while opponent is still alive is an immediate knockout loss!
       if (room.rules === 'attack') {
         this._finishMatch(room, opponent.userId, 'knockout');
         return;
       }
-
-      // In Score Race mode: if opponent ALREADY has strictly higher score -> opponent wins immediately!
       if (opponent.score > self.score) {
         this._finishMatch(room, opponent.userId, 'ahead_on_topout');
         return;
       }
 
-      // Otherwise opponent plays on to overtake self.score + 1
       sendJson(self.client?.ws, {
         type: 'waiting_for_opponent',
         yourScore: self.score,
@@ -1053,7 +655,6 @@ export class Matchmaker {
       return;
     }
 
-    // Both players have now topped out -> compare final scores
     let winnerId = null;
     if (self.score > opponent.score) winnerId = self.userId;
     else if (opponent.score > self.score) winnerId = opponent.userId;
@@ -1227,9 +828,8 @@ export class Matchmaker {
     const found = this._findSlots(client);
     if (!found) return;
     const { room, self, opponent } = found;
-    if (self.client !== client) return; // superseded by newer reconnected socket
+    if (self.client !== client) return;
 
-    // Keep waiting private room alive for its 5-minute TTL even when host switches to Telegram
     if (room.status === 'waiting' && room.kind === 'room') {
       self.disconnected = true;
       self.client = null;
@@ -1244,7 +844,6 @@ export class Matchmaker {
       return;
     }
 
-    // In solo Bot Duels, pause bot timer during transient network drops and hold room for up to 5 minutes
     if (room.kind === 'bot' && (room.status === 'playing' || room.status === 'countdown')) {
       self.disconnected = true;
       self.client = null;
@@ -1261,7 +860,6 @@ export class Matchmaker {
       return;
     }
 
-    // During active duel, hold slot open for reconnectGraceMs (15s) instead of instant forfeit
     if ((room.status === 'playing' || room.status === 'countdown') && this.reconnectGraceMs > 0) {
       self.disconnected = true;
       self.client = null;

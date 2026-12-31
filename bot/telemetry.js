@@ -1,4 +1,5 @@
 import { PIECE_TYPES } from '../shared/tetris-core.js';
+import { normalizeDuelRules } from '../shared/utils.js';
 import { countBoardHoles, encodeBoardBinaryRows } from './features.js';
 
 export const MAX_TELEMETRY_SAMPLES = 24;
@@ -16,7 +17,7 @@ export class PlayerTelemetryTracker {
   reset({ mode = 'solo', rules = 'race', defaultInputMethod = 'touch', nowMs = 0 } = {}) {
     this.active = false;
     this.mode = mode;
-    this.rules = rules === 'attack' ? 'attack' : 'race';
+    this.rules = normalizeDuelRules(rules);
     this.touchInputs = 0;
     this.keyboardInputs = 0;
     this.defaultInputMethod = defaultInputMethod === 'keyboard' ? 'keyboard' : 'touch';

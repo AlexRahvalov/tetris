@@ -1,10 +1,6 @@
 import { computeMaxPlausibleScore } from '../shared/tetris-core.js';
-import {
-  DEFAULT_HEURISTIC_WEIGHTS,
-  WEIGHT_BOUNDS,
-  WEIGHT_KEYS,
-  sanitizeWeights
-} from './features.js';
+import { formatBotDifficultyLabel, safeJsonParse } from '../shared/utils.js';
+import { DEFAULT_HEURISTIC_WEIGHTS, sanitizeWeights } from './features.js';
 import {
   BOT_DIFFICULTIES,
   MMR_BUCKETS,
@@ -21,121 +17,23 @@ import {
 import { MIN_TELEMETRY_PIECES } from './telemetry.js';
 import {
   createInitialNeuralModel,
-  inspectNeuralInsights,
   sanitizeNeuralModel,
   trainNeuralOnBotDuel,
   trainNeuralOnHumanGame
 } from './neural.js';
+import {
+  composeBucketLearnedContext,
+  createEmptyTierDuelStats,
+  getBucketMeta,
+  normalizeDuelStatsMap,
+  summarizeTierDuelStats
+} from './store/context-builder.js';
+import {
+  buildDetailedEvolutionReport,
+  buildLearningSummary
+} from './store/evolution-report.js';
 
 const MAX_EVENTS_PER_BUCKET = 240;
-const DIFF_KEYS = [BOT_DIFFICULTIES.EASY, BOT_DIFFICULTIES.MATCH, BOT_DIFFICULTIES.MASTER];
-
-function safeJsonParse(raw, fallback) {
-  if (!raw || typeof raw !== 'string') return fallback;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return fallback;
-  }
-}
-
-function getBucketMeta(bucketId) {
-  return MMR_BUCKETS.find((b) => b.id === bucketId) || MMR_BUCKETS[1];
-}
-
-/**
- * Smoothly blends device-specific behavior (keyboard vs touch) with the bucket's overall behavior
- * so a tiny 3-4 game sub-sample doesn't cause an abrupt quality cliff before reaching 10+ games.
- */
-function resolveBlendedInputBehavior(behaviorGroup, inputMethod = null) {
-  const overall = behaviorGroup?.overall || null;
-  if (inputMethod !== 'keyboard' && inputMethod !== 'touch') {
-    return overall;
-  }
-  const sub = behaviorGroup?.[inputMethod] || null;
-  if (!sub || (sub.games || 0) < 2) {
-    return overall || sub;
-  }
-  if (!overall || (sub.games || 0) >= 10) {
-    return sub;
-  }
-  const share = Math.max(0, Math.min(1, ((sub.games || 0) - 1) / 9));
-  const mix = (a, b) => a * (1 - share) + b * share;
-  return {
-    ...overall,
-    games: sub.games,
-    pieces: sub.pieces,
-    thinkMs: Math.round(mix(overall.thinkMs ?? sub.thinkMs, sub.thinkMs ?? overall.thinkMs)),
-    stepMs: Math.round(mix(overall.stepMs ?? sub.stepMs, sub.stepMs ?? overall.stepMs)),
-    hardDropRate: Number(
-      mix(overall.hardDropRate ?? 0.45, sub.hardDropRate ?? 0.45).toFixed(4)
-    ),
-    softDropRate: Number(
-      mix(overall.softDropRate ?? 0.35, sub.softDropRate ?? 0.35).toFixed(4)
-    ),
-    holdRate: Number(mix(overall.holdRate ?? 0.15, sub.holdRate ?? 0.15).toFixed(4)),
-    mistakeRate: Number(
-      mix(overall.mistakeRate ?? 0.16, sub.mistakeRate ?? 0.16).toFixed(4)
-    ),
-    tetrisRate: Number(
-      mix(overall.tetrisRate ?? 0.15, sub.tetrisRate ?? 0.15).toFixed(4)
-    )
-  };
-}
-
-function createEmptyTierDuelStats() {
-  return {
-    botWins: 0,
-    humanWins: 0,
-    draws: 0,
-    totalBotScore: 0,
-    totalHumanScore: 0,
-    scoredGames: 0
-  };
-}
-
-function normalizeDuelStatsMap(raw, legacyMatchBotWins = 0, legacyMatchHumanWins = 0) {
-  const out = {};
-  for (const k of DIFF_KEYS) {
-    const src = raw?.[k] || {};
-    out[k] = {
-      botWins: Math.max(0, Math.floor(Number(src.botWins) || 0)),
-      humanWins: Math.max(0, Math.floor(Number(src.humanWins) || 0)),
-      draws: Math.max(0, Math.floor(Number(src.draws) || 0)),
-      totalBotScore: Math.max(0, Math.floor(Number(src.totalBotScore) || 0)),
-      totalHumanScore: Math.max(0, Math.floor(Number(src.totalHumanScore) || 0)),
-      scoredGames: Math.max(0, Math.floor(Number(src.scoredGames) || 0))
-    };
-  }
-  // Preserve pre-existing match win/loss counts when upgrading from v0.3.1-dev.1..3
-  if (
-    out.match.botWins === 0 &&
-    out.match.humanWins === 0 &&
-    (legacyMatchBotWins > 0 || legacyMatchHumanWins > 0)
-  ) {
-    out.match.botWins = legacyMatchBotWins;
-    out.match.humanWins = legacyMatchHumanWins;
-  }
-  return out;
-}
-
-function summarizeTierDuelStats(tierObj) {
-  const botWins = tierObj?.botWins || 0;
-  const humanWins = tierObj?.humanWins || 0;
-  const draws = tierObj?.draws || 0;
-  const games = botWins + humanWins + draws;
-  const decisive = botWins + humanWins;
-  const scored = tierObj?.scoredGames || 0;
-  return {
-    games,
-    botWins,
-    humanWins,
-    draws,
-    humanWinRate: decisive > 0 ? Math.round((humanWins / decisive) * 100) : null,
-    avgHumanScore: scored > 0 ? Math.round((tierObj.totalHumanScore || 0) / scored) : null,
-    avgBotScore: scored > 0 ? Math.round((tierObj.totalBotScore || 0) / scored) : null
-  };
-}
 
 /**
  * SQLite persistence, evolution timeline & continuous self-learning store for the standalone `bot/` module.
@@ -340,178 +238,14 @@ export function createBotRepository(db) {
     );
   }
 
-  /**
-   * Computes a global warm prior across all populated buckets so neighboring cold buckets
-   * inherit real mobile drop habits & tactical weights without a cliff at 1150 / 1350 MMR.
-   */
-  function buildGlobalWarmPrior(inputMethod = null) {
-    let totalGames = 0;
-    let totalPieces = 0;
-    let totalMoves = 0;
-    let weightedAnchorMmr = 0;
-
-    const behAccum = {
-      thinkMs: 0,
-      stepMs: 0,
-      hardDropRate: 0,
-      softDropRate: 0,
-      holdRate: 0,
-      mistakeRate: 0,
-      tetrisRate: 0
-    };
-    let behWeightSum = 0;
-
-    const weightAccum = {};
-    for (const k of WEIGHT_KEYS) weightAccum[k] = 0;
-    let moveWeightSum = 0;
-
-    for (const meta of MMR_BUCKETS) {
-      const st = readBucketState(meta.id);
-      if (st.sampleGames <= 0 && st.sampleMoves <= 0) continue;
-
-      totalGames += st.sampleGames;
-      totalPieces += st.samplePieces;
-      totalMoves += st.sampleMoves;
-
-      const beh = resolveBlendedInputBehavior(st.behavior, inputMethod);
-
-      if (beh && st.samplePieces > 0) {
-        const w = st.samplePieces;
-        behWeightSum += w;
-        weightedAnchorMmr += w * meta.centerMmr;
-        behAccum.thinkMs += w * (beh.thinkMs || 600);
-        behAccum.stepMs += w * (beh.stepMs || 235);
-        behAccum.hardDropRate += w * (beh.hardDropRate ?? 0.45);
-        behAccum.softDropRate += w * (beh.softDropRate ?? 0.35);
-        behAccum.holdRate += w * (beh.holdRate ?? 0.15);
-        behAccum.mistakeRate += w * (beh.mistakeRate ?? 0.16);
-        behAccum.tetrisRate += w * (beh.tetrisRate ?? 0.15);
-      }
-
-      if (st.sampleMoves > 0) {
-        const mw = st.sampleMoves;
-        moveWeightSum += mw;
-        for (const k of WEIGHT_KEYS) {
-          weightAccum[k] += mw * st.weights[k];
-        }
-      }
-    }
-
-    if (behWeightSum <= 0 && moveWeightSum <= 0) {
-      return null;
-    }
-
-    const warmBehavior =
-      behWeightSum > 0
-        ? {
-            thinkMs: Math.round(behAccum.thinkMs / behWeightSum),
-            stepMs: Math.round(behAccum.stepMs / behWeightSum),
-            hardDropRate: Number((behAccum.hardDropRate / behWeightSum).toFixed(4)),
-            softDropRate: Number((behAccum.softDropRate / behWeightSum).toFixed(4)),
-            holdRate: Number((behAccum.holdRate / behWeightSum).toFixed(4)),
-            mistakeRate: Number((behAccum.mistakeRate / behWeightSum).toFixed(4)),
-            tetrisRate: Number((behAccum.tetrisRate / behWeightSum).toFixed(4))
-          }
-        : null;
-
-    const warmWeights = { ...DEFAULT_HEURISTIC_WEIGHTS };
-    if (moveWeightSum > 0) {
-      for (const k of WEIGHT_KEYS) {
-        warmWeights[k] = Number((weightAccum[k] / moveWeightSum).toFixed(5));
-      }
-    }
-
-    return {
-      totalGames,
-      totalPieces,
-      totalMoves,
-      anchorMmr: behWeightSum > 0 ? Math.round(weightedAnchorMmr / behWeightSum) : 1020,
-      warmAlpha: Math.max(0, Math.min(0.42, totalGames / (totalGames + 40))),
-      warmWeightAlpha: Math.max(0, Math.min(0.48, totalMoves / (totalMoves + 240))),
-      behavior: warmBehavior,
-      weights: warmWeights
-    };
-  }
-
   function buildContextForState(state, tier, inputMethod = null) {
-    const meta = getBucketMeta(state.bucket);
-    const localBeh = resolveBlendedInputBehavior(state.behavior, inputMethod);
-    const neuralModel = readNeuralModel();
-
-    const winrateOffsetMmr =
-      tier === BOT_DIFFICULTIES.MATCH
-        ? computeWinrateSkillOffset(state.botWins, state.humanWins)
-        : 0;
-
-    // If local bucket is cold (< 10 games), borrow warm prior from neighboring/global human games
-    if (state.sampleGames < 10) {
-      const globalWarm = buildGlobalWarmPrior(inputMethod);
-      if (globalWarm && globalWarm.totalGames > state.sampleGames) {
-        const localShare = state.sampleGames / 10;
-        const blendedBeh =
-          localBeh && globalWarm.behavior
-            ? {
-                thinkMs: Math.round(
-                  globalWarm.behavior.thinkMs * (1 - localShare) + localBeh.thinkMs * localShare
-                ),
-                stepMs: Math.round(
-                  globalWarm.behavior.stepMs * (1 - localShare) + localBeh.stepMs * localShare
-                ),
-                hardDropRate:
-                  globalWarm.behavior.hardDropRate * (1 - localShare) +
-                  localBeh.hardDropRate * localShare,
-                softDropRate:
-                  globalWarm.behavior.softDropRate * (1 - localShare) +
-                  localBeh.softDropRate * localShare,
-                holdRate:
-                  globalWarm.behavior.holdRate * (1 - localShare) + localBeh.holdRate * localShare,
-                mistakeRate:
-                  globalWarm.behavior.mistakeRate * (1 - localShare) +
-                  localBeh.mistakeRate * localShare,
-                tetrisRate:
-                  (globalWarm.behavior.tetrisRate ?? 0.15) * (1 - localShare) +
-                  (localBeh.tetrisRate ?? 0.15) * localShare
-              }
-            : localBeh || globalWarm.behavior;
-
-        const blendedAnchor = Math.round(
-          globalWarm.anchorMmr * (1 - localShare) + meta.centerMmr * localShare
-        );
-        const useWeights = state.sampleMoves >= 40 ? state.weights : globalWarm.weights;
-
-        return {
-          bucket: state.bucket,
-          anchorMmr: blendedAnchor,
-          sampleGames: state.sampleGames,
-          samplePieces: state.samplePieces,
-          sampleMoves: state.sampleMoves,
-          warmAlpha: globalWarm.warmAlpha,
-          warmWeightAlpha: globalWarm.warmWeightAlpha,
-          botWins: state.botWins,
-          humanWins: state.humanWins,
-          winrateOffsetMmr,
-          behavior: blendedBeh,
-          weights: useWeights,
-          neuralModel
-        };
-      }
-    }
-
-    return {
-      bucket: state.bucket,
-      anchorMmr: meta.centerMmr,
-      sampleGames: state.sampleGames,
-      samplePieces: state.samplePieces,
-      sampleMoves: state.sampleMoves,
-      warmAlpha: 0,
-      warmWeightAlpha: 0,
-      botWins: state.botWins,
-      humanWins: state.humanWins,
-      winrateOffsetMmr,
-      behavior: localBeh,
-      weights: state.weights,
-      neuralModel
-    };
+    return composeBucketLearnedContext({
+      state,
+      tier,
+      inputMethod,
+      readBucketState,
+      neuralModel: readNeuralModel()
+    });
   }
 
   function buildCalibratedForState(state, inputMethod = null) {
@@ -548,7 +282,6 @@ export function createBotRepository(db) {
     pruneBucketEventsStmt.run(state.bucket, state.bucket, MAX_EVENTS_PER_BUCKET);
   }
 
-  // Seed baseline & current snapshot for any pre-existing bucket rows upgraded from earlier schema
   if (canWrite) {
     for (const row of selectAllStmt.all()) {
       const cnt = db
@@ -608,7 +341,6 @@ export function createBotRepository(db) {
       throw new Error('Некорректные показатели очков и линий в телеметрии');
     }
 
-    // Filter out instant 0-line restarts and Hard-Drop suicide throws so they never pollute behavioral or weight profiles
     const obsHd = Number(payload.hardDropRate) || 0;
     const obsPieceMs = Number(payload.avgPieceMs) || 2000;
     if (
@@ -618,7 +350,6 @@ export function createBotRepository(db) {
       return { ok: false, skipped: true, reason: 'throwaway_zero_line' };
     }
 
-    // Prevent experienced players who temporarily dropped below 950 MMR from skewing the <950 Novice bucket
     let effectiveTelemetryMmr = Number(userMmr) || 1000;
     if (
       effectiveTelemetryMmr < 950 &&
@@ -677,7 +408,6 @@ export function createBotRepository(db) {
 
     writeBucketState(state, now);
 
-    // Performance-aware tactical routing: high-skill runs (55+ / 80+ lines) also share tactical board weights with upper tiers!
     if (fitRes.acceptedSamples > 0 && Array.isArray(payload.samples) && payload.samples.length > 0) {
       const targetUpperBuckets = [];
       if ((lines >= 55 || score >= 45_000) && bucketId !== 'advanced' && bucketId !== 'master') {
@@ -699,7 +429,6 @@ export function createBotRepository(db) {
       }
     }
 
-    // Layer 4: Outcome-driven Value Neural Network training on real human trajectories
     let neuralTrainedSteps = 0;
     if (lines >= 2 && piecesPlaced >= 12 && Array.isArray(payload.samples) && payload.samples.length > 0) {
       const curNeural = readNeuralModel();
@@ -739,8 +468,7 @@ export function createBotRepository(db) {
   }
 
   /**
-   * Records a finished Bot vs Human match outcome across all difficulties,
-   * auto-calibrates 'match' («Мой уровень») toward 50% winrate, and runs RL self-learning on the bot's own duel trajectory!
+   * Records a finished Bot vs Human match outcome across all difficulties and runs RL self-learning.
    */
   function recordBotMatchOutcome({
     playerMmr = 1000,
@@ -779,7 +507,6 @@ export function createBotRepository(db) {
     }
     state.duelStats[tier] = tierStats;
 
-    // Only 'match' («Мой уровень») shifts winrateOffsetMmr
     if (tier === BOT_DIFFICULTIES.MATCH && !draw) {
       if (botWon) state.botWins += 1;
       else state.humanWins += 1;
@@ -788,7 +515,6 @@ export function createBotRepository(db) {
     const now = Date.now();
     writeBucketState(state, now);
 
-    // Layer 4B: True Reinforcement Learning on the bot's own real duel trajectory!
     let rlTrainedSteps = 0;
     let rlEpisodeReward = null;
     if (botTrajectory && Array.isArray(botTrajectory.steps) && botTrajectory.steps.length >= 3) {
@@ -815,12 +541,7 @@ export function createBotRepository(db) {
     }
 
     const offset = computeWinrateSkillOffset(state.botWins, state.humanWins);
-    const tierLabel =
-      tier === BOT_DIFFICULTIES.EASY
-        ? 'Лёгкий'
-        : tier === BOT_DIFFICULTIES.MASTER
-          ? 'Мастер'
-          : 'Мой уровень';
+    const tierLabel = formatBotDifficultyLabel(tier);
     const scoreNote =
       Number.isFinite(Number(humanScore)) && Number.isFinite(Number(botScore))
         ? ` (${Math.floor(Number(humanScore))} : ${Math.floor(Number(botScore))})`
@@ -849,9 +570,6 @@ export function createBotRepository(db) {
     };
   }
 
-  /**
-   * Resolves learned behavioral + heuristic context for calibrating a new TetrisBotPlayer.
-   */
   function getLearnedContext({ playerMmr = 1000, difficulty = 'match', inputMethod = null } = {}) {
     const tier = normalizeBotDifficulty(difficulty);
     const targetMmr =
@@ -876,260 +594,19 @@ export function createBotRepository(db) {
   }
 
   function getLearningSummary() {
-    let totalGamesLearned = 0;
-    let totalPiecesLearned = 0;
-    let totalMoveSamples = 0;
-    let totalBotDuels = 0;
-
-    const buckets = MMR_BUCKETS.map((meta) => {
-      const state = readBucketState(meta.id);
-      totalGamesLearned += state.sampleGames;
-      totalPiecesLearned += state.samplePieces;
-      totalMoveSamples += state.sampleMoves;
-
-      let bucketDuels = 0;
-      for (const k of DIFF_KEYS) {
-        const ds = state.duelStats[k];
-        bucketDuels += (ds?.botWins || 0) + (ds?.humanWins || 0) + (ds?.draws || 0);
-      }
-      totalBotDuels += bucketDuels;
-
-      const matchDecisive = state.botWins + state.humanWins;
-      return {
-        id: meta.id,
-        label: meta.label,
-        sampleGames: state.sampleGames,
-        samplePieces: state.samplePieces,
-        sampleMoves: state.sampleMoves,
-        botDuels: bucketDuels,
-        matchDuels: matchDecisive,
-        humanWinRate:
-          matchDecisive > 0 ? Math.round((state.humanWins / matchDecisive) * 100) : null,
-        winrateOffsetMmr: computeWinrateSkillOffset(state.botWins, state.humanWins),
-        behavior: state.behavior.overall
-      };
-    });
-
-    const neural = readNeuralModel();
-    return {
-      totalGamesLearned,
-      totalPiecesLearned,
-      totalMoveSamples,
-      totalBotDuels,
-      neuralEpisodes: (neural.humanEpisodes || 0) + (neural.botDuelEpisodes || 0),
-      neuralSteps: neural.gradientSteps || 0,
-      buckets
-    };
+    return buildLearningSummary({ readBucketState, readNeuralModel });
   }
 
-  /**
-   * Returns full evolution observatory analytics for the Web Admin Panel (baseline vs learned + timeline charts + per-difficulty duels).
-   */
   function getDetailedEvolution() {
-    let totalGamesLearned = 0;
-    let totalPiecesLearned = 0;
-    let totalMoveSamples = 0;
-    let totalMatchBotWins = 0;
-    let totalMatchHumanWins = 0;
-
-    const globalTiers = {
-      easy: createEmptyTierDuelStats(),
-      match: createEmptyTierDuelStats(),
-      master: createEmptyTierDuelStats()
-    };
-
-    const buckets = MMR_BUCKETS.map((meta) => {
-      const state = readBucketState(meta.id);
-      totalGamesLearned += state.sampleGames;
-      totalPiecesLearned += state.samplePieces;
-      totalMoveSamples += state.sampleMoves;
-      totalMatchBotWins += state.botWins;
-      totalMatchHumanWins += state.humanWins;
-
-      const bucketDuelsByDiff = {};
-      let bucketTotalDuels = 0;
-      for (const k of DIFF_KEYS) {
-        const src = state.duelStats[k] || createEmptyTierDuelStats();
-        globalTiers[k].botWins += src.botWins;
-        globalTiers[k].humanWins += src.humanWins;
-        globalTiers[k].draws += src.draws;
-        globalTiers[k].totalBotScore += src.totalBotScore;
-        globalTiers[k].totalHumanScore += src.totalHumanScore;
-        globalTiers[k].scoredGames += src.scoredGames;
-
-        const sum = summarizeTierDuelStats(src);
-        bucketDuelsByDiff[k] = sum;
-        bucketTotalDuels += sum.games;
-      }
-
-      const priorProfile = buildPriorBotProfile(
-        meta.centerMmr,
-        BOT_DIFFICULTIES.MATCH,
-        meta.centerMmr
-      );
-      const calibratedProfile = buildCalibratedForState(state, null);
-      const matchDecisive = state.botWins + state.humanWins;
-      const localWeightAlpha = Math.max(
-        0,
-        Math.min(0.85, state.sampleMoves / (state.sampleMoves + 120))
-      );
-      const ctx = buildContextForState(state, BOT_DIFFICULTIES.MATCH, null);
-      const weightAlpha = Number(
-        Math.max(localWeightAlpha, ctx.warmWeightAlpha || 0).toFixed(3)
-      );
-
-      let historyRows = [];
-      try {
-        historyRows = db
-          .prepare(
-            `SELECT id, event_type, input_method, sample_games, sample_pieces, sample_moves,
-                    bot_wins, human_wins, winrate_offset_mmr, learned_alpha,
-                    think_ms, step_ms, hard_drop_rate, mistake_rate, note, created_at
-             FROM bot_learning_events
-             WHERE bucket = ?
-             ORDER BY id DESC
-             LIMIT 80`
-          )
-          .all(meta.id)
-          .reverse();
-      } catch {
-        historyRows = [];
-      }
-
-      const history = historyRows.map((ev) => {
-        const evDuels = (ev.bot_wins || 0) + (ev.human_wins || 0);
-        return {
-          id: ev.id,
-          eventType: ev.event_type,
-          inputMethod: ev.input_method || null,
-          sampleGames: ev.sample_games,
-          samplePieces: ev.sample_pieces,
-          sampleMoves: ev.sample_moves,
-          botWins: ev.bot_wins,
-          humanWins: ev.human_wins,
-          humanWinRate: evDuels > 0 ? Math.round((ev.human_wins / evDuels) * 100) : 50,
-          winrateOffsetMmr: ev.winrate_offset_mmr,
-          learnedAlpha: ev.learned_alpha,
-          thinkMs: ev.think_ms,
-          stepMs: ev.step_ms,
-          hardDropRate: ev.hard_drop_rate,
-          mistakeRate: ev.mistake_rate,
-          note: ev.note || '',
-          createdAt: ev.created_at
-        };
-      });
-
-      return {
-        id: meta.id,
-        label: meta.label,
-        centerMmr: meta.centerMmr,
-        sampleGames: state.sampleGames,
-        samplePieces: state.samplePieces,
-        sampleMoves: state.sampleMoves,
-        botWins: state.botWins,
-        humanWins: state.humanWins,
-        botDuels: bucketTotalDuels,
-        matchDuels: matchDecisive,
-        duelsByDifficulty: bucketDuelsByDiff,
-        humanWinRate:
-          matchDecisive > 0 ? Math.round((state.humanWins / matchDecisive) * 100) : null,
-        winrateOffsetMmr: calibratedProfile.winrateOffsetMmr,
-        learnedAlpha: calibratedProfile.learnedAlpha,
-        warmBorrowed: Boolean(calibratedProfile.warmBorrowed),
-        weightAlpha,
-        lookaheadBranches: calibratedProfile.lookaheadBranches || 0,
-        updatedAt: state.updatedAt,
-        prior: {
-          thinkMs: priorProfile.thinkMs,
-          stepMs: priorProfile.stepMs,
-          hardDropRate: priorProfile.hardDropRate,
-          softDropRate: priorProfile.softDropRate,
-          holdRate: priorProfile.holdRate,
-          mistakeRate: priorProfile.mistakeRate
-        },
-        calibrated: {
-          effectiveMmr: calibratedProfile.effectiveMmr,
-          thinkMs: calibratedProfile.thinkMs,
-          stepMs: calibratedProfile.stepMs,
-          hardDropRate: calibratedProfile.hardDropRate,
-          softDropRate: calibratedProfile.softDropRate,
-          holdRate: calibratedProfile.holdRate,
-          mistakeRate: calibratedProfile.mistakeRate
-        },
-        rawBehavior: state.behavior,
-        rawWeights: state.weights,
-        blendedWeights: calibratedProfile.weights,
-        history
-      };
+    return buildDetailedEvolutionReport({
+      db,
+      readBucketState,
+      readNeuralModel,
+      buildContextForState,
+      buildCalibratedForState
     });
-
-    let recentEvents = [];
-    try {
-      recentEvents = db
-        .prepare(
-          `SELECT id, bucket, event_type, input_method, sample_games, sample_pieces,
-                  bot_wins, human_wins, winrate_offset_mmr, learned_alpha,
-                  think_ms, hard_drop_rate, note, created_at
-           FROM bot_learning_events
-           ORDER BY id DESC
-           LIMIT 30`
-        )
-        .all()
-        .map((ev) => ({
-          id: ev.id,
-          bucket: ev.bucket,
-          bucketLabel: getBucketMeta(ev.bucket).label,
-          eventType: ev.event_type,
-          inputMethod: ev.input_method || null,
-          sampleGames: ev.sample_games,
-          samplePieces: ev.sample_pieces,
-          botWins: ev.bot_wins,
-          humanWins: ev.human_wins,
-          winrateOffsetMmr: ev.winrate_offset_mmr,
-          learnedAlpha: ev.learned_alpha,
-          thinkMs: ev.think_ms,
-          hardDropRate: ev.hard_drop_rate,
-          note: ev.note || '',
-          createdAt: ev.created_at
-        }));
-    } catch {
-      recentEvents = [];
-    }
-
-    const duelsByDifficulty = {
-      easy: summarizeTierDuelStats(globalTiers.easy),
-      match: summarizeTierDuelStats(globalTiers.match),
-      master: summarizeTierDuelStats(globalTiers.master)
-    };
-    const totalBotDuels =
-      duelsByDifficulty.easy.games +
-      duelsByDifficulty.match.games +
-      duelsByDifficulty.master.games;
-    const matchDecisiveTotal = totalMatchBotWins + totalMatchHumanWins;
-
-    return {
-      totalGamesLearned,
-      totalPiecesLearned,
-      totalMoveSamples,
-      totalBotDuels,
-      totalBotWins: totalMatchBotWins,
-      totalHumanWins: totalMatchHumanWins,
-      overallHumanWinRate:
-        matchDecisiveTotal > 0
-          ? Math.round((totalMatchHumanWins / matchDecisiveTotal) * 100)
-          : null,
-      duelsByDifficulty,
-      neural: inspectNeuralInsights(readNeuralModel()),
-      defaultWeights: { ...DEFAULT_HEURISTIC_WEIGHTS },
-      weightBounds: { ...WEIGHT_BOUNDS },
-      buckets,
-      recentEvents
-    };
   }
 
-  /**
-   * Resets learned bot profile(s) back to clean baseline priors.
-   */
   function resetLearning(bucketId = null) {
     if (!canWrite) throw new Error('База открыта только для чтения');
     if (bucketId === 'neural') {

@@ -14,6 +14,17 @@ import {
   fetchFreshGitHubReleases,
   selectBestRelease
 } from '../shared/updater-core.js';
+import { registerAdminRoutes } from './routes/admin-routes.js';
+import {
+  buildTelegramBotMessageResponse,
+  startTelegramBotPolling
+} from './bots/telegram-bot.js';
+import {
+  buildVibeBotMessageResponse,
+  configureVibeBot
+} from './bots/vibe-bot.js';
+
+export { buildTelegramBotMessageResponse, buildVibeBotMessageResponse };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -109,9 +120,7 @@ export function createAppServer(options = {}) {
   // --- Android App Links Verification (/.well-known/assetlinks.json) ---
   app.get('/.well-known/assetlinks.json', (req, res) => {
     if (process.env.NODE_ENV === 'production') {
-      console.log(
-        `[assetlinks.json] ${req.ip} ua="${req.headers['user-agent'] || ''}"`
-      );
+      console.log(`[assetlinks.json] ${req.ip} ua="${req.headers['user-agent'] || ''}"`);
     }
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=3600');
@@ -156,7 +165,7 @@ export function createAppServer(options = {}) {
     });
   });
 
-  // --- App Update Resolver (Always resolves directly to the single newest SemVer release) ---
+  // --- App Update Resolver ---
   app.get('/api/updates/check', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
@@ -239,108 +248,7 @@ export function createAppServer(options = {}) {
   });
 
   // --- [VIBE AUTH TEMPORARILY COMMENTED OUT] Vibe (invibe.world) Mini App & Bot Auth ---
-  /*
-  app.post('/api/auth/vibe/webapp', (req, res) => {
-    if (!vibeBotToken) {
-      return res.status(503).json({ error: 'Vibe-бот не настроен на сервере' });
-    }
-    const vibeUser = verifyTelegramWebAppInitData(req.body?.initData, vibeBotToken);
-    if (!vibeUser) {
-      return res.status(401).json({ error: 'Неверная подпись Vibe Mini App' });
-    }
-    const user = store.upsertVibeUser(vibeUser);
-    const token = store.createSession(user.id);
-    res.json({ user: store.publicUser(user), token });
-  });
-
-  app.post('/api/auth/vibe/start', (_req, res) => {
-    if (!vibeBotToken || !vibeBotUsername) {
-      return res.status(503).json({ error: 'Vibe-бот не настроен на сервере' });
-    }
-    const { code, expiresAt } = store.createVibeAuthCode();
-    const command = `auth_${code}`;
-    const slug = encodeURIComponent(vibeAppShortName || 'tetris');
-    const profileUrl = `https://invibe.world/profile/${encodeURIComponent(vibeBotUsername)}`;
-    const appUrl = `https://invibe.world/apps/${slug}`;
-    const directLoginUrl = vibeAppListed
-      ? `${appUrl}?startapp=login_${encodeURIComponent(code)}`
-      : profileUrl;
-    res.json({
-      code,
-      command,
-      botUsername: vibeBotUsername,
-      profileUrl,
-      appUrl,
-      vibeAppListed,
-      directLoginUrl,
-      expiresAt
-    });
-  });
-
-  app.post('/api/auth/vibe/approve-webapp', (req, res) => {
-    if (!vibeBotToken) {
-      return res.status(503).json({ error: 'Vibe-бот не настроен на сервере' });
-    }
-    const vibeUser = verifyTelegramWebAppInitData(req.body?.initData, vibeBotToken);
-    if (!vibeUser) {
-      return res.status(401).json({ error: 'Неверная подпись Vibe Mini App' });
-    }
-    const code = String(req.body?.code || '').trim();
-    const approved = code ? store.approveVibeAuthCode(code, vibeUser) : false;
-    const user = store.upsertVibeUser(vibeUser);
-    const token = store.createSession(user.id);
-    res.json({ ok: true, approved, user: store.publicUser(user), token });
-  });
-
-  app.get('/api/auth/vibe/poll', (req, res) => {
-    const code = String(req.query.code || '').trim();
-    if (!code) return res.status(400).json({ error: 'Отсутствует код авторизации Vibe' });
-    res.json(store.pollVibeAuthCode(code));
-  });
-
-  app.post('/api/webhook/vibe/:secret', async (req, res) => {
-    if (!vibeBotToken || !vibeWebhookSecret) {
-      return res.status(503).json({ ok: false });
-    }
-    const provided = String(req.params.secret || '');
-    if (
-      provided.length !== vibeWebhookSecret.length ||
-      !crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(vibeWebhookSecret))
-    ) {
-      return res.status(403).json({ ok: false });
-    }
-
-    const update = req.body || {};
-    const msg = update.message || update.edited_message || null;
-    res.json({ ok: true });
-
-    if (!msg || !msg.text || !msg.from) return;
-    const chatId = msg.chat?.id ?? msg.from.id;
-    if (!chatId) return;
-
-    const reply = buildVibeBotMessageResponse({
-      text: msg.text,
-      from: msg.from,
-      store,
-      publicOrigin,
-      vibeAppShortName: vibeAppShortName || 'tetris'
-    });
-    if (reply && options.disableExternalVibeFetch !== true) {
-      try {
-        await fetch(`https://invibe.world/api/bot/tg/bot${vibeBotToken}/sendMessage`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chat_id: String(chatId),
-            ...reply
-          })
-        });
-      } catch (err) {
-        console.warn('Vibe webhook sendMessage warning:', err.message);
-      }
-    }
-  });
-  */
+  // Handlers reside in `server/bots/vibe-bot.js` until re-enabled.
 
   // --- Global Leaderboards ---
   app.post('/api/leaderboard/records', (req, res) => {
@@ -405,93 +313,7 @@ export function createAppServer(options = {}) {
   });
 
   // --- Admin Panel Management & Bot Observatory API ---
-  app.get('/api/admin/overview', (req, res) => {
-    const admin = requireAdmin(req, res);
-    if (!admin) return;
-    const dbOverview = store.getAdminOverviewData();
-    res.json({
-      ...dbOverview,
-      live: matchmaker.getLiveSnapshot(),
-      bot: store.bot.getDetailedEvolution()
-    });
-  });
-
-  app.patch('/api/admin/users/:id', (req, res) => {
-    const admin = requireAdmin(req, res);
-    if (!admin) return;
-    try {
-      const targetId = Math.floor(Number(req.params.id) || 0);
-      const updated = store.adminUpdateUser(targetId, req.body || {}, admin.id);
-      if (req.body?.isBanned === true) {
-        matchmaker.kickUser(targetId, 'Ваш аккаунт заблокирован администратором');
-      }
-      res.json({ user: updated });
-    } catch (err) {
-      res.status(400).json({ error: err.message || 'Ошибка обновления игрока' });
-    }
-  });
-
-  app.post('/api/admin/users/:id/reset-competitive', (req, res) => {
-    const admin = requireAdmin(req, res);
-    if (!admin) return;
-    try {
-      const targetId = Math.floor(Number(req.params.id) || 0);
-      const result = store.adminResetUserCompetitive(targetId);
-      res.json(result);
-    } catch (err) {
-      res.status(400).json({ error: err.message || 'Ошибка сброса рейтинга игрока' });
-    }
-  });
-
-  app.post('/api/admin/users/:id/reset-record', (req, res) => {
-    const admin = requireAdmin(req, res);
-    if (!admin) return;
-    try {
-      const targetId = Math.floor(Number(req.params.id) || 0);
-      const user = store.adminResetUserRecord(targetId);
-      res.json({ user });
-    } catch (err) {
-      res.status(400).json({ error: err.message || 'Ошибка обнуления рекорда' });
-    }
-  });
-
-  app.delete('/api/admin/users/:id', (req, res) => {
-    const admin = requireAdmin(req, res);
-    if (!admin) return;
-    try {
-      const targetId = Math.floor(Number(req.params.id) || 0);
-      matchmaker.kickUser(targetId, 'Аккаунт удалён администратором');
-      const result = store.adminDeleteUser(targetId, admin.id);
-      res.json(result);
-    } catch (err) {
-      res.status(400).json({ error: err.message || 'Ошибка удаления игрока' });
-    }
-  });
-
-  app.post('/api/admin/reset-all-competitive', (req, res) => {
-    const admin = requireAdmin(req, res);
-    if (!admin) return;
-    try {
-      const result = store.adminResetAllCompetitive();
-      res.json(result);
-    } catch (err) {
-      res.status(400).json({ error: err.message || 'Ошибка глобального сброса сезона' });
-    }
-  });
-
-  app.post('/api/admin/bot/reset', (req, res) => {
-    const admin = requireAdmin(req, res);
-    if (!admin) return;
-    try {
-      const result = store.bot.resetLearning(req.body?.bucket || null);
-      res.json({
-        ...result,
-        bot: store.bot.getDetailedEvolution()
-      });
-    } catch (err) {
-      res.status(400).json({ error: err.message || 'Ошибка сброса обучения бота' });
-    }
-  });
+  registerAdminRoutes(app, { store, matchmaker, requireAdmin });
 
   // --- Serve Built Web Client ---
   const clientDist = path.resolve(__dirname, '../client/dist');
@@ -607,291 +429,9 @@ export function createAppServer(options = {}) {
     store,
     matchmaker,
     vibeWebhookSecret,
+    vibeAppListed,
     setVibeAppShortName
   };
-}
-
-export function buildVibeBotMessageResponse({
-  text,
-  from,
-  store,
-  publicOrigin,
-  vibeAppShortName = 'tetris'
-}) {
-  const cleanText = String(text || '').trim();
-  const vibeAppUrl = `https://invibe.world/apps/${encodeURIComponent(vibeAppShortName)}`;
-
-  // 1. External app / browser login approval: "/start auth_<code>" or bare "auth_<code>"
-  const authMatch = cleanText.match(/^(?:\/start\s+)?auth_([a-f0-9]{6,32})$/i);
-  if (authMatch) {
-    const code = authMatch[1];
-    const ok = store.approveVibeAuthCode(code, from);
-    const replyText = ok
-      ? '✅ Вход в «Тетрис» через Vibe подтверждён! Вернитесь в игру — профиль уже активен.'
-      : '⚠️ Этот код входа устарел или уже был использован. Нажмите «Войти через Vibe» в игре ещё раз.';
-    return {
-      text: replyText,
-      reply_markup: {
-        inline_keyboard: [[{ text: '🎮 Мини-приложение в Vibe', url: vibeAppUrl }]]
-      }
-    };
-  }
-
-  // 2. Room invite code
-  const roomMatch = cleanText.match(/^(?:\/start\s+)?(?:room_)?(\d{4})$/i);
-  if (roomMatch) {
-    const roomCode = roomMatch[1];
-    return {
-      text: `⚔️ Приглашение в дуэль 1×1 «Тетрис»!\nКод комнаты: ${roomCode}`,
-      reply_markup: {
-        inline_keyboard: [
-          [{ text: `⚔️ Открыть комнату #${roomCode} в Vibe`, url: `${vibeAppUrl}?startapp=room_${roomCode}` }],
-          [{ text: '🌐 Открыть в браузере / Android', url: `${publicOrigin}/?room=${roomCode}` }]
-        ]
-      }
-    };
-  }
-
-  // 3. /top — Live Top-5 Records & Ranked MMR summary
-  if (/^\/top(?:@\S+)?$/i.test(cleanText)) {
-    const records = store.getRecordsLeaderboard(5)?.top || [];
-    const ranked = store.getRankedLeaderboard(5)?.top || [];
-
-    const recLines = records.length
-      ? records.map((r) => `${r.rank}. ${r.displayName} — ${r.score} очк. (${r.lines} лин.)`).join('\n')
-      : 'Пока нет сыгранных партий';
-    const rankLines = ranked.length
-      ? ranked.map((r) => `${r.rank}. ${r.displayName} — ${r.mmr} MMR (${r.wins}В/${r.losses}П)`).join('\n')
-      : 'Пока нет рейтинговых матчей';
-
-    return {
-      text: `🏆 Рекорды (одиночная):\n${recLines}\n\n⚔️ Рейтинг 1×1:\n${rankLines}`,
-      reply_markup: {
-        inline_keyboard: [[{ text: '🎮 Играть в Vibe', url: vibeAppUrl }]]
-      }
-    };
-  }
-
-  // 4. Default /start or greeting
-  if (/^\/start(?:@\S+)?(?:\s+.*)?$/i.test(cleanText)) {
-    return {
-      text:
-        'Привет! Это бот игры «Тетрис» в Vibe — классика 10×20, общий рейтинг и онлайн-дуэли 1×1.\n' +
-        'Для подтверждения входа из браузера или Android просто отправьте сюда код вида auth_XXXXXXXX.',
-      reply_markup: {
-        inline_keyboard: [
-          [{ text: '🎮 Открыть Тетрис в Vibe', url: vibeAppUrl }],
-          [{ text: '🌐 Веб-версия / Android', url: publicOrigin }]
-        ]
-      }
-    };
-  }
-
-  return null;
-}
-
-async function configureVibeBot({
-  vibeBotToken,
-  vibeBotUsername,
-  vibeWebhookSecret,
-  publicOrigin,
-  setVibeAppShortName
-}) {
-  if (!vibeBotToken || !vibeWebhookSecret || !publicOrigin) return;
-  const webhookUrl = `${publicOrigin}/api/webhook/vibe/${vibeWebhookSecret}`;
-  try {
-    const resp = await fetch(`https://invibe.world/api/bot/tg/bot${vibeBotToken}/setWebhook`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: webhookUrl })
-    });
-    const data = await resp.json().catch(() => ({}));
-    console.log(
-      `Vibe bot webhook registered for @${vibeBotUsername || 'bot'}: ok=${Boolean(data?.ok)}`
-    );
-  } catch (err) {
-    console.warn('Vibe setWebhook warning:', err.message);
-  }
-
-  // Auto-discover registered Mini App shortName on invibe.world if listed
-  try {
-    const botId = vibeBotToken.split(':')[0];
-    const appsResp = await fetch('https://invibe.world/api/apps');
-    const appsData = await appsResp.json().catch(() => null);
-    if (Array.isArray(appsData?.apps)) {
-      const match = appsData.apps.find(
-        (a) =>
-          a?.bot?.id === botId ||
-          a?.bot?.username === vibeBotUsername ||
-          String(a?.url || '').includes('tetris.rahvalov.by')
-      );
-      if (match?.shortName) {
-        setVibeAppShortName(match.shortName, true);
-        console.log(`Discovered Vibe Mini App shortName: /apps/${match.shortName}`);
-      }
-    }
-  } catch {
-    // ignore optional discovery
-  }
-}
-
-// --- Telegram Bot Commands, Menu Button & Long Polling ---
-export function buildTelegramBotMessageResponse({ text, from, store, publicOrigin }) {
-  const cleanText = String(text || '').trim();
-
-  // 1. External app / browser login approval: /start auth_<code>
-  const authMatch = cleanText.match(/^\/start\s+auth_([a-f0-9]+)$/i);
-  if (authMatch) {
-    const code = authMatch[1];
-    const ok = store.approveTelegramAuthCode(code, from);
-    const replyText = ok
-      ? '✅ Вход в «Тетрис» подтверждён! Вернитесь в приложение — профиль уже активен.'
-      : '⚠️ Этот код входа устарел или уже был использован. Нажмите «Войти через Telegram» в игре ещё раз.';
-    return {
-      text: replyText,
-      reply_markup: {
-        inline_keyboard: [
-          [{ text: '🎮 Играть прямо в Telegram', web_app: { url: publicOrigin } }]
-        ]
-      }
-    };
-  }
-
-  // 2. Direct 1v1 room invite via bot deep link: /start room_<4digits>
-  const roomMatch = cleanText.match(/^\/start\s+(?:room_)?(\d{4})$/i);
-  if (roomMatch) {
-    const roomCode = roomMatch[1];
-    const roomUrl = `${publicOrigin}/?room=${encodeURIComponent(roomCode)}`;
-    return {
-      text: `⚔️ Приглашение в дуэль 1×1 «Тетрис»!\nКод комнаты: ${roomCode}\n\nНажмите кнопку ниже, чтобы сразу войти в комнату:`,
-      reply_markup: {
-        inline_keyboard: [
-          [{ text: `⚔️ Войти в комнату #${roomCode}`, web_app: { url: roomUrl } }],
-          [{ text: '🌐 Открыть в браузере / Android', url: roomUrl }]
-        ]
-      }
-    };
-  }
-
-  // 3. /top — Live Top-5 Records & Ranked MMR summary right in chat
-  if (/^\/top(?:@\S+)?$/i.test(cleanText)) {
-    const records = store.getRecordsLeaderboard(5)?.top || [];
-    const ranked = store.getRankedLeaderboard(5)?.top || [];
-
-    const recLines = records.length
-      ? records.map((r) => `${r.rank}. ${r.displayName} — ${r.score} очк. (${r.lines} лин.)`).join('\n')
-      : 'Пока нет сыгранных партий';
-    const rankLines = ranked.length
-      ? ranked.map((r) => `${r.rank}. ${r.displayName} — ${r.mmr} MMR (${r.wins}В/${r.losses}П)`).join('\n')
-      : 'Пока нет рейтинговых матчей';
-
-    return {
-      text: `🏆 Рекорды (одиночная):\n${recLines}\n\n⚔️ Рейтинг 1×1:\n${rankLines}`,
-      reply_markup: {
-        inline_keyboard: [
-          [{ text: '🎮 Играть в Тетрис', web_app: { url: publicOrigin } }]
-        ]
-      }
-    };
-  }
-
-  // 4. Default /start welcome with Mini App launcher
-  if (/^\/start(?:@\S+)?(?:\s+.*)?$/i.test(cleanText)) {
-    return {
-      text:
-        'Привет! Это «Тетрис» — классика 10×20, общий рейтинг и онлайн-дуэли 1×1.\n\n' +
-        'Нажмите «Играть в Тетрис», чтобы запустить мини-приложение прямо в Telegram:',
-      reply_markup: {
-        inline_keyboard: [
-          [{ text: '🎮 Играть в Тетрис', web_app: { url: publicOrigin } }],
-          [{ text: '🌐 Веб-версия / Android', url: publicOrigin }]
-        ]
-      }
-    };
-  }
-
-  return null;
-}
-
-async function configureTelegramMiniAppBot({ botToken, publicOrigin }) {
-  if (!botToken || !publicOrigin) return;
-  const apiBase = `https://api.telegram.org/bot${botToken}`;
-  try {
-    await fetch(`${apiBase}/setMyCommands`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        commands: [
-          { command: 'start', description: 'Запустить Тетрис (одиночная и 1×1)' },
-          { command: 'top', description: 'Топ-5 рекордов и рейтинга 1×1' }
-        ]
-      })
-    });
-    await fetch(`${apiBase}/setChatMenuButton`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        menu_button: {
-          type: 'web_app',
-          text: 'Играть',
-          web_app: { url: publicOrigin }
-        }
-      })
-    });
-  } catch (err) {
-    console.warn('Telegram Mini App menu configuration warning:', err.message);
-  }
-}
-
-async function startTelegramBotPolling({ botToken, botUsername, publicOrigin, store }) {
-  if (!botToken) return;
-  let offset = 0;
-  try {
-    await fetch(`https://api.telegram.org/bot${botToken}/deleteWebhook`);
-  } catch {
-    // ignore transient network issue on startup
-  }
-  await configureTelegramMiniAppBot({ botToken, publicOrigin });
-  console.log(`Telegram bot & Mini App active for @${botUsername || 'bot'} (${publicOrigin})`);
-
-  while (true) {
-    try {
-      const resp = await fetch(
-        `https://api.telegram.org/bot${botToken}/getUpdates?timeout=25&offset=${offset}`
-      );
-      const data = await resp.json();
-      if (!data.ok || !Array.isArray(data.result)) {
-        await new Promise((r) => setTimeout(r, 3000));
-        continue;
-      }
-
-      for (const update of data.result) {
-        offset = Math.max(offset, update.update_id + 1);
-        const msg = update.message;
-        if (!msg || !msg.text || !msg.from) continue;
-
-        const reply = buildTelegramBotMessageResponse({
-          text: msg.text,
-          from: msg.from,
-          store,
-          publicOrigin
-        });
-        if (reply) {
-          await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              chat_id: msg.chat.id,
-              ...reply
-            })
-          });
-        }
-      }
-    } catch (err) {
-      console.error('Telegram polling error:', err.message);
-      await new Promise((r) => setTimeout(r, 4000));
-    }
-  }
 }
 
 // Run directly when executed as entrypoint
@@ -924,14 +464,8 @@ if (isMain) {
     console.log(`Tetris server listening on http://${host}:${port} (${publicOrigin})`);
     setInterval(() => store.pruneExpired(), 60 * 60 * 1000).unref?.();
     startTelegramBotPolling({ botToken, botUsername, publicOrigin, store });
-    /* [VIBE AUTH TEMPORARILY COMMENTED OUT]
-    configureVibeBot({
-      vibeBotToken,
-      vibeBotUsername,
-      vibeWebhookSecret,
-      publicOrigin,
-      setVibeAppShortName
-    });
-    */
+    void configureVibeBot;
+    void vibeWebhookSecret;
+    void setVibeAppShortName;
   });
 }

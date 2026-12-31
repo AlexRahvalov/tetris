@@ -1,4 +1,5 @@
 import { TetrisEngine, createRng } from '../shared/tetris-core.js';
+import { clamp, normalizeDuelRules } from '../shared/utils.js';
 import {
   countBoardHoles,
   encodeBoardBinaryRows,
@@ -18,10 +19,6 @@ import {
 } from './neural.js';
 
 const MAX_DUEL_TRAJECTORY_STEPS = 28;
-
-function clamp(v, minV, maxV) {
-  return Math.max(minV, Math.min(maxV, v));
-}
 
 /**
  * Real-time adaptive AI opponent running on an authentic TetrisEngine instance.
@@ -46,7 +43,7 @@ export class TetrisBotPlayer {
    */
   constructor(options = {}) {
     this.seed = (options.seed ?? Date.now()) >>> 0;
-    this.rules = options.rules === 'attack' ? 'attack' : 'race';
+    this.rules = normalizeDuelRules(options.rules);
     this.difficulty = normalizeBotDifficulty(options.difficulty);
     this.speedScale = Math.max(0.02, Number(options.speedScale) || 1);
     this.profile =

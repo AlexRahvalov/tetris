@@ -1,3 +1,4 @@
+import { clamp, normalizeDuelRules } from '../shared/utils.js';
 import {
   DEFAULT_HEURISTIC_WEIGHTS,
   WEIGHT_BOUNDS,
@@ -7,10 +8,6 @@ import {
   sanitizeWeights,
   scorePlacementFeatures
 } from './features.js';
-
-function clamp(v, minV, maxV) {
-  return Math.max(minV, Math.min(maxV, v));
-}
 
 /**
  * Layer 1: Online behavioral profiler (EMA smoothing of human tempo, drop style, Hold usage, and hole frequency).
@@ -123,7 +120,7 @@ export function fitWeightsFromMoveSamples(currentWeights, moveSamples, options =
     return { weights, acceptedSamples: 0 };
   }
 
-  const rules = options.rules === 'attack' ? 'attack' : 'race';
+  const rules = normalizeDuelRules(options.rules);
   const hasExplicitLines = options.lines !== undefined && options.lines !== null;
   const lines = Math.max(0, Number(options.lines) || 0);
   // Skip tactical board-weight training on failed 0-2 line starts unless explicitly forced
