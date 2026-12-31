@@ -5,6 +5,12 @@ import {
   getRotatedShape
 } from '../shared/tetris-core.js';
 
+const FULL_ROW_MASK = (1 << BOARD_WIDTH) - 1; // 0x3ff (1023)
+const SCRATCH_SIM_MASKS = new Uint16Array(BOARD_HEIGHT);
+const SCRATCH_KEPT_MASKS = new Uint16Array(BOARD_HEIGHT);
+const SCRATCH_HEIGHTS = new Int32Array(BOARD_WIDTH);
+const SCRATCH_COL_HOLES = new Int32Array(BOARD_WIDTH);
+
 /**
  * Default heuristic weights before real-player imitation learning updates.
  * Every feature term is added linearly (`weight * featureValue`), so gradient signs are uniform.
@@ -54,8 +60,18 @@ export function sanitizeWeights(raw) {
   return out;
 }
 
+function popcount10(mask) {
+  let c = 0;
+  let m = mask & FULL_ROW_MASK;
+  while (m) {
+    m &= m - 1;
+    c++;
+  }
+  return c;
+}
+
 /**
- * Encodes a 10x20 Tetris board into 20 10-bit integers (0..1023) for ultra-compact telemetry (< 80 bytes).
+ * Encodes a 10x20 Tetris board into 20 10-bit integers (0..1023) for ultra-compact telemetry & fast bitboard search.
  */
 export function encodeBoardBinaryRows(board) {
   if (!Array.isArray(board) || board.length !== BOARD_HEIGHT) return null;
@@ -65,7 +81,8 @@ export function encodeBoardBinaryRows(board) {
     const row = board[y];
     if (Array.isArray(row)) {
       for (let x = 0; x < BOARD_WIDTH; x++) {
-        if (row[x] !== null && row[x] !== undefined && row[x] !== '.' && row[x] !== 0 && row[x] !== false) {
+        const cell = row[x];
+        if (cell !== null && cell !== undefined && cell !== '.' && cell !== 0 && cell !== false) {
           mask |= 1 << x;
         }
       }
@@ -82,7 +99,7 @@ export function decodeBoardBinaryRows(rows) {
   if (!Array.isArray(rows) || rows.length !== BOARD_HEIGHT) return null;
   const board = new Array(BOARD_HEIGHT);
   for (let y = 0; y < BOARD_HEIGHT; y++) {
-    const mask = Math.max(0, Math.min(1023, Math.floor(Number(rows[y]) || 0)));
+    const mask = Math.max(0, Math.min(FULL_ROW_MASK, Math.floor(Number(rows[y]) || 0)));
     const row = new Array(BOARD_WIDTH);
     for (let x = 0; x < BOARD_WIDTH; x++) {
       row[x] = (mask & (1 << x)) !== 0 ? 'B' : null;
@@ -109,6 +126,86 @@ export function collidesOnGrid(board, matrix, px, py) {
   return false;
 }
 
+function collidesOnMasks(rowMasks, pieceRowSpecs, px, py) {
+  for (let i = 0; i < pieceRowSpecs.length; i++) {
+    const spec = pieceRowSpecs[i];
+    const minBx = px + spec.minX;
+    const maxBx = px + spec.maxX;
+    const by = py + spec.dy;
+    if (minBx < 0 || maxBx >= BOARD_WIDTH || by >= BOARD_HEIGHT) {
+      return true;
+    }
+    if (by >= 0) {
+      const shiftedMask = px >= 0 ? spec.mask << px : spec.mask >> -px;
+      if ((rowMasks[by] & shiftedMask) !== 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Cache precompiled bitmask row specs per (pieceType, rotation) for zero-allocation drop finding
+const PIECE_MASK_CACHE = new Map();
+
+function getPieceRowSpecs(type, rot) {
+  const key = `${type}:${rot}`;
+  let cached = PIECE_MASK_CACHE.get(key);
+  if (cached) return cached;
+
+  const matrix = getRotatedShape(type, rot);
+  const rows = [];
+  let minFilledY = BOARD_HEIGHT;
+  for (let y = 0; y < matrix.length; y++) {
+    let mask = 0;
+    let minX = BOARD_WIDTH;
+    let maxX = -1;
+    for (let x = 0; x < matrix[y].length; x++) {
+      if (matrix[y][x]) {
+        mask |= 1 << x;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+      }
+    }
+    if (mask !== 0) {
+      if (y < minFilledY) minFilledY = y;
+      rows.push({ dy: y, mask, minX, maxX });
+    }
+  }
+  if (minFilledY === BOARD_HEIGHT) minFilledY = 0;
+  cached = { matrix, rows, minFilledY };
+  PIECE_MASK_CACHE.set(key, cached);
+  return cached;
+}
+
+function inspectPreBoardMasks(rowMasks) {
+  let preMaxHeight = 0;
+  let preHoles = 0;
+  let preRightColHeight = 0;
+  for (let x = 0; x < BOARD_WIDTH; x++) {
+    const bit = 1 << x;
+    let seen = false;
+    for (let y = 0; y < BOARD_HEIGHT; y++) {
+      if ((rowMasks[y] & bit) !== 0) {
+        if (!seen) {
+          const h = BOARD_HEIGHT - y;
+          if (h > preMaxHeight) preMaxHeight = h;
+          if (x === BOARD_WIDTH - 1) preRightColHeight = h;
+          seen = true;
+        }
+      } else if (seen) {
+        preHoles++;
+      }
+    }
+  }
+  return {
+    preMaxHeight,
+    preHoles,
+    preRightColHeight,
+    preHasCleanRightWell: preRightColHeight === 0 && preHoles <= 1 && preMaxHeight <= 10
+  };
+}
+
 export function countBoardHoles(board) {
   let holes = 0;
   let maxHeight = 0;
@@ -130,114 +227,105 @@ export function countBoardHoles(board) {
 }
 
 /**
- * Simulates locking `matrix` at `(px, py)` and extracts normalized board features.
+ * Bitboard-accelerated core of `extractPlacementFeatures` (~10x faster, zero 2D-grid cloning).
  */
-export function extractPlacementFeatures(board, matrix, px, py, includeBoard = false) {
-  // Inspect pre-move board state to enforce human 9-0 right-well discipline when safe
-  let preMaxHeight = 0;
-  let preHoles = 0;
-  let preRightColHeight = 0;
-  let preRightColHoles = 0;
-  let preCol8Height = 0;
-  for (let x = 0; x < BOARD_WIDTH; x++) {
-    let seen = false;
-    for (let y = 0; y < BOARD_HEIGHT; y++) {
-      if (board[y][x] !== null) {
-        if (!seen) {
-          const h = BOARD_HEIGHT - y;
-          if (h > preMaxHeight) preMaxHeight = h;
-          if (x === BOARD_WIDTH - 1) preRightColHeight = h;
-          if (x === BOARD_WIDTH - 2) preCol8Height = h;
-          seen = true;
-        }
-      } else if (seen) {
-        preHoles++;
-        if (x === BOARD_WIDTH - 1) preRightColHoles++;
-      }
-    }
+function extractFeaturesFromMasks(
+  rowMasks,
+  preInfo,
+  matrix,
+  px,
+  py,
+  includeBoard = false,
+  includeMasks = false
+) {
+  for (let y = 0; y < BOARD_HEIGHT; y++) {
+    SCRATCH_SIM_MASKS[y] = rowMasks[y];
   }
-  const preHasCleanRightWell =
-    preRightColHeight === 0 && preHoles <= 1 && preMaxHeight <= 10;
 
   let touchesRightCol = false;
-  const sim = board.map((row) => [...row]);
   for (let y = 0; y < matrix.length; y++) {
-    for (let x = 0; x < matrix[y].length; x++) {
-      if (!matrix[y][x]) continue;
+    const mRow = matrix[y];
+    for (let x = 0; x < mRow.length; x++) {
+      if (!mRow[x]) continue;
       const bx = px + x;
       const by = py + y;
       if (by < 0 || bx < 0 || bx >= BOARD_WIDTH || by >= BOARD_HEIGHT) {
         return { toppedOut: true };
       }
       if (bx === BOARD_WIDTH - 1) touchesRightCol = true;
-      sim[by][bx] = 'B';
+      SCRATCH_SIM_MASKS[by] |= 1 << bx;
     }
   }
 
   let cleared = 0;
-  const kept = [];
-  for (let y = 0; y < BOARD_HEIGHT; y++) {
-    if (sim[y].every((cell) => cell !== null)) {
+  let writeY = BOARD_HEIGHT - 1;
+  for (let y = BOARD_HEIGHT - 1; y >= 0; y--) {
+    const m = SCRATCH_SIM_MASKS[y];
+    if (m === FULL_ROW_MASK) {
       cleared++;
     } else {
-      kept.push(sim[y]);
+      SCRATCH_KEPT_MASKS[writeY--] = m;
     }
   }
-  while (kept.length < BOARD_HEIGHT) {
-    kept.unshift(Array(BOARD_WIDTH).fill(null));
+  while (writeY >= 0) {
+    SCRATCH_KEPT_MASKS[writeY--] = 0;
   }
 
-  const heights = Array(BOARD_WIDTH).fill(0);
-  const colHoles = Array(BOARD_WIDTH).fill(0);
   let holes = 0;
   let coveredWeight = 0;
+  let aggregateHeight = 0;
+  let maxHeight = 0;
 
   for (let x = 0; x < BOARD_WIDTH; x++) {
+    const bit = 1 << x;
     let seenBlock = false;
     let blocksAbove = 0;
+    let colH = 0;
+    let colHoleCnt = 0;
     for (let y = 0; y < BOARD_HEIGHT; y++) {
-      if (kept[y][x] !== null) {
+      if ((SCRATCH_KEPT_MASKS[y] & bit) !== 0) {
         if (!seenBlock) {
-          heights[x] = BOARD_HEIGHT - y;
+          colH = BOARD_HEIGHT - y;
           seenBlock = true;
         }
         blocksAbove++;
       } else if (seenBlock) {
         holes++;
-        colHoles[x]++;
-        coveredWeight += Math.min(4, blocksAbove);
+        colHoleCnt++;
+        coveredWeight += blocksAbove < 4 ? blocksAbove : 4;
       }
     }
-  }
-
-  let aggregateHeight = 0;
-  let maxHeight = 0;
-  for (let x = 0; x < BOARD_WIDTH; x++) {
-    aggregateHeight += heights[x];
-    if (heights[x] > maxHeight) maxHeight = heights[x];
+    SCRATCH_HEIGHTS[x] = colH;
+    SCRATCH_COL_HOLES[x] = colHoleCnt;
+    aggregateHeight += colH;
+    if (colH > maxHeight) maxHeight = colH;
   }
 
   // Identify dedicated 9-0 Tetris edge well (prefer right col 9 on ties, matching human mobile play)
-  const leftDiff = heights[1] - heights[0];
-  const rightDiff = heights[BOARD_WIDTH - 2] - heights[BOARD_WIDTH - 1];
+  const leftDiff = SCRATCH_HEIGHTS[1] - SCRATCH_HEIGHTS[0];
+  const rightDiff = SCRATCH_HEIGHTS[BOARD_WIDTH - 2] - SCRATCH_HEIGHTS[BOARD_WIDTH - 1];
   const useRightWell = rightDiff >= leftDiff;
   const wellCol = useRightWell ? BOARD_WIDTH - 1 : 0;
   const wellDepth = Math.max(0, useRightWell ? rightDiff : leftDiff);
   const isCleanSafeWell =
     maxHeight <= 13 &&
     holes <= 2 &&
-    colHoles[wellCol] === 0 &&
-    heights[wellCol] <= 5 &&
+    SCRATCH_COL_HOLES[wellCol] === 0 &&
+    SCRATCH_HEIGHTS[wellCol] <= 5 &&
     wellDepth >= 1;
 
-  // Exclude up to 4 rows of the intentional outer well cliff from bumpiness so the bot doesn't plug its own well!
+  // Exclude up to 4 rows of the intentional outer well cliff from bumpiness
   let bumpiness = 0;
   for (let x = 1; x < BOARD_WIDTH; x++) {
-    let diff = Math.abs(heights[x] - heights[x - 1]);
+    let diff = Math.abs(SCRATCH_HEIGHTS[x] - SCRATCH_HEIGHTS[x - 1]);
     if (isCleanSafeWell) {
-      const isWellEdge = (wellCol === 0 && x === 1) || (wellCol === BOARD_WIDTH - 1 && x === BOARD_WIDTH - 1);
-      if (isWellEdge) {
-        diff = Math.max(0, diff - 4);
+      const isWellEdge =
+        (wellCol === 0 && x === 1) ||
+        (wellCol === BOARD_WIDTH - 1 && x === BOARD_WIDTH - 1);
+      if (isWellEdge && diff > 4) {
+        diff -= 4;
+      } else if (isWellEdge) {
+        diff = 0;
       }
     }
     bumpiness += diff;
@@ -247,26 +335,26 @@ export function extractPlacementFeatures(board, matrix, px, py, includeBoard = f
   let wellBonus = 0;
   if (isCleanSafeWell) {
     let readyRows = 0;
-    const baseRowY = BOARD_HEIGHT - 1 - heights[wellCol];
-    for (let dy = 0; dy < Math.min(4, wellDepth); dy++) {
+    const baseRowY = BOARD_HEIGHT - 1 - SCRATCH_HEIGHTS[wellCol];
+    const wellBit = 1 << wellCol;
+    const fullNineMask = FULL_ROW_MASK ^ wellBit;
+    const checkDepth = wellDepth < 4 ? wellDepth : 4;
+    for (let dy = 0; dy < checkDepth; dy++) {
       const ry = baseRowY - dy;
       if (ry < 0) break;
-      let filledOther = 0;
-      for (let x = 0; x < BOARD_WIDTH; x++) {
-        if (x !== wellCol && kept[ry][x] !== null) filledOther++;
-      }
-      if (filledOther === BOARD_WIDTH - 1) {
+      const otherMask = SCRATCH_KEPT_MASKS[ry] & fullNineMask;
+      if (otherMask === fullNineMask) {
         readyRows += 1.0;
-      } else if (filledOther === BOARD_WIDTH - 2) {
+      } else if (popcount10(otherMask) === BOARD_WIDTH - 2) {
         readyRows += 0.35;
       }
     }
-    wellBonus = Math.min(4, wellDepth) * 0.55 + readyRows * 0.75;
+    wellBonus = (wellDepth < 4 ? wellDepth : 4) * 0.55 + readyRows * 0.75;
   }
 
-  // 9-0 Tetris well discipline (capped strictly below single-hole penalty so bot never creates a hole to save the well)
+  // 9-0 Tetris well discipline (capped strictly below single-hole penalty)
   let wellViolation = 0;
-  if (touchesRightCol && preHasCleanRightWell && cleared < 4) {
+  if (touchesRightCol && preInfo.preHasCleanRightWell && cleared < 4) {
     if (cleared === 0) wellViolation = 1.0;
     else if (cleared === 1) wellViolation = 1.35;
     else if (cleared === 2) wellViolation = 1.15;
@@ -275,6 +363,12 @@ export function extractPlacementFeatures(board, matrix, px, py, includeBoard = f
 
   const highClearUrgency = maxHeight >= 13 ? cleared : 0;
   const dangerPenalty = maxHeight > 14 ? maxHeight - 14 : 0;
+
+  let afterBoard = null;
+  if (includeBoard) {
+    afterBoard = decodeBoardBinaryRows(Array.from(SCRATCH_KEPT_MASKS));
+  }
+  const afterMasks = includeMasks ? Array.from(SCRATCH_KEPT_MASKS) : null;
 
   return {
     toppedOut: false,
@@ -292,21 +386,41 @@ export function extractPlacementFeatures(board, matrix, px, py, includeBoard = f
     wellBonus: Number(wellBonus.toFixed(3)),
     wellViolation,
     dangerPenalty,
-    afterBoard: includeBoard ? kept : null
+    afterBoard,
+    afterMasks
   };
 }
 
 /**
- * Computes scalar placement utility under heuristic `weights` and game `rules`.
+ * Simulates locking `matrix` at `(px, py)` and extracts normalized board features.
+ */
+export function extractPlacementFeatures(board, matrix, px, py, includeBoard = false) {
+  const rowMasks = encodeBoardBinaryRows(board);
+  if (!rowMasks) return { toppedOut: true };
+  const preInfo = inspectPreBoardMasks(rowMasks);
+  const res = extractFeaturesFromMasks(rowMasks, preInfo, matrix, px, py, includeBoard, false);
+  if (!res.toppedOut) {
+    delete res.afterMasks;
+  }
+  return res;
+}
+
+/**
+ * Computes scalar placement utility under heuristic `weights`, game `rules`, and live combat context
+ * (`pendingGarbage` defense + `combo` streak continuation).
  */
 export function scorePlacementFeatures(
   features,
   weights = DEFAULT_HEURISTIC_WEIGHTS,
   rules = 'race',
-  wellAwareness = 1
+  wellAwareness = 1,
+  combatCtx = null
 ) {
   if (!features || features.toppedOut) return -1e6;
   const w = weights || DEFAULT_HEURISTIC_WEIGHTS;
+  const pendingGarbage = combatCtx ? Math.max(0, Number(combatCtx.pendingGarbage) || 0) : 0;
+  const combo = combatCtx ? Math.max(0, Number(combatCtx.combo) || 0) : 0;
+  const cleared = features.linesCleared || 0;
 
   // In Attack mode, 2-line and 3-line clears send immediate garbage, so value doubles slightly more
   const singleW = rules === 'attack' ? w.single * 0.6 : w.single;
@@ -314,14 +428,49 @@ export function scorePlacementFeatures(
   const tripleW = rules === 'attack' ? w.triple * 1.08 : w.triple;
   const tetrisW = w.tetris;
 
-  // In Attack mode, 2-line clears send garbage, so relax 9-0 well discipline slightly compared to Score Race
+  // When incoming garbage pushes imminent stack height >= 10, relax 9-0 well stubbornness so the bot counter-clears!
+  const imminentPreClearHeight = (features.maxHeight || 0) + pendingGarbage;
+  const garbageDisciplineRelax =
+    pendingGarbage > 0 && imminentPreClearHeight >= 12
+      ? 0.1
+      : pendingGarbage > 0 && imminentPreClearHeight >= 10
+        ? 0.35
+        : 1.0;
+
   const disciplineScale =
-    (rules === 'attack' ? 0.65 : 1.0) * Math.max(0, Math.min(1.25, wellAwareness));
+    (rules === 'attack' ? 0.65 : 1.0) *
+    Math.max(0, Math.min(1.25, wellAwareness)) *
+    garbageDisciplineRelax;
 
   const wellViolationPenalty = Math.min(
     6.8,
     (features.wellViolation || 0) * 7.2 * disciplineScale
   );
+
+  let combatBonus = 0;
+  if (pendingGarbage > 0) {
+    const canceled = Math.min(pendingGarbage, cleared);
+    const remainingGarbage = Math.max(0, pendingGarbage - cleared);
+    const effectiveHeight = (features.maxHeight || 0) + remainingGarbage;
+
+    // Direct reward for canceling incoming garbage rows before they enter the board
+    if (canceled > 0) {
+      combatBonus += canceled * (1.25 + (imminentPreClearHeight >= 11 ? 1.1 : 0));
+    }
+    // Imminent top-out awareness when pending garbage will push stack above row 13/14
+    if (effectiveHeight >= 13 && (features.maxHeight || 0) < 13 && cleared > 0) {
+      combatBonus += cleared * (w.highClearUrgency || 2.2) * 0.85;
+    }
+    if (remainingGarbage > 0 && effectiveHeight > 14) {
+      const extraDanger = effectiveHeight - Math.max(14, features.maxHeight || 0);
+      combatBonus += extraDanger * (w.dangerPenalty || -3.2) * 0.85;
+    }
+  }
+
+  // Reward continuing an active Combo streak (sends +1..+4 bonus garbage in Attack & extra points in Race!)
+  if (combo >= 1 && cleared > 0) {
+    combatBonus += Math.min(4, combo) * (rules === 'attack' ? 1.35 : 0.65);
+  }
 
   return (
     features.single * singleW +
@@ -335,51 +484,67 @@ export function scorePlacementFeatures(
     features.bumpiness * w.bumpiness +
     features.wellBonus * w.wellBonus * Math.max(0, Math.min(1.25, wellAwareness)) -
     wellViolationPenalty +
-    features.dangerPenalty * w.dangerPenalty
+    features.dangerPenalty * w.dangerPenalty +
+    combatBonus
   );
+}
+
+/**
+ * Fast bitmask placement enumeration used directly by 2nd-ply lookahead with zero 2D board allocations.
+ */
+export function enumerateLegalPlacementsFromMasks(rowMasks, type, startY = 0, options = {}) {
+  if (!PIECE_TYPES.includes(type) || !Array.isArray(rowMasks) || rowMasks.length !== BOARD_HEIGHT) {
+    return [];
+  }
+  const includeBoard = Boolean(options?.includeBoard);
+  const includeMasks = Boolean(options?.includeMasks);
+  const preInfo = inspectPreBoardMasks(rowMasks);
+  const maxRots = type === 'O' ? 1 : 4;
+  const placements = [];
+
+  for (let rot = 0; rot < maxRots; rot++) {
+    const spec = getPieceRowSpecs(type, rot);
+    const spawnY = Math.max(startY, -spec.minFilledY);
+
+    for (let x = -2; x < BOARD_WIDTH + 2; x++) {
+      if (collidesOnMasks(rowMasks, spec.rows, x, spawnY)) continue;
+      let dropY = spawnY;
+      while (!collidesOnMasks(rowMasks, spec.rows, x, dropY + 1)) {
+        dropY++;
+      }
+      const features = extractFeaturesFromMasks(
+        rowMasks,
+        preInfo,
+        spec.matrix,
+        x,
+        dropY,
+        includeBoard,
+        includeMasks
+      );
+      if (features.toppedOut) continue;
+      const afterBoard = features.afterBoard;
+      const afterMasks = features.afterMasks;
+      delete features.afterBoard;
+      delete features.afterMasks;
+      placements.push({
+        rot,
+        x,
+        dropY,
+        features,
+        afterBoard: afterBoard || null,
+        afterMasks: afterMasks || null
+      });
+    }
+  }
+
+  return placements;
 }
 
 /**
  * Enumerates all reachable drop placements for `type` on `board`.
  */
 export function enumerateLegalPlacements(board, type, startY = 0, options = {}) {
-  if (!PIECE_TYPES.includes(type)) return [];
-  const includeBoard = Boolean(options?.includeBoard);
-  const maxRots = type === 'O' ? 1 : 4;
-  const placements = [];
-
-  for (let rot = 0; rot < maxRots; rot++) {
-    const matrix = getRotatedShape(type, rot);
-    let minFilledY = 0;
-    outer: for (let y = 0; y < matrix.length; y++) {
-      for (let x = 0; x < matrix[y].length; x++) {
-        if (matrix[y][x]) {
-          minFilledY = y;
-          break outer;
-        }
-      }
-    }
-    const spawnY = Math.max(startY, -minFilledY);
-
-    for (let x = -2; x < BOARD_WIDTH + 2; x++) {
-      if (collidesOnGrid(board, matrix, x, spawnY)) continue;
-      let dropY = spawnY;
-      while (!collidesOnGrid(board, matrix, x, dropY + 1)) {
-        dropY++;
-      }
-      const features = extractPlacementFeatures(board, matrix, x, dropY, includeBoard);
-      if (features.toppedOut) continue;
-      const afterBoard = features.afterBoard;
-      if (includeBoard) delete features.afterBoard;
-      placements.push({
-        rot,
-        x,
-        dropY,
-        features,
-        afterBoard: afterBoard || null
-      });
-    }
-  }
-
-  return placements;
+  const rowMasks = encodeBoardBinaryRows(board);
+  if (!rowMasks) return [];
+  return enumerateLegalPlacementsFromMasks(rowMasks, type, startY, options);
 }

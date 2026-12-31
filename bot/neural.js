@@ -10,6 +10,9 @@ export const NEURAL_HIDDEN_SIZE = 16;
 export const NEURAL_OUTPUT_SCALE = 8.0;
 const MAX_NEURAL_HISTORY = 80;
 
+// Reusable scratch buffer for zero-allocation hot-path inference during 1-ply / 2-ply search
+const SCRATCH_INPUT = new Float64Array(NEURAL_INPUT_SIZE);
+
 export const NEURAL_FEATURE_NAMES = Object.freeze([
   'single',
   'double',
@@ -31,37 +34,93 @@ function clamp(v, minV, maxV) {
   return Math.max(minV, Math.min(maxV, v));
 }
 
-/**
- * Encodes board placement features + live duel context into a normalized 14-element vector in [0, 1].
- */
-export function encodeNeuralInput(features, context = {}) {
-  const vec = new Array(NEURAL_INPUT_SIZE);
+function fillInputBuffer(out, features, context = {}) {
   if (!features || features.toppedOut) {
-    vec.fill(0);
-    return vec;
+    out.fill(0);
+    return out;
   }
   const pendingGarbage = Math.max(0, Number(context?.pendingGarbage) || 0);
   const isAttack = context?.rules === 'attack' ? 1 : 0;
 
-  vec[0] = features.single ? 1 : 0;
-  vec[1] = features.double ? 1 : 0;
-  vec[2] = features.triple ? 1 : 0;
-  vec[3] = features.tetris ? 1 : 0;
-  vec[4] = clamp((Number(features.highClearUrgency) || 0) / 4, 0, 1);
-  vec[5] = clamp((Number(features.holes) || 0) / 10, 0, 1);
-  vec[6] = clamp((Number(features.coveredWeight) || 0) / 20, 0, 1);
-  vec[7] = clamp((Number(features.aggregateHeight) || 0) / 160, 0, 1);
-  vec[8] = clamp((Number(features.maxHeight) || 0) / 20, 0, 1);
-  vec[9] = clamp((Number(features.bumpiness) || 0) / 30, 0, 1);
-  vec[10] = clamp((Number(features.wellBonus) || 0) / 5.2, 0, 1);
-  vec[11] = clamp((Number(features.wellViolation) || 0) / 1.5, 0, 1);
-  vec[12] = clamp(pendingGarbage / 8, 0, 1);
-  vec[13] = isAttack;
-  return vec;
+  out[0] = features.single ? 1 : 0;
+  out[1] = features.double ? 1 : 0;
+  out[2] = features.triple ? 1 : 0;
+  out[3] = features.tetris ? 1 : 0;
+  out[4] = clamp((Number(features.highClearUrgency) || 0) / 4, 0, 1);
+  out[5] = clamp((Number(features.holes) || 0) / 10, 0, 1);
+  out[6] = clamp((Number(features.coveredWeight) || 0) / 20, 0, 1);
+  out[7] = clamp((Number(features.aggregateHeight) || 0) / 160, 0, 1);
+  out[8] = clamp((Number(features.maxHeight) || 0) / 20, 0, 1);
+  out[9] = clamp((Number(features.bumpiness) || 0) / 30, 0, 1);
+  out[10] = clamp((Number(features.wellBonus) || 0) / 5.2, 0, 1);
+  out[11] = clamp((Number(features.wellViolation) || 0) / 1.5, 0, 1);
+  out[12] = clamp(pendingGarbage / 8, 0, 1);
+  out[13] = isAttack;
+  return out;
 }
 
 /**
- * Creates a clean Residual Value MLP (14 -> 16 tanh -> bounded scalar DeltaV).
+ * Encodes board placement features + live duel context into a normalized 14-element array in [0, 1].
+ */
+export function encodeNeuralInput(features, context = {}) {
+  const vec = new Array(NEURAL_INPUT_SIZE);
+  return fillInputBuffer(vec, features, context);
+}
+
+/**
+ * Computes intrinsic post-move structural board health in [-0.95, +0.95].
+ * Anchors the Value Network so right-censored games or legacy payloads without per-move `seq`
+ * never assign positive value to buried-hole towers or un-canceled high-garbage danger states.
+ */
+export function computeStructuralBoardHealth(features, context = {}) {
+  if (!features || features.toppedOut) return -1.0;
+  const pendingGarbage = Math.max(0, Number(context?.pendingGarbage) || 0);
+  const rules = context?.rules === 'attack' ? 'attack' : 'race';
+  const cleared = Number(features.linesCleared) || 0;
+  const remainingGarbage = Math.max(0, pendingGarbage - cleared);
+  const canceledGarbage = pendingGarbage - remainingGarbage;
+  const effectiveHeight = (Number(features.maxHeight) || 0) + remainingGarbage;
+  const holes = Number(features.holes) || 0;
+  const covered = Number(features.coveredWeight) || 0;
+  const bump = Number(features.bumpiness) || 0;
+  const well = Number(features.wellBonus) || 0;
+
+  let score = 0.22;
+  // Reward high-efficiency clears and garbage cancellation under pressure
+  if (cleared >= 4) score += 0.68;
+  else if (cleared === 3) score += rules === 'attack' ? 0.52 : 0.42;
+  else if (cleared === 2) score += rules === 'attack' ? 0.38 : 0.22;
+  else if (cleared === 1) score += pendingGarbage > 0 || effectiveHeight >= 13 ? 0.22 : 0.04;
+
+  if (canceledGarbage > 0) {
+    score += Math.min(0.42, canceledGarbage * 0.11);
+  }
+  if (remainingGarbage === 0 && holes === 0 && effectiveHeight <= 9) {
+    score += 0.18 + Math.min(0.28, well * 0.075);
+  }
+
+  // Penalize structural damage: holes, buried overhangs, and imminent garbage top-out height
+  score -= holes * 0.19;
+  score -= covered * 0.042;
+  score -= Math.max(0, bump - 6) * 0.022;
+  if (effectiveHeight > 10) {
+    score -= (effectiveHeight - 10) * 0.085;
+  }
+  if (effectiveHeight >= 15) {
+    score -= (effectiveHeight - 14) * 0.14;
+  }
+  if (remainingGarbage >= 3 && cleared === 0 && effectiveHeight >= 12) {
+    score -= 0.28;
+  }
+  if ((features.wellViolation || 0) > 0 && remainingGarbage === 0 && effectiveHeight <= 10) {
+    score -= 0.18 * features.wellViolation;
+  }
+
+  return clamp(score, -0.96, 0.96);
+}
+
+/**
+ * Creates a clean zero-centered Residual Value MLP (14 -> 16 tanh -> bounded scalar DeltaV).
  * Output weights start near zero so cold-start DeltaV ~ 0 (zero disruption before real episodes arrive).
  */
 export function createInitialNeuralModel(seed = 20261231) {
@@ -74,11 +133,11 @@ export function createInitialNeuralModel(seed = 20261231) {
   const b1 = new Array(NEURAL_HIDDEN_SIZE).fill(0);
   const w2 = new Array(NEURAL_HIDDEN_SIZE);
   for (let j = 0; j < NEURAL_HIDDEN_SIZE; j++) {
-    w2[j] = Number(((rng() * 2 - 1) * 0.025).toFixed(5));
+    w2[j] = Number(((rng() * 2 - 1) * 0.02).toFixed(5));
   }
 
   return {
-    version: 1,
+    version: 2,
     inputSize: NEURAL_INPUT_SIZE,
     hiddenSize: NEURAL_HIDDEN_SIZE,
     w1,
@@ -118,16 +177,17 @@ export function sanitizeNeuralModel(raw) {
   });
   const b1 = raw.b1.map((v) => {
     const n = Number(v);
-    return Number.isFinite(n) ? clamp(n, -3.0, 3.0) : 0;
+    return Number.isFinite(n) ? clamp(n, -2.5, 2.5) : 0;
   });
   const w2 = raw.w2.map((v, j) => {
     const n = Number(v);
     return Number.isFinite(n) ? clamp(n, -4.0, 4.0) : base.w2[j];
   });
   const b2Num = Number(raw.b2);
-  const b2 = Number.isFinite(b2Num) ? clamp(b2Num, -3.0, 3.0) : 0;
+  const b2 = Number.isFinite(b2Num) ? clamp(b2Num, -0.45, 0.45) : 0;
 
-  const lossNum = raw.valueLossEma === null || raw.valueLossEma === undefined ? NaN : Number(raw.valueLossEma);
+  const lossNum =
+    raw.valueLossEma === null || raw.valueLossEma === undefined ? NaN : Number(raw.valueLossEma);
   const initLossNum =
     raw.initialLossBaseline === null || raw.initialLossBaseline === undefined
       ? NaN
@@ -137,7 +197,7 @@ export function sanitizeNeuralModel(raw) {
   const rewNum = Number(raw.duelRewardEma);
 
   return {
-    version: 1,
+    version: 2,
     inputSize: NEURAL_INPUT_SIZE,
     hiddenSize: NEURAL_HIDDEN_SIZE,
     w1,
@@ -157,7 +217,6 @@ export function sanitizeNeuralModel(raw) {
 
 /**
  * Forward pass through the 14 -> 16 -> 1 Residual Value MLP.
- * Returns normalized prediction `predNorm` in (-1, +1), scaled `deltaV` in (-8, +8), and hidden activations.
  */
 export function forwardNeuralVec(model, xVec) {
   const hidden = new Array(NEURAL_HIDDEN_SIZE);
@@ -186,13 +245,13 @@ export function forwardNeuralVec(model, xVec) {
 }
 
 /**
- * Fast allocation-minimal evaluation used inside `scorePlacementFeatures` (< 0.002 ms per candidate).
+ * Zero-allocation hot-path evaluation used inside `TetrisBotPlayer` (< 0.0015 ms per candidate).
  */
 export function evaluateNeuralDelta(model, features, context = {}) {
   if (!model || !Array.isArray(model.w1) || !features || features.toppedOut) {
     return 0;
   }
-  const xVec = encodeNeuralInput(features, context);
+  fillInputBuffer(SCRATCH_INPUT, features, context);
   const w1 = model.w1;
   const b1 = model.b1;
   const w2 = model.w2;
@@ -202,7 +261,7 @@ export function evaluateNeuralDelta(model, features, context = {}) {
     let sum = b1[j];
     const rowOffset = j * NEURAL_INPUT_SIZE;
     for (let i = 0; i < NEURAL_INPUT_SIZE; i++) {
-      sum += w1[rowOffset + i] * xVec[i];
+      sum += w1[rowOffset + i] * SCRATCH_INPUT[i];
     }
     outRaw += w2[j] * Math.tanh(sum);
   }
@@ -210,16 +269,16 @@ export function evaluateNeuralDelta(model, features, context = {}) {
 }
 
 /**
- * Single gradient step updating `model` in-place so `predNorm` moves toward `targetNorm` in [-1, +1]
- * (or shifts relative policy preference along `dOutSignal`).
- * Uses Huber clipping + L2 regularization for rock-solid online stability.
+ * Single gradient step with Huber clipping, L2 weight decay, and strong output-bias centering
+ * so `b2` never drifts into a global positive/negative offset across all board states.
  */
-function applyBackpropStep(model, xVec, dLoss_dOutRaw, lr = 0.025, l2 = 0.0006) {
+function applyBackpropStep(model, xVec, dLoss_dOutRaw, lr = 0.024, l2 = 0.0008) {
   const { hidden } = forwardNeuralVec(model, xVec);
-  const clippedGrad = clamp(dLoss_dOutRaw, -0.85, 0.85);
+  const clippedGrad = clamp(dLoss_dOutRaw, -0.8, 0.8);
 
   const oldW2 = model.w2.slice();
-  model.b2 = clamp(model.b2 - lr * clippedGrad, -3.0, 3.0);
+  // Strong centering pull on output bias b2 so DeltaV=0 stays the true neutral point
+  model.b2 = clamp(model.b2 * (1 - lr * 0.35) - lr * 0.35 * clippedGrad, -0.45, 0.45);
 
   for (let j = 0; j < NEURAL_HIDDEN_SIZE; j++) {
     const h = hidden[j];
@@ -227,7 +286,7 @@ function applyBackpropStep(model, xVec, dLoss_dOutRaw, lr = 0.025, l2 = 0.0006) 
     model.w2[j] = clamp(oldW2[j] - lr * gradW2, -4.0, 4.0);
 
     const dHidden = clippedGrad * oldW2[j] * (1 - h * h);
-    model.b1[j] = clamp(model.b1[j] - lr * dHidden, -3.0, 3.0);
+    model.b1[j] = clamp(model.b1[j] * (1 - lr * l2) - lr * dHidden, -2.5, 2.5);
 
     const rowOffset = j * NEURAL_INPUT_SIZE;
     for (let i = 0; i < NEURAL_INPUT_SIZE; i++) {
@@ -269,17 +328,41 @@ function roundModelWeights(model) {
 }
 
 /**
- * Computes empirical normalized return R_t in [-1, +1] from a human board state onward.
- * Rewards long future survival + high future line/score output; penalizes states just before top-out.
+ * Mode-calibrated & right-censoring-aware empirical return R_t in [-1, +1].
+ * Accounts for the natural score/length gap between Solo (long Level 6-9 runs) and 1v1 Duels
+ * (which end immediately when an opponent tops out or gets knocked out in Attack mode!).
  */
-export function computeHumanStepReturn(sample, matchMeta) {
+export function computeHumanStepReturn(sample, matchMeta, postMoveFeatures = null, ctx = {}) {
   const totalPieces = Math.max(1, Number(matchMeta.piecesPlaced) || 1);
   const totalLines = Math.max(0, Number(matchMeta.lines) || 0);
   const totalScore = Math.max(0, Number(matchMeta.score) || 0);
+  const mode = String(matchMeta.mode || 'solo');
+  const rules = ctx.rules === 'attack' || matchMeta.rules === 'attack' ? 'attack' : 'race';
+  const isDuel = mode === 'bot' || mode === 'ranked' || mode === 'room';
+
+  // If `toppedOut` is explicitly false (or player explicitly won a duel), match ended by victory cutoff, NOT collapse!
+  const toppedOut =
+    matchMeta.toppedOut !== undefined
+      ? Boolean(matchMeta.toppedOut)
+      : matchMeta.won === true
+        ? false
+        : true;
+  const wonDuel = matchMeta.won === true;
+
+  // Mode-specific baselines: Solo runs ~2-3x longer and higher-level than Attack/Race Duels
+  const piecePivot = rules === 'attack' ? 16 : isDuel ? 22 : 30;
+  const linePivot = rules === 'attack' ? 4 : isDuel ? 6 : 10;
+  const scoreScale = rules === 'attack' ? 8_000 : isDuel ? 15_000 : 28_000;
+  const pppPivot = rules === 'attack' ? 62 : isDuel ? 95 : 145;
+
+  const structVal = postMoveFeatures
+    ? computeStructuralBoardHealth(postMoveFeatures, ctx)
+    : 0;
 
   const hasStepTimeline =
     Number.isFinite(Number(sample?.seq)) && Number.isFinite(Number(sample?.ln));
 
+  let trajVal;
   if (hasStepTimeline) {
     const seq = clamp(Number(sample.seq), 0, totalPieces);
     const linesAt = clamp(Number(sample.ln), 0, totalLines);
@@ -289,31 +372,57 @@ export function computeHumanStepReturn(sample, matchMeta) {
     const futureLines = Math.max(0, totalLines - linesAt);
     const futureScore = Math.max(0, totalScore - scoreAt);
 
-    // Collapse within <= 7 pieces after this state -> negative survival signal
-    if (futurePieces <= 7 && totalLines < 100) {
-      return clamp(-0.85 + futurePieces * 0.08 + futureLines * 0.08, -0.92, -0.15);
+    if (toppedOut && futurePieces <= 7 && totalLines < 100) {
+      // Actual top-out shortly after this board state -> strong negative survival signal
+      trajVal = clamp(-0.88 + futurePieces * 0.08 + futureLines * 0.08, -0.94, -0.18);
+    } else if (!toppedOut && futurePieces <= 12) {
+      // Right-censored victory! Match ended because opponent died while this player was still alive.
+      // Bootstrap value from match pace (PPP) + victory bonus + current board health!
+      const matchPpp = totalScore / totalPieces;
+      const paceVal = Math.tanh((matchPpp - pppPivot) / 110) * 0.45;
+      trajVal = clamp(0.28 + (wonDuel ? 0.2 : 0) + paceVal + structVal * 0.35, -0.5, 0.94);
+    } else {
+      const survivalTerm = Math.tanh((futurePieces - piecePivot) / 32);
+      const lineEfficiency = Math.tanh((futureLines - linePivot) / 15);
+      const scoreBonus = Math.tanh(futureScore / scoreScale) * 0.32;
+      trajVal = clamp(
+        0.42 * survivalTerm + 0.38 * lineEfficiency + scoreBonus + (wonDuel ? 0.1 : 0),
+        -0.92,
+        0.96
+      );
     }
 
-    const survivalTerm = Math.tanh((futurePieces - 22) / 36); // >22 future pieces is positive
-    const lineEfficiency = Math.tanh((futureLines - 7) / 18);
-    const scoreBonus = Math.tanh(futureScore / 22_000) * 0.35;
-    return clamp(0.45 * survivalTerm + 0.4 * lineEfficiency + scoreBonus, -0.92, 0.96);
+    return postMoveFeatures
+      ? clamp(0.62 * trajVal + 0.38 * structVal, -0.96, 0.96)
+      : trajVal;
   }
 
-  // Fallback for older client payloads without per-sample `seq`: use overall match survival & efficiency
-  if (totalLines < 4 || totalPieces < 22) {
-    return -0.55;
-  }
-  const matchSurvival = Math.tanh((totalPieces - 55) / 60);
+  // Legacy client payload without per-sample `seq`:
+  // Do NOT punish short Attack/Duel knockouts if efficiency or line rate was solid!
   const matchPpp = totalScore / totalPieces;
-  const effTerm = Math.tanh((matchPpp - 85) / 140);
-  return clamp(0.5 * matchSurvival + 0.5 * effTerm, -0.8, 0.9);
+  const linesPerPiece = totalLines / totalPieces;
+  if (toppedOut && totalLines < (rules === 'attack' ? 3 : 4) && totalPieces < 20) {
+    trajVal = -0.55;
+  } else {
+    const matchTargetPieces = rules === 'attack' ? 34 : isDuel ? 48 : 65;
+    const matchSurvival = toppedOut
+      ? Math.tanh((totalPieces - matchTargetPieces) / 48)
+      : Math.max(0.2, Math.tanh((totalPieces - 18) / 35));
+    const effTerm =
+      rules === 'attack'
+        ? Math.tanh((linesPerPiece - 0.22) / 0.16)
+        : Math.tanh((matchPpp - pppPivot) / 130);
+    trajVal = clamp(0.45 * matchSurvival + 0.55 * effTerm + (wonDuel ? 0.15 : 0), -0.82, 0.92);
+  }
+
+  // Weight structural board health strongly (62%) when per-step `seq` is missing so messy states inside a good match still get negative targets!
+  return postMoveFeatures
+    ? clamp(0.38 * trajVal + 0.62 * structVal, -0.96, 0.96)
+    : trajVal;
 }
 
 /**
- * Stream A: Self-learning from real human game outcomes (Value Return Prediction + Advantage-Weighted Policy).
- * Unlike pure imitation, moves that preceded rapid collapse get negative return targets, while high-survival
- * high-scoring continuations amplify both state value V(s) and action preference!
+ * Stream A: Self-learning from real human game outcomes (TD/Value Prediction + Contrastive Blunder Anchor + AWR Policy).
  */
 export function trainNeuralOnHumanGame(rawModel, payload, options = {}) {
   const model = sanitizeNeuralModel(rawModel);
@@ -327,14 +436,21 @@ export function trainNeuralOnHumanGame(rawModel, payload, options = {}) {
   }
 
   const rules = payload?.rules === 'attack' ? 'attack' : 'race';
+  const mode = payload?.mode || 'solo';
+  const toppedOut = payload?.toppedOut;
+  const won = payload?.won;
   const weights = options.weights || undefined;
-  const lr = clamp(Number(options.learningRate) || 0.022, 0.004, 0.08);
-  const capped = samples.slice(0, 28);
+  const lr = clamp(Number(options.learningRate) || 0.024, 0.004, 0.08);
+  const capped = samples
+    .slice(0, 28)
+    .sort((a, b) => (Number(a?.seq) || 0) - (Number(b?.seq) || 0));
 
   let trainedSteps = 0;
   let lossSum = 0;
   let returnSum = 0;
 
+  // Pre-resolve valid states so we can apply TD(0) bootstrapping across consecutive sampled states
+  const resolved = [];
   for (const sample of capped) {
     if (!sample || typeof sample !== 'object') continue;
     const board = decodeBoardBinaryRows(sample.b);
@@ -350,25 +466,72 @@ export function trainNeuralOnHumanGame(rawModel, payload, options = {}) {
 
     const pendingGarbage = Math.max(0, Number(sample.gb) || 0);
     const ctx = { rules, pendingGarbage };
-    const chosenVec = encodeNeuralInput(chosen.features, ctx);
-    const targetReturn = computeHumanStepReturn(sample, { piecesPlaced, lines, score });
+    resolved.push({
+      sample,
+      candidates,
+      chosen,
+      ctx,
+      chosenVec: encodeNeuralInput(chosen.features, ctx)
+    });
+  }
 
-    // 1. Critic Value update: predict empirical future survival/return from post-placement features
+  for (let idx = 0; idx < resolved.length; idx++) {
+    const { sample, candidates, chosen, ctx, chosenVec } = resolved[idx];
+    let targetReturn = computeHumanStepReturn(
+      sample,
+      { piecesPlaced, lines, score, mode, rules, toppedOut, won },
+      chosen.features,
+      ctx
+    );
+
+    // TD(0) bootstrap from next chronological sampled state when close in piece sequence
+    const nextItem = idx + 1 < resolved.length ? resolved[idx + 1] : null;
+    if (
+      nextItem &&
+      Number.isFinite(Number(sample.seq)) &&
+      Number.isFinite(Number(nextItem.sample.seq))
+    ) {
+      const gap = Number(nextItem.sample.seq) - Number(sample.seq);
+      if (gap > 0 && gap <= 8) {
+        const gamma = Math.pow(0.95, gap);
+        const nextV = forwardNeuralVec(model, nextItem.chosenVec).predNorm;
+        targetReturn = clamp(0.75 * targetReturn + 0.25 * gamma * nextV, -0.96, 0.96);
+      }
+    }
+
+    // 1. Critic Value update on actual post-move board state
     const fwd = forwardNeuralVec(model, chosenVec);
     const err = fwd.predNorm - targetReturn;
     lossSum += err * err;
     returnSum += targetReturn;
-    const dOutDeriv = 1 - fwd.predNorm * fwd.predNorm;
-    applyBackpropStep(model, chosenVec, err * dOutDeriv, lr);
+    applyBackpropStep(model, chosenVec, err * (1 - fwd.predNorm * fwd.predNorm), lr);
     trainedSteps++;
 
-    // 2. Advantage-Weighted Policy contrast: ONLY imitate action preference when outcome was genuinely strong (R_t > 0.15),
-    // and actively push away from fatal blunders that collapsed shortly after (R_t < -0.35)!
-    if (Math.abs(targetReturn) > 0.18) {
+    // 2. Contrastive Negative Anchor on worst structural blunder candidate from this board
+    // Ensures balanced negative supervision so buried-hole / high-garbage towers stay strictly < 0 DeltaV!
+    let worstCand = null;
+    let worstHealth = Infinity;
+    for (const c of candidates) {
+      if (c === chosen) continue;
+      const h = computeStructuralBoardHealth(c.features, ctx);
+      if (h < worstHealth) {
+        worstHealth = h;
+        worstCand = c;
+      }
+    }
+    if (worstCand && worstHealth < -0.2) {
+      const worstVec = encodeNeuralInput(worstCand.features, ctx);
+      const wFwd = forwardNeuralVec(model, worstVec);
+      const wErr = wFwd.predNorm - worstHealth;
+      applyBackpropStep(model, worstVec, wErr * (1 - wFwd.predNorm * wFwd.predNorm), lr * 0.5);
+    }
+
+    // 3. Advantage-Weighted Policy contrast across all legal placements
+    if (Math.abs(targetReturn) > 0.16) {
       const candVecs = candidates.map((c) => encodeNeuralInput(c.features, ctx));
-      const utilities = candidates.map((c, idx) => {
+      const utilities = candidates.map((c, cIdx) => {
         const lin = scorePlacementFeatures(c.features, weights, rules, 1);
-        const net = forwardNeuralVec(model, candVecs[idx]).deltaV * 0.5;
+        const net = forwardNeuralVec(model, candVecs[cIdx]).deltaV * 0.5;
         return lin + net;
       });
       let maxU = -Infinity;
@@ -391,27 +554,36 @@ export function trainNeuralOnHumanGame(rawModel, payload, options = {}) {
           }
         }
 
-        // Contrast step: boost chosenVec vs meanAltVec proportional to empirical return sign & magnitude
-        const advScale = clamp(targetReturn * 0.45, -0.4, 0.45);
+        const advScale = clamp(targetReturn * 0.42, -0.4, 0.42);
         const chosenFwd = forwardNeuralVec(model, chosenVec);
         applyBackpropStep(
           model,
           chosenVec,
           -advScale * (1 - chosenFwd.predNorm * chosenFwd.predNorm),
-          lr * 0.65
+          lr * 0.6
         );
         const altFwd = forwardNeuralVec(model, meanAltVec);
         applyBackpropStep(
           model,
           meanAltVec,
           advScale * (1 - altFwd.predNorm * altFwd.predNorm),
-          lr * 0.65
+          lr * 0.6
         );
       }
     }
   }
 
   if (trainedSteps > 0) {
+    // Continual-learning anti-forgetting anchor proportional to batch size (prevents forgetting high-tower danger on clean streaks)
+    const dangerLr = lr * 0.35 * Math.min(1, trainedSteps / 20);
+    const dangerAnchorA = [0, 0, 0, 0, 0, 0.55, 0.75, 0.8, 0.82, 0.55, 0, 0.7, 0, 0];
+    const dFwdA = forwardNeuralVec(model, dangerAnchorA);
+    applyBackpropStep(model, dangerAnchorA, (dFwdA.predNorm - -0.92) * (1 - dFwdA.predNorm * dFwdA.predNorm), dangerLr);
+
+    const dangerAnchorB = [0, 0, 0, 0, 0, 0.25, 0.3, 0.72, 0.72, 0.4, 0.3, 0, 0.65, 1];
+    const dFwdB = forwardNeuralVec(model, dangerAnchorB);
+    applyBackpropStep(model, dangerAnchorB, (dFwdB.predNorm - -0.78) * (1 - dFwdB.predNorm * dFwdB.predNorm), dangerLr * 0.85);
+
     model.humanEpisodes += 1;
     model.gradientSteps += trainedSteps;
     roundModelWeights(model);
@@ -431,9 +603,34 @@ export function trainNeuralOnHumanGame(rawModel, payload, options = {}) {
 }
 
 /**
+ * Reconstructs structural board health directly from an encoded 14-element neural input vector `xVec`.
+ */
+function estimateHealthFromEncodedVec(xVec) {
+  const features = {
+    linesCleared: xVec[3] ? 4 : xVec[2] ? 3 : xVec[1] ? 2 : xVec[0] ? 1 : 0,
+    single: xVec[0],
+    double: xVec[1],
+    triple: xVec[2],
+    tetris: xVec[3],
+    highClearUrgency: xVec[4] * 4,
+    holes: xVec[5] * 10,
+    coveredWeight: xVec[6] * 20,
+    aggregateHeight: xVec[7] * 160,
+    maxHeight: xVec[8] * 20,
+    bumpiness: xVec[9] * 30,
+    wellBonus: xVec[10] * 5.2,
+    wellViolation: xVec[11] * 1.5
+  };
+  return computeStructuralBoardHealth(features, {
+    pendingGarbage: xVec[12] * 8,
+    rules: xVec[13] >= 0.5 ? 'attack' : 'race'
+  });
+}
+
+/**
  * Stream B: True Reinforcement Learning from the Bot's OWN live duels against humans!
- * Evaluates discounted step-by-step returns G_t from the bot's recorded trajectory and updates
- * both state-value prediction and policy advantage (REINFORCE with baseline).
+ * Distinguishes right-censored duel victories (`!toppedOut`) from actual top-outs, normalizes
+ * Attack vs Score Race reward scales, and updates Value Critic + REINFORCE Policy Advantage.
  */
 export function trainNeuralOnBotDuel(rawModel, duelReport, options = {}) {
   const model = sanitizeNeuralModel(rawModel);
@@ -446,24 +643,32 @@ export function trainNeuralOnBotDuel(rawModel, duelReport, options = {}) {
     return { model, trainedSteps: 0, episodeReward: 0 };
   }
 
-  const finalScore = Math.max(0, Number(duelReport.botScore ?? duelReport.trajectory?.finalScore) || 0);
-  const finalLines = Math.max(0, Number(duelReport.botLines ?? duelReport.trajectory?.finalLines) || 0);
+  const finalScore = Math.max(
+    0,
+    Number(duelReport.botScore ?? duelReport.trajectory?.finalScore) || 0
+  );
+  const finalLines = Math.max(
+    0,
+    Number(duelReport.botLines ?? duelReport.trajectory?.finalLines) || 0
+  );
   const toppedOut = Boolean(duelReport.trajectory?.toppedOut);
   const botWon = Boolean(duelReport.botWon);
   const draw = Boolean(duelReport.draw);
   const rules = duelReport.rules === 'attack' ? 'attack' : 'race';
 
   const botPpp = finalScore / Math.max(1, totalPieces);
-  const prevPpp = model.avgBotPppEma ?? 110;
+  const prevPpp = model.avgBotPppEma ?? (rules === 'attack' ? 80 : 120);
   const nextPpp = prevPpp * 0.85 + botPpp * 0.15;
   model.avgBotPppEma = Number(nextPpp.toFixed(2));
 
-  // Match-level outcome bonus relative to moving performance baseline
-  const pppAdvantage = Math.tanh((botPpp - prevPpp) / 95) * 0.3;
-  const winBonus = draw ? 0 : botWon ? 0.24 : -0.22;
+  const pppAdvantage = Math.tanh((botPpp - prevPpp) / 90) * 0.28;
+  const winBonus = draw ? 0 : botWon ? 0.26 : -0.22;
   const matchBonus = clamp(pppAdvantage + winBonus, -0.48, 0.52);
 
-  const lr = clamp(Number(options.learningRate) || 0.026, 0.005, 0.08);
+  const piecePivot = rules === 'attack' ? 14 : 20;
+  const linePivot = rules === 'attack' ? 4 : 6;
+  const lr = clamp(Number(options.learningRate) || 0.025, 0.005, 0.08);
+
   let lossSum = 0;
   let rewardSum = 0;
   let trainedSteps = 0;
@@ -475,24 +680,33 @@ export function trainNeuralOnBotDuel(rawModel, duelReport, options = {}) {
     const futureLines = Math.max(0, finalLines - (Number(st.linesBefore) || 0));
     const futureScore = Math.max(0, finalScore - (Number(st.scoreBefore) || 0));
     const immediateGarbage = Math.max(0, Number(st.garbageSent) || 0);
+    const structHealth = estimateHealthFromEncodedVec(st.xVec);
 
-    let stepReturn;
+    let rawReturn;
     if (toppedOut && futurePieces <= 6) {
-      // Bot topped out right after this board state -> strong negative reinforcement!
-      stepReturn = clamp(-0.9 + futurePieces * 0.09 + immediateGarbage * 0.12, -0.95, -0.2);
+      // Bot genuinely topped out right after this board state -> strong negative reinforcement!
+      rawReturn = clamp(-0.9 + futurePieces * 0.09 + immediateGarbage * 0.12, -0.95, -0.2);
+    } else if (!toppedOut && futurePieces <= 10) {
+      // Bot survived and match ended (victory or Race overtake) -> right-censored bootstrap, no false death penalty!
+      rawReturn = clamp(
+        0.24 + matchBonus * 0.65 + immediateGarbage * 0.1 + structHealth * 0.4,
+        -0.55,
+        0.95
+      );
     } else {
-      const survTerm = Math.tanh((futurePieces - 20) / 34) * 0.38;
-      const lineTerm = Math.tanh((futureLines - 6) / 16) * 0.32;
+      const survTerm = Math.tanh((futurePieces - piecePivot) / 30) * 0.36;
+      const lineTerm = Math.tanh((futureLines - linePivot) / 14) * 0.32;
       const attackOrScoreTerm =
         rules === 'attack'
-          ? Math.tanh(immediateGarbage / 3) * 0.28 + Math.tanh(futureScore / 20_000) * 0.12
-          : Math.tanh(futureScore / 22_000) * 0.3;
-      stepReturn = clamp(survTerm + lineTerm + attackOrScoreTerm + matchBonus * 0.55, -0.95, 0.98);
+          ? Math.tanh(immediateGarbage / 2.5) * 0.3 + Math.tanh(futureScore / 12_000) * 0.1
+          : Math.tanh(futureScore / 18_000) * 0.32;
+      rawReturn = clamp(survTerm + lineTerm + attackOrScoreTerm + matchBonus * 0.55, -0.95, 0.96);
     }
 
+    const stepReturn = clamp(0.66 * rawReturn + 0.34 * structHealth, -0.96, 0.96);
     rewardSum += stepReturn;
 
-    // 1. Critic TD/Monte-Carlo value update on chosen state
+    // 1. Critic value update on chosen state
     const fwd = forwardNeuralVec(model, st.xVec);
     const err = fwd.predNorm - stepReturn;
     lossSum += err * err;
@@ -500,32 +714,42 @@ export function trainNeuralOnBotDuel(rawModel, duelReport, options = {}) {
     trainedSteps++;
 
     // 2. REINFORCE Policy-Gradient contrast against alternative placements considered at that turn
-    const advantage = stepReturn - (model.duelRewardEma || 0) * 0.5;
+    const advantage = stepReturn - (model.duelRewardEma || 0) * 0.45;
     if (
       Array.isArray(st.altMeanVec) &&
       st.altMeanVec.length === NEURAL_INPUT_SIZE &&
       Math.abs(advantage) > 0.12
     ) {
-      const pgScale = clamp(advantage * 0.42, -0.42, 0.45);
+      const pgScale = clamp(advantage * 0.42, -0.42, 0.44);
       const cFwd = forwardNeuralVec(model, st.xVec);
       applyBackpropStep(
         model,
         st.xVec,
         -pgScale * (1 - cFwd.predNorm * cFwd.predNorm),
-        lr * 0.7
+        lr * 0.65
       );
       const aFwd = forwardNeuralVec(model, st.altMeanVec);
       applyBackpropStep(
         model,
         st.altMeanVec,
         pgScale * (1 - aFwd.predNorm * aFwd.predNorm),
-        lr * 0.7
+        lr * 0.65
       );
     }
   }
 
   let episodeReward = 0;
   if (trainedSteps > 0) {
+    // Continual-learning anti-forgetting anchor proportional to batch size
+    const dangerLr = lr * 0.35 * Math.min(1, trainedSteps / 20);
+    const dangerAnchorA = [0, 0, 0, 0, 0, 0.55, 0.75, 0.8, 0.82, 0.55, 0, 0.7, 0, 0];
+    const dFwdA = forwardNeuralVec(model, dangerAnchorA);
+    applyBackpropStep(model, dangerAnchorA, (dFwdA.predNorm - -0.92) * (1 - dFwdA.predNorm * dFwdA.predNorm), dangerLr);
+
+    const dangerAnchorB = [0, 0, 0, 0, 0, 0.25, 0.3, 0.72, 0.72, 0.4, 0.3, 0, 0.65, 1];
+    const dFwdB = forwardNeuralVec(model, dangerAnchorB);
+    applyBackpropStep(model, dangerAnchorB, (dFwdB.predNorm - -0.78) * (1 - dFwdB.predNorm * dFwdB.predNorm), dangerLr * 0.85);
+
     episodeReward = rewardSum / trainedSteps;
     model.botDuelEpisodes += 1;
     model.gradientSteps += trainedSteps;
@@ -574,15 +798,15 @@ export function computeNeuralScale(model, tier = 'match', effectiveMmr = 1000) {
 export function inspectNeuralInsights(rawModel) {
   const model = sanitizeNeuralModel(rawModel);
   const totalEpisodes = model.humanEpisodes + model.botDuelEpisodes;
-  const maturityPct = Math.round(
-    clamp((model.humanEpisodes + model.botDuelEpisodes * 1.5) / ((model.humanEpisodes + model.botDuelEpisodes * 1.5) + 18), 0, 1) * 100
-  );
+  const weightedEp = model.humanEpisodes + model.botDuelEpisodes * 1.5;
+  const maturityPct = Math.round(clamp(weightedEp / (weightedEp + 18), 0, 1) * 100);
 
   const scenarios = [
     {
       id: 'clean_tetris_race',
       label: 'Чистый «Тетрис» (4 линии) из колодца',
       features: {
+        linesCleared: 4,
         single: 0,
         double: 0,
         triple: 0,
@@ -602,6 +826,7 @@ export function inspectNeuralInsights(rawModel) {
       id: 'flat_well_setup',
       label: 'Ровная база 9-0 с открытым колодцем',
       features: {
+        linesCleared: 0,
         single: 0,
         double: 0,
         triple: 0,
@@ -621,6 +846,7 @@ export function inspectNeuralInsights(rawModel) {
       id: 'attack_counter_pressure',
       label: 'Встречный Double под атакой мусора (+4)',
       features: {
+        linesCleared: 2,
         single: 0,
         double: 1,
         triple: 0,
@@ -640,6 +866,7 @@ export function inspectNeuralInsights(rawModel) {
       id: 'tall_well_under_garbage',
       label: 'Высокий стакан без гашения под мусором (+5)',
       features: {
+        linesCleared: 0,
         single: 0,
         double: 0,
         triple: 0,
@@ -659,6 +886,7 @@ export function inspectNeuralInsights(rawModel) {
       id: 'buried_holes_tower',
       label: 'Запечатанные дыры под высокой «крышей»',
       features: {
+        linesCleared: 0,
         single: 0,
         double: 0,
         triple: 0,

@@ -168,7 +168,14 @@ export class PlayerTelemetryTracker {
     }
   }
 
-  finishGame({ score = 0, lines = 0, level = 0, durationMs = 0 } = {}) {
+  finishGame({
+    score = 0,
+    lines = 0,
+    level = 0,
+    durationMs = 0,
+    toppedOut = true,
+    won = null
+  } = {}) {
     if (!this.active) return null;
     this.active = false;
     this._currentTurn = null;
@@ -189,6 +196,8 @@ export class PlayerTelemetryTracker {
       mode: this.mode,
       rules: this.rules,
       inputMethod,
+      toppedOut: Boolean(toppedOut),
+      won: won === null || won === undefined ? null : Boolean(won),
       durationMs: Math.max(1000, Math.round(Number(durationMs) || this.totalPieceMs)),
       score: Math.max(0, Math.floor(Number(score) || 0)),
       lines: Math.max(0, Math.floor(Number(lines) || 0)),

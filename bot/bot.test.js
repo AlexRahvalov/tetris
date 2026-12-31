@@ -20,8 +20,10 @@ import {
   encodeBoardBinaryRows,
   enumerateLegalPlacements,
   fitWeightsFromMoveSamples,
+  computeHumanStepReturn,
   createInitialNeuralModel,
   evaluateNeuralDelta,
+  inspectNeuralInsights,
   trainNeuralOnHumanGame,
   resolveMmrBucket
 } from './index.js';
@@ -796,4 +798,80 @@ test('self-learning Residual Value Neural Network learns survival value from hum
   const afterNeuralReset = repo.getDetailedEvolution();
   assert.equal(afterNeuralReset.neural.totalEpisodes, 0);
   assert.equal(afterNeuralReset.totalGamesLearned, 1, 'Resetting neural net must preserve bucket games');
+});
+
+test('right-censored duel wins, zero-centered negative tower probes, and Attack-mode garbage defense work accurately', () => {
+  // 1. A short 18-piece Attack duel victory (toppedOut: false, won: true, 712 pts) is rewarded, NOT penalized as collapse!
+  const winRet = computeHumanStepReturn(
+    { seq: 16, ln: 4, sc: 712, gb: 2 },
+    { piecesPlaced: 18, lines: 4, score: 712, mode: 'bot', rules: 'attack', toppedOut: false, won: true }
+  );
+  const collapseRet = computeHumanStepReturn(
+    { seq: 16, ln: 1, sc: 280, gb: 4 },
+    { piecesPlaced: 18, lines: 1, score: 280, mode: 'bot', rules: 'attack', toppedOut: true, won: false }
+  );
+  assert.ok(winRet > 0.2, `Expected positive return for 18-piece Attack knockout win, got ${winRet}`);
+  assert.ok(collapseRet < -0.3, `Expected negative return for 18-piece top-out loss, got ${collapseRet}`);
+
+  // 2. Contrastive & structural neural training keeps clean Tetris positive AND buried-hole/garbage towers strictly negative!
+  let model = createInitialNeuralModel(20261231);
+  const wellBoard = createEmptyBoard();
+  for (let y = 17; y < 20; y++) {
+    for (let x = 0; x < 7; x++) wellBoard[y][x] = 'L';
+  }
+  const wellEnc = encodeBoardBinaryRows(wellBoard);
+  const tetrisReadyBoard = createEmptyBoard();
+  for (let y = 16; y < 20; y++) {
+    for (let x = 0; x < 9; x++) tetrisReadyBoard[y][x] = 'J';
+  }
+  const tetrisReadyEnc = encodeBoardBinaryRows(tetrisReadyBoard);
+
+  for (let i = 0; i < 16; i++) {
+    model = trainNeuralOnHumanGame(model, {
+      mode: 'solo',
+      rules: 'race',
+      toppedOut: false,
+      piecesPlaced: 110,
+      lines: 48,
+      score: 42000,
+      samples: [
+        { b: wellEnc, p: 'O', r: 0, x: 7, seq: 20, ln: 10, sc: 6000, gb: 0 },
+        { b: tetrisReadyEnc, p: 'I', r: 1, x: 7, seq: 24, ln: 14, sc: 8400, gb: 0 }
+      ]
+    }).model;
+  }
+  const insights = inspectNeuralInsights(model);
+  const tetrisProbe = insights.probes.find((p) => p.id === 'clean_tetris_race');
+  const wellProbe = insights.probes.find((p) => p.id === 'flat_well_setup');
+  const towerProbe = insights.probes.find((p) => p.id === 'buried_holes_tower');
+  assert.ok(tetrisProbe.deltaV > 1.0, `Expected positive DeltaV on clean Tetris, got ${tetrisProbe.deltaV}`);
+  assert.ok(wellProbe.deltaV > 0.5, `Expected positive DeltaV on flat 9-0 well, got ${wellProbe.deltaV}`);
+  assert.ok(towerProbe.deltaV < -0.8, `Expected strictly negative DeltaV on buried-holes tower, got ${towerProbe.deltaV}`);
+
+  // 3. In Attack mode with incoming garbage (+5), match bot does NOT slow down tempo even when ahead on score,
+  // and willingly clears right-well rows to cancel imminent garbage push!
+  const attackBot = new TetrisBotPlayer({
+    seed: 515,
+    playerMmr: 1080,
+    difficulty: BOT_DIFFICULTIES.MATCH,
+    rules: 'attack'
+  });
+  attackBot.engine.score = 2400;
+  attackBot.notifyHumanScore(900);
+  attackBot.receiveGarbage(5, 3);
+  const pacingUnderGarbage = attackBot._getLivePacingModifiers(9);
+  assert.equal(pacingUnderGarbage.delayMult, 1.0, 'Attack bot must not relax tempo while pending garbage > 0');
+
+  // Set up 9-row stack where col 9 has a 2-row clear opportunity with 'I' / 'L' under +5 incoming garbage
+  attackBot.engine.board = createEmptyBoard();
+  for (let y = 11; y < 20; y++) {
+    for (let x = 0; x < 9; x++) {
+      if (y >= 18 || x !== 4) attackBot.engine.board[y][x] = 'T';
+    }
+  }
+  const rescuePlan = attackBot._choosePlacementForType('I', 0, 'O', 9);
+  assert.ok(
+    (rescuePlan.features?.linesCleared || 0) >= 2,
+    `Expected Attack bot under +5 garbage to clear lines immediately, got ${rescuePlan.features?.linesCleared}`
+  );
 });

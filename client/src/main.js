@@ -2890,11 +2890,13 @@ function updateDuelBoardOverlay() {
 
 const telemetry = new PlayerTelemetryTracker();
 
-function flushGameTelemetry(durationMs) {
+function flushGameTelemetry(durationMs, { won = null } = {}) {
   const report = telemetry.finishGame({
     score: engine.score,
     lines: engine.lines,
     level: engine.level,
+    toppedOut: Boolean(engine.gameOver),
+    won,
     durationMs
   });
   if (report && net.hasSession()) {
@@ -3205,7 +3207,9 @@ function onDuelMatchEnd(msg) {
 
   // Ensure our best score & gameplay telemetry are saved if match ended while we were still alive
   const matchDurationMs = Math.max(1000, Date.now() - state.gameStartedAt);
-  flushGameTelemetry(matchDurationMs);
+  flushGameTelemetry(matchDurationMs, {
+    won: msg.draw ? null : Boolean(msg.youWon)
+  });
   if (!engine.gameOver && engine.score > 0) {
     recordAndSyncScore(matchDurationMs);
   }

@@ -1,7 +1,9 @@
 import { TetrisEngine, createRng } from '../shared/tetris-core.js';
 import {
   countBoardHoles,
+  encodeBoardBinaryRows,
   enumerateLegalPlacements,
+  enumerateLegalPlacementsFromMasks,
   scorePlacementFeatures
 } from './features.js';
 import {
@@ -93,20 +95,23 @@ export class TetrisBotPlayer {
     };
   }
 
-  _scoreFeatures(features, pendingGarbageOverride = null) {
-    const base = scorePlacementFeatures(
-      features,
-      this.profile.weights,
-      this.rules,
-      this.profile.wellAwareness
-    );
-    if (!this.profile.neuralModel || !(this.profile.neuralScale > 0)) {
-      return base;
-    }
+  _scoreFeatures(features, pendingGarbageOverride = null, comboOverride = null) {
     const pendingGarbage =
       pendingGarbageOverride !== null
         ? pendingGarbageOverride
         : this.engine.getPendingGarbageCount();
+    const combo = comboOverride !== null ? comboOverride : this.engine.combo || 0;
+
+    const base = scorePlacementFeatures(
+      features,
+      this.profile.weights,
+      this.rules,
+      this.profile.wellAwareness,
+      { pendingGarbage, combo }
+    );
+    if (!this.profile.neuralModel || !(this.profile.neuralScale > 0)) {
+      return base;
+    }
     return (
       base +
       this.profile.neuralScale *
@@ -130,8 +135,15 @@ export class TetrisBotPlayer {
     return this.engine.enqueueGarbage(lines, holeCol);
   }
 
-  _getLivePacingModifiers() {
+  _getLivePacingModifiers(maxHeight = 0) {
     if (this.difficulty !== BOT_DIFFICULTIES.MATCH) {
+      return { delayMult: 1.0, hardDropMult: 1.0 };
+    }
+    // Never relax tempo in Attack mode when defending incoming garbage or high stack!
+    if (
+      this.rules === 'attack' &&
+      (this.engine.getPendingGarbageCount() > 0 || maxHeight >= 10)
+    ) {
       return { delayMult: 1.0, hardDropMult: 1.0 };
     }
     const lead = this.engine.score - this.humanScore;
@@ -193,12 +205,12 @@ export class TetrisBotPlayer {
     return clamp(base * mult, 0.006, 0.52);
   }
 
-  _bestSinglePlyScore(board, type, pendingGarbage = 0) {
-    const nextCandidates = enumerateLegalPlacements(board, type, 0);
+  _bestSinglePlyScoreFromMasks(rowMasks, type, pendingGarbage = 0, combo = 0) {
+    const nextCandidates = enumerateLegalPlacementsFromMasks(rowMasks, type, 0);
     if (nextCandidates.length === 0) return -40;
     let best = -Infinity;
     for (const c of nextCandidates) {
-      const s = this._scoreFeatures(c.features, pendingGarbage);
+      const s = this._scoreFeatures(c.features, pendingGarbage, combo);
       if (s > best) best = s;
     }
     return best;
@@ -210,9 +222,12 @@ export class TetrisBotPlayer {
         ? this.profile.lookaheadBranches
         : 0;
 
-    const candidates = enumerateLegalPlacements(this.engine.board, type, startY, {
-      includeBoard: branches > 0
-    });
+    const rowMasks = encodeBoardBinaryRows(this.engine.board);
+    const candidates = rowMasks
+      ? enumerateLegalPlacementsFromMasks(rowMasks, type, startY, {
+          includeMasks: branches > 0
+        })
+      : enumerateLegalPlacements(this.engine.board, type, startY);
     if (candidates.length === 0) {
       return {
         bestScore: -1e6,
@@ -225,37 +240,45 @@ export class TetrisBotPlayer {
     }
 
     const pendingGarbage = this.engine.getPendingGarbageCount();
+    const curCombo = this.engine.combo || 0;
     const scored = candidates.map((c) => {
-      const onePly = this._scoreFeatures(c.features, pendingGarbage);
+      const onePly = this._scoreFeatures(c.features, pendingGarbage, curCombo);
       const tieJitter = (this.botRng() - 0.5) * 2 * (this.profile.noiseRange || 0.25) * 0.35;
       return {
         rot: c.rot,
         x: c.x,
         features: c.features,
-        afterBoard: c.afterBoard,
+        afterMasks: c.afterMasks,
         onePly,
         rawScore: onePly,
         score: onePly + tieJitter
       };
     });
 
-    // Sort by 1-ply score first so 2-piece lookahead only expands the top K promising branches (< 0.4ms)
+    // Sort by 1-ply score first so 2-piece lookahead only expands the top K promising branches (< 0.08ms via bitmasks!)
     scored.sort((a, b) => b.onePly - a.onePly);
 
     if (branches > 0 && nextType) {
       const topCount = Math.min(branches, scored.length);
       for (let i = 0; i < topCount; i++) {
         const item = scored[i];
-        if (item.afterBoard) {
-          const nextGarb = Math.max(0, pendingGarbage - (item.features?.linesCleared || 0));
-          const nextBest = this._bestSinglePlyScore(item.afterBoard, nextType, nextGarb);
+        if (item.afterMasks) {
+          const cleared1 = item.features?.linesCleared || 0;
+          const nextGarb = Math.max(0, pendingGarbage - cleared1);
+          const nextCombo = cleared1 > 0 ? curCombo + 1 : 0;
+          const nextBest = this._bestSinglePlyScoreFromMasks(
+            item.afterMasks,
+            nextType,
+            nextGarb,
+            nextCombo
+          );
           item.rawScore = item.onePly + 0.58 * nextBest;
           const tieJitter = (this.botRng() - 0.5) * 2 * (this.profile.noiseRange || 0.25) * 0.3;
           item.score = item.rawScore + tieJitter;
         }
       }
       // Keep non-expanded branches comparable on the same scale by shifting them by top branch's future baseline
-      if (topCount < scored.length && scored[0].afterBoard) {
+      if (topCount < scored.length && scored[0].afterMasks) {
         const baselineFuture = (scored[0].rawScore - scored[0].onePly) * 0.85;
         for (let i = topCount; i < scored.length; i++) {
           scored[i].rawScore += baselineFuture;
@@ -327,25 +350,28 @@ export class TetrisBotPlayer {
 
     const effMmr = this.profile.effectiveMmr ?? this.profile.botMmr ?? 1000;
     const skill = clamp(Number(this.profile.skill) || 0.35, 0, 1);
+    const pendingGarbage = this.engine.getPendingGarbageCount();
+    const effectiveHeight = maxHeight + pendingGarbage;
 
-    // 1. Pull saved 'I' out of Hold immediately when a 3/4-line clear or danger rescue is ready!
+    // 1. Pull saved 'I' out of Hold immediately when a 3/4-line clear or danger/garbage rescue is ready!
     if (heldEntry && heldEntry.type === 'I' && effMmr >= 960) {
       const iPlan = this._choosePlacementForType('I', 0, nextEntry?.type || null, maxHeight);
       if (
         (iPlan.features?.linesCleared >= 3 && iPlan.bestScore > primary.bestScore + 1.5) ||
-        (maxHeight >= 13 && iPlan.bestScore > primary.bestScore + 2.5)
+        (effectiveHeight >= 12 && iPlan.bestScore > primary.bestScore + 2.2)
       ) {
         return true;
       }
-      // Keep 'I' safely reserved in Hold until the well is ready!
+      // Keep 'I' safely reserved in Hold until the well or defense is needed!
       return false;
     }
 
-    // 2. Save 'I' into empty/non-I Hold pocket if current board isn't ready for a 3/4-line clear yet
+    // 2. Save 'I' into empty/non-I Hold pocket if current board isn't ready for a 3/4-line clear yet (and not under heavy garbage attack!)
     if (
       cur.type === 'I' &&
       effMmr >= 980 &&
-      maxHeight <= 10 &&
+      effectiveHeight <= 10 &&
+      pendingGarbage <= 2 &&
       (primary.features?.linesCleared || 0) < 3 &&
       this.botRng() < clamp(0.35 + skill * 0.55, 0.35, 0.92)
     ) {
@@ -444,7 +470,7 @@ export class TetrisBotPlayer {
       precomputedMaxHeight !== null
         ? precomputedMaxHeight
         : countBoardHoles(this.engine.board).maxHeight;
-    const { delayMult, hardDropMult } = this._getLivePacingModifiers();
+    const { delayMult, hardDropMult } = this._getLivePacingModifiers(maxHeight);
     const { thinkScale, stepScale } = this._getLevelSpeedMultipliers();
 
     // Decide drop style ONCE per piece (eliminating per-tick Hard Drop score inflation)

@@ -7,6 +7,7 @@ export {
   decodeBoardBinaryRows,
   encodeBoardBinaryRows,
   enumerateLegalPlacements,
+  enumerateLegalPlacementsFromMasks,
   extractPlacementFeatures,
   sanitizeWeights,
   scorePlacementFeatures
@@ -43,6 +44,7 @@ export {
   NEURAL_OUTPUT_SCALE,
   computeHumanStepReturn,
   computeNeuralScale,
+  computeStructuralBoardHealth,
   createInitialNeuralModel,
   encodeNeuralInput,
   evaluateNeuralDelta,
