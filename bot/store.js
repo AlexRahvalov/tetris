@@ -19,6 +19,13 @@ import {
   updateBehavioralStats
 } from './learner.js';
 import { MIN_TELEMETRY_PIECES } from './telemetry.js';
+import {
+  createInitialNeuralModel,
+  inspectNeuralInsights,
+  sanitizeNeuralModel,
+  trainNeuralOnBotDuel,
+  trainNeuralOnHumanGame
+} from './neural.js';
 
 const MAX_EVENTS_PER_BUCKET = 240;
 const DIFF_KEYS = [BOT_DIFFICULTIES.EASY, BOT_DIFFICULTIES.MATCH, BOT_DIFFICULTIES.MASTER];
@@ -173,6 +180,12 @@ export function createBotRepository(db) {
       );
 
       CREATE INDEX IF NOT EXISTS idx_bot_events_bucket ON bot_learning_events(bucket, id DESC);
+
+      CREATE TABLE IF NOT EXISTS bot_neural_models (
+        id TEXT PRIMARY KEY,
+        model_json TEXT NOT NULL DEFAULT '{}',
+        updated_at INTEGER NOT NULL DEFAULT 0
+      );
     `);
 
     const cols = db.prepare('PRAGMA table_info(bot_bucket_profiles)').all();
@@ -231,6 +244,37 @@ export function createBotRepository(db) {
 
   const selectBucketStmt = db.prepare('SELECT * FROM bot_bucket_profiles WHERE bucket = ?');
   const selectAllStmt = db.prepare('SELECT * FROM bot_bucket_profiles');
+  let selectNeuralStmt = null;
+  try {
+    selectNeuralStmt = db.prepare('SELECT * FROM bot_neural_models WHERE id = ?');
+  } catch {
+    selectNeuralStmt = null;
+  }
+  const upsertNeuralStmt = canWrite
+    ? db.prepare(`
+        INSERT INTO bot_neural_models (id, model_json, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          model_json = excluded.model_json,
+          updated_at = excluded.updated_at
+      `)
+    : null;
+
+  function readNeuralModel() {
+    if (!selectNeuralStmt) return createInitialNeuralModel();
+    try {
+      const row = selectNeuralStmt.get('global');
+      if (!row) return createInitialNeuralModel();
+      return sanitizeNeuralModel(safeJsonParse(row.model_json, null));
+    } catch {
+      return createInitialNeuralModel();
+    }
+  }
+
+  function writeNeuralModel(model, now = Date.now()) {
+    if (!upsertNeuralStmt) return;
+    upsertNeuralStmt.run('global', JSON.stringify(sanitizeNeuralModel(model)), now);
+  }
 
   function readBucketState(bucketId) {
     const row = selectBucketStmt.get(bucketId);
@@ -392,6 +436,7 @@ export function createBotRepository(db) {
   function buildContextForState(state, tier, inputMethod = null) {
     const meta = getBucketMeta(state.bucket);
     const localBeh = resolveBlendedInputBehavior(state.behavior, inputMethod);
+    const neuralModel = readNeuralModel();
 
     const winrateOffsetMmr =
       tier === BOT_DIFFICULTIES.MATCH
@@ -446,7 +491,8 @@ export function createBotRepository(db) {
           humanWins: state.humanWins,
           winrateOffsetMmr,
           behavior: blendedBeh,
-          weights: useWeights
+          weights: useWeights,
+          neuralModel
         };
       }
     }
@@ -463,7 +509,8 @@ export function createBotRepository(db) {
       humanWins: state.humanWins,
       winrateOffsetMmr,
       behavior: localBeh,
-      weights: state.weights
+      weights: state.weights,
+      neuralModel
     };
   }
 
@@ -652,6 +699,20 @@ export function createBotRepository(db) {
       }
     }
 
+    // Layer 4: Outcome-driven Value Neural Network training on real human trajectories
+    let neuralTrainedSteps = 0;
+    if (lines >= 2 && piecesPlaced >= 12 && Array.isArray(payload.samples) && payload.samples.length > 0) {
+      const curNeural = readNeuralModel();
+      const nRes = trainNeuralOnHumanGame(curNeural, payload, {
+        weights: state.weights,
+        now
+      });
+      if (nRes.trainedSteps > 0) {
+        neuralTrainedSteps = nRes.trainedSteps;
+        writeNeuralModel(nRes.model, now);
+      }
+    }
+
     const modeLabel =
       payload.mode === 'ranked'
         ? 'Рейтинг 1×1'
@@ -672,13 +733,14 @@ export function createBotRepository(db) {
       bucket: bucketId,
       sampleGames: state.sampleGames,
       samplePieces: state.samplePieces,
-      acceptedMoves: fitRes.acceptedSamples
+      acceptedMoves: fitRes.acceptedSamples,
+      neuralTrainedSteps
     };
   }
 
   /**
    * Records a finished Bot vs Human match outcome across all difficulties,
-   * while auto-calibrating 'match' («Мой уровень») toward 50% winrate.
+   * auto-calibrates 'match' («Мой уровень») toward 50% winrate, and runs RL self-learning on the bot's own duel trajectory!
    */
   function recordBotMatchOutcome({
     playerMmr = 1000,
@@ -686,7 +748,10 @@ export function createBotRepository(db) {
     botWon = false,
     draw = false,
     botScore = null,
-    humanScore = null
+    botLines = null,
+    humanScore = null,
+    rules = 'race',
+    botTrajectory = null
   }) {
     const tier = normalizeBotDifficulty(difficulty);
     const targetMmr =
@@ -722,6 +787,33 @@ export function createBotRepository(db) {
 
     const now = Date.now();
     writeBucketState(state, now);
+
+    // Layer 4B: True Reinforcement Learning on the bot's own real duel trajectory!
+    let rlTrainedSteps = 0;
+    let rlEpisodeReward = null;
+    if (botTrajectory && Array.isArray(botTrajectory.steps) && botTrajectory.steps.length >= 3) {
+      const curNeural = readNeuralModel();
+      const rlRes = trainNeuralOnBotDuel(
+        curNeural,
+        {
+          trajectory: botTrajectory,
+          botScore,
+          botLines,
+          humanScore,
+          botWon,
+          draw,
+          rules,
+          difficulty: tier
+        },
+        { now }
+      );
+      if (rlRes.trainedSteps > 0) {
+        rlTrainedSteps = rlRes.trainedSteps;
+        rlEpisodeReward = rlRes.episodeReward;
+        writeNeuralModel(rlRes.model, now);
+      }
+    }
+
     const offset = computeWinrateSkillOffset(state.botWins, state.humanWins);
     const tierLabel =
       tier === BOT_DIFFICULTIES.EASY
@@ -733,11 +825,15 @@ export function createBotRepository(db) {
       Number.isFinite(Number(humanScore)) && Number.isFinite(Number(botScore))
         ? ` (${Math.floor(Number(humanScore))} : ${Math.floor(Number(botScore))})`
         : '';
+    const rlNote =
+      rlTrainedSteps > 0 && rlEpisodeReward !== null
+        ? ` · RL ${rlEpisodeReward >= 0 ? '+' : ''}${rlEpisodeReward.toFixed(2)}`
+        : '';
     const outcomeLabel = draw ? 'Ничья' : botWon ? 'Победа бота' : 'Победа игрока';
 
     appendEvolutionEvent(state, {
       eventType: draw ? 'duel_draw' : botWon ? 'bot_win' : 'human_win',
-      note: `[${tierLabel}] ${outcomeLabel}${scoreNote} · баланс ${state.humanWins}:${state.botWins} (${offset >= 0 ? '+' : ''}${offset} MMR)`,
+      note: `[${tierLabel}] ${outcomeLabel}${scoreNote} · баланс ${state.humanWins}:${state.botWins} (${offset >= 0 ? '+' : ''}${offset} MMR)${rlNote}`,
       createdAt: now
     });
 
@@ -747,7 +843,9 @@ export function createBotRepository(db) {
       botWins: state.botWins,
       humanWins: state.humanWins,
       duelStats: summarizeTierDuelStats(tierStats),
-      winrateOffsetMmr: offset
+      winrateOffsetMmr: offset,
+      rlTrainedSteps,
+      rlEpisodeReward
     };
   }
 
@@ -812,11 +910,14 @@ export function createBotRepository(db) {
       };
     });
 
+    const neural = readNeuralModel();
     return {
       totalGamesLearned,
       totalPiecesLearned,
       totalMoveSamples,
       totalBotDuels,
+      neuralEpisodes: (neural.humanEpisodes || 0) + (neural.botDuelEpisodes || 0),
+      neuralSteps: neural.gradientSteps || 0,
       buckets
     };
   }
@@ -1018,6 +1119,7 @@ export function createBotRepository(db) {
           ? Math.round((totalMatchHumanWins / matchDecisiveTotal) * 100)
           : null,
       duelsByDifficulty,
+      neural: inspectNeuralInsights(readNeuralModel()),
       defaultWeights: { ...DEFAULT_HEURISTIC_WEIGHTS },
       weightBounds: { ...WEIGHT_BOUNDS },
       buckets,
@@ -1030,6 +1132,10 @@ export function createBotRepository(db) {
    */
   function resetLearning(bucketId = null) {
     if (!canWrite) throw new Error('База открыта только для чтения');
+    if (bucketId === 'neural') {
+      db.prepare('DELETE FROM bot_neural_models').run();
+      return { resetBucket: 'neural' };
+    }
     if (bucketId && bucketId !== 'all' && MMR_BUCKETS.some((b) => b.id === bucketId)) {
       db.prepare('DELETE FROM bot_bucket_profiles WHERE bucket = ?').run(bucketId);
       db.prepare('DELETE FROM bot_learning_events WHERE bucket = ?').run(bucketId);
@@ -1037,6 +1143,7 @@ export function createBotRepository(db) {
     }
     db.prepare('DELETE FROM bot_bucket_profiles').run();
     db.prepare('DELETE FROM bot_learning_events').run();
+    db.prepare('DELETE FROM bot_neural_models').run();
     return { resetBucket: 'all' };
   }
 

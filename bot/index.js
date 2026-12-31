@@ -36,4 +36,21 @@ export {
   PlayerTelemetryTracker
 } from './telemetry.js';
 
+export {
+  NEURAL_FEATURE_NAMES,
+  NEURAL_HIDDEN_SIZE,
+  NEURAL_INPUT_SIZE,
+  NEURAL_OUTPUT_SCALE,
+  computeHumanStepReturn,
+  computeNeuralScale,
+  createInitialNeuralModel,
+  encodeNeuralInput,
+  evaluateNeuralDelta,
+  forwardNeuralVec,
+  inspectNeuralInsights,
+  sanitizeNeuralModel,
+  trainNeuralOnBotDuel,
+  trainNeuralOnHumanGame
+} from './neural.js';
+
 export { createBotRepository } from './store.js';

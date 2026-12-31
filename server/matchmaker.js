@@ -1125,7 +1125,10 @@ export class Matchmaker {
             botWon: winnerUserId === botSlot.userId,
             draw: winnerUserId === null,
             botScore: botSlot.score,
-            humanScore: humanSlot.score
+            botLines: botSlot.lines,
+            humanScore: humanSlot.score,
+            rules: room.rules,
+            botTrajectory: room.botPlayer ? room.botPlayer.getDuelTrajectorySummary() : null
           });
         } catch {
           // ignore learning store error

@@ -9,6 +9,13 @@ import {
   calibrateBotProfile,
   normalizeBotDifficulty
 } from './calibration.js';
+import {
+  NEURAL_INPUT_SIZE,
+  encodeNeuralInput,
+  evaluateNeuralDelta
+} from './neural.js';
+
+const MAX_DUEL_TRAJECTORY_STEPS = 28;
 
 function clamp(v, minV, maxV) {
   return Math.max(minV, Math.min(maxV, v));
@@ -59,6 +66,9 @@ export class TetrisBotPlayer {
     this.currentStepMs = this.profile.stepMs;
     this.currentSoftStepMs = 110;
     this.actionCooldownMs = this.profile.thinkMs * this.speedScale;
+    this.trajectory = [];
+    this._trajSeenCount = 0;
+    this._lastCommittedStep = null;
   }
 
   reset(seed) {
@@ -68,6 +78,43 @@ export class TetrisBotPlayer {
     this.humanScore = 0;
     this.plannedPieceSeq = -1;
     this.actionCooldownMs = this.profile.thinkMs * this.speedScale;
+    this.trajectory = [];
+    this._trajSeenCount = 0;
+    this._lastCommittedStep = null;
+  }
+
+  getDuelTrajectorySummary() {
+    return {
+      piecesPlaced: this.engine.pieceSeq,
+      finalScore: this.engine.score,
+      finalLines: this.engine.lines,
+      toppedOut: Boolean(this.engine.gameOver),
+      steps: this.trajectory
+    };
+  }
+
+  _scoreFeatures(features, pendingGarbageOverride = null) {
+    const base = scorePlacementFeatures(
+      features,
+      this.profile.weights,
+      this.rules,
+      this.profile.wellAwareness
+    );
+    if (!this.profile.neuralModel || !(this.profile.neuralScale > 0)) {
+      return base;
+    }
+    const pendingGarbage =
+      pendingGarbageOverride !== null
+        ? pendingGarbageOverride
+        : this.engine.getPendingGarbageCount();
+    return (
+      base +
+      this.profile.neuralScale *
+        evaluateNeuralDelta(this.profile.neuralModel, features, {
+          rules: this.rules,
+          pendingGarbage
+        })
+    );
   }
 
   /**
@@ -146,17 +193,12 @@ export class TetrisBotPlayer {
     return clamp(base * mult, 0.006, 0.52);
   }
 
-  _bestSinglePlyScore(board, type) {
+  _bestSinglePlyScore(board, type, pendingGarbage = 0) {
     const nextCandidates = enumerateLegalPlacements(board, type, 0);
     if (nextCandidates.length === 0) return -40;
     let best = -Infinity;
     for (const c of nextCandidates) {
-      const s = scorePlacementFeatures(
-        c.features,
-        this.profile.weights,
-        this.rules,
-        this.profile.wellAwareness
-      );
+      const s = this._scoreFeatures(c.features, pendingGarbage);
       if (s > best) best = s;
     }
     return best;
@@ -172,16 +214,19 @@ export class TetrisBotPlayer {
       includeBoard: branches > 0
     });
     if (candidates.length === 0) {
-      return { bestScore: -1e6, bestRot: 0, bestX: 3, features: null };
+      return {
+        bestScore: -1e6,
+        bestRot: 0,
+        bestX: 3,
+        features: null,
+        xVec: null,
+        altMeanVec: null
+      };
     }
 
+    const pendingGarbage = this.engine.getPendingGarbageCount();
     const scored = candidates.map((c) => {
-      const onePly = scorePlacementFeatures(
-        c.features,
-        this.profile.weights,
-        this.rules,
-        this.profile.wellAwareness
-      );
+      const onePly = this._scoreFeatures(c.features, pendingGarbage);
       const tieJitter = (this.botRng() - 0.5) * 2 * (this.profile.noiseRange || 0.25) * 0.35;
       return {
         rot: c.rot,
@@ -202,7 +247,8 @@ export class TetrisBotPlayer {
       for (let i = 0; i < topCount; i++) {
         const item = scored[i];
         if (item.afterBoard) {
-          const nextBest = this._bestSinglePlyScore(item.afterBoard, nextType);
+          const nextGarb = Math.max(0, pendingGarbage - (item.features?.linesCleared || 0));
+          const nextBest = this._bestSinglePlyScore(item.afterBoard, nextType, nextGarb);
           item.rawScore = item.onePly + 0.58 * nextBest;
           const tieJitter = (this.botRng() - 0.5) * 2 * (this.profile.noiseRange || 0.25) * 0.3;
           item.score = item.rawScore + tieJitter;
@@ -219,6 +265,28 @@ export class TetrisBotPlayer {
       scored.sort((a, b) => b.score - a.score);
     }
 
+    // Build baseline alternative feature vector over top candidates for RL policy-gradient learning
+    const altPool = scored.slice(0, Math.min(6, scored.length));
+    const topRaw = altPool[0].rawScore;
+    let altWeightSum = 0;
+    const altMeanVec = new Array(NEURAL_INPUT_SIZE).fill(0);
+    const nCtx = { rules: this.rules, pendingGarbage };
+    for (const item of altPool) {
+      const w = Math.exp(clamp((item.rawScore - topRaw) / 2.0, -15, 0));
+      altWeightSum += w;
+      const v = encodeNeuralInput(item.features, nCtx);
+      for (let k = 0; k < NEURAL_INPUT_SIZE; k++) {
+        altMeanVec[k] += w * v[k];
+      }
+    }
+    if (altWeightSum > 0) {
+      for (let k = 0; k < NEURAL_INPUT_SIZE; k++) {
+        altMeanVec[k] = Number((altMeanVec[k] / altWeightSum).toFixed(4));
+      }
+    }
+
+    let picked = scored[0];
+
     // Context-dependent human mistake sampling via Softmax over Top-4 candidates
     const mistakeRate = this._computeContextualMistakeRate(type, maxHeight);
     if (scored.length > 1 && this.botRng() < mistakeRate) {
@@ -234,21 +302,19 @@ export class TetrisBotPlayer {
       for (let i = 0; i < pool.length; i++) {
         r -= weights[i];
         if (r <= 0) {
-          return {
-            bestScore: pool[i].rawScore,
-            bestRot: pool[i].rot,
-            bestX: pool[i].x,
-            features: pool[i].features
-          };
+          picked = pool[i];
+          break;
         }
       }
     }
 
     return {
-      bestScore: scored[0].rawScore,
-      bestRot: scored[0].rot,
-      bestX: scored[0].x,
-      features: scored[0].features
+      bestScore: picked.rawScore,
+      bestRot: picked.rot,
+      bestX: picked.x,
+      features: picked.features,
+      xVec: encodeNeuralInput(picked.features, nCtx).map((v) => Number(v.toFixed(4))),
+      altMeanVec
     };
   }
 
@@ -348,6 +414,32 @@ export class TetrisBotPlayer {
     this.targetRot = plan.bestRot;
     this.targetX = plan.bestX;
 
+    if (plan.xVec) {
+      const traceStep = {
+        seq: this.engine.pieceSeq,
+        xVec: plan.xVec,
+        altMeanVec: plan.altMeanVec || null,
+        scoreBefore: this.engine.score,
+        linesBefore: this.engine.lines,
+        garbageSent: 0
+      };
+      this._lastCommittedStep = traceStep;
+      this._trajSeenCount++;
+      if (this.trajectory.length < MAX_DUEL_TRAJECTORY_STEPS) {
+        this.trajectory.push(traceStep);
+      } else {
+        // Always keep the last 6 steps (crucial for learning top-out causes) and reservoir-sample earlier steps
+        const replaceableSpan = MAX_DUEL_TRAJECTORY_STEPS - 6;
+        const rIdx = Math.floor(this.botRng() * this._trajSeenCount);
+        if (rIdx < replaceableSpan) {
+          this.trajectory[rIdx] = traceStep;
+        } else {
+          this.trajectory.splice(replaceableSpan, 1);
+          this.trajectory.push(traceStep);
+        }
+      }
+    }
+
     const maxHeight =
       precomputedMaxHeight !== null
         ? precomputedMaxHeight
@@ -410,6 +502,9 @@ export class TetrisBotPlayer {
     if (tickRes.locked) {
       locked = true;
       garbageSent += tickRes.garbageSent || 0;
+      if (this._lastCommittedStep) {
+        this._lastCommittedStep.garbageSent += tickRes.garbageSent || 0;
+      }
       if (this.engine.gameOver) {
         return { changed: true, locked: true, garbageSent, gameOver: true };
       }
@@ -447,6 +542,9 @@ export class TetrisBotPlayer {
         changed = true;
         locked = true;
         garbageSent += hd.garbageSent || 0;
+        if (this._lastCommittedStep) {
+          this._lastCommittedStep.garbageSent += hd.garbageSent || 0;
+        }
         if (!this.engine.gameOver) {
           this._planForCurrentPiece();
         }
@@ -469,6 +567,9 @@ export class TetrisBotPlayer {
         changed = true;
         locked = true;
         garbageSent += lockRes.garbageSent || 0;
+        if (this._lastCommittedStep) {
+          this._lastCommittedStep.garbageSent += lockRes.garbageSent || 0;
+        }
         if (!this.engine.gameOver) {
           this._planForCurrentPiece();
         }

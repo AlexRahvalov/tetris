@@ -20,6 +20,9 @@ import {
   encodeBoardBinaryRows,
   enumerateLegalPlacements,
   fitWeightsFromMoveSamples,
+  createInitialNeuralModel,
+  evaluateNeuralDelta,
+  trainNeuralOnHumanGame,
   resolveMmrBucket
 } from './index.js';
 
@@ -621,4 +624,176 @@ test('data hygiene filters 0-line throwaways, blunder/ceiling moves, smurf novic
     kbBlended.mistakeRate < 0.22,
     `Expected smooth blend for 3 keyboard games (mistakeRate < 0.22), got ${kbBlended.mistakeRate}`
   );
+});
+
+test('self-learning Residual Value Neural Network learns survival value from human trajectories and RL from bot duels', () => {
+  // 1. Cold-start residual output is near zero so untrained net never disrupts baseline play
+  let model = createInitialNeuralModel(20261231);
+  const cleanTetrisFeat = {
+    single: 0,
+    double: 0,
+    triple: 0,
+    tetris: 1,
+    highClearUrgency: 0,
+    holes: 0,
+    coveredWeight: 0,
+    aggregateHeight: 32,
+    maxHeight: 5,
+    bumpiness: 3,
+    wellBonus: 2.5,
+    wellViolation: 0
+  };
+  const doomedTowerFeat = {
+    single: 0,
+    double: 0,
+    triple: 0,
+    tetris: 0,
+    highClearUrgency: 0,
+    holes: 6,
+    coveredWeight: 16,
+    aggregateHeight: 132,
+    maxHeight: 17,
+    bumpiness: 18,
+    wellBonus: 0,
+    wellViolation: 1.0
+  };
+  assert.ok(Math.abs(evaluateNeuralDelta(model, cleanTetrisFeat, { rules: 'race' })) < 0.35);
+
+  // 2. Train on real human trajectories: clean 9-0 setup surviving 90 more pieces vs buried-hole stack collapsing in 3 pieces
+  const goodBoard = createEmptyBoard();
+  for (let y = 17; y < 20; y++) {
+    for (let x = 0; x < 7; x++) goodBoard[y][x] = 'J';
+  }
+  const goodEnc = encodeBoardBinaryRows(goodBoard);
+
+  const badBoard = createEmptyBoard();
+  for (let y = 6; y < 20; y++) {
+    for (let x = 0; x < 9; x++) {
+      if ((x + y) % 3 !== 0) badBoard[y][x] = 'Z';
+    }
+  }
+  const badEnc = encodeBoardBinaryRows(badBoard);
+
+  for (let ep = 0; ep < 10; ep++) {
+    const goodRes = trainNeuralOnHumanGame(model, {
+      rules: 'race',
+      piecesPlaced: 120,
+      lines: 56,
+      score: 48000,
+      samples: Array.from({ length: 8 }, (_, k) => ({
+        b: goodEnc,
+        p: 'O',
+        r: 0,
+        x: 7,
+        seq: 10 + k * 2,
+        ln: 4 + k,
+        sc: 2000 + k * 500,
+        gb: 0
+      }))
+    });
+    model = goodRes.model;
+
+    const badRes = trainNeuralOnHumanGame(model, {
+      rules: 'race',
+      piecesPlaced: 40,
+      lines: 6,
+      score: 1400,
+      samples: Array.from({ length: 8 }, (_, k) => ({
+        b: badEnc,
+        p: 'O',
+        r: 0,
+        x: 0,
+        seq: 35 + Math.min(4, k),
+        ln: 6,
+        sc: 1350,
+        gb: 0
+      }))
+    });
+    model = badRes.model;
+  }
+
+  const goodVal = evaluateNeuralDelta(model, cleanTetrisFeat, { rules: 'race' });
+  const badVal = evaluateNeuralDelta(model, doomedTowerFeat, { rules: 'race' });
+  assert.ok(
+    goodVal > badVal + 1.5,
+    `Expected Value Net to prefer high-survival setup (${goodVal}) over doomed tower (${badVal})`
+  );
+
+  // 3. Full SQLite repository + live bot duel RL loop
+  const db = new DatabaseSync(':memory:');
+  const repo = createBotRepository(db);
+
+  // Ingest human trajectory through repository -> updates both bucket profile and neural model
+  const ing = repo.ingestTelemetry({
+    userMmr: 1040,
+    payload: {
+      mode: 'solo',
+      rules: 'race',
+      inputMethod: 'touch',
+      piecesPlaced: 95,
+      score: 28000,
+      lines: 42,
+      avgPieceMs: 2100,
+      avgThinkMs: 700,
+      avgActionsPerPiece: 4.0,
+      hardDropRate: 0.85,
+      softDropRate: 0.1,
+      holdRate: 0.1,
+      holesCreatedRate: 0.15,
+      tetrisRate: 0.35,
+      samples: [{ b: goodEnc, p: 'O', r: 0, x: 7, seq: 15, ln: 6, sc: 3200, gb: 0 }]
+    }
+  });
+  assert.equal(ing.ok, true);
+  assert.ok(ing.neuralTrainedSteps > 0);
+
+  // Run an actual bot duel episode for 25 seconds to collect its own decision trajectory
+  const duelProfile = repo.getCalibratedProfile({
+    playerMmr: 1050,
+    difficulty: BOT_DIFFICULTIES.MASTER,
+    inputMethod: 'touch'
+  });
+  const bot = new TetrisBotPlayer({
+    seed: 777,
+    difficulty: BOT_DIFFICULTIES.MASTER,
+    rules: 'attack',
+    profile: duelProfile
+  });
+  for (let t = 0; t < 25_000 && !bot.engine.gameOver; t += 80) {
+    bot.step(80);
+  }
+  const traj = bot.getDuelTrajectorySummary();
+  assert.ok(traj.piecesPlaced >= 10);
+  assert.ok(traj.steps.length >= 8);
+
+  const rlOut = repo.recordBotMatchOutcome({
+    playerMmr: 1050,
+    difficulty: 'master',
+    botWon: true,
+    botScore: bot.engine.score,
+    botLines: bot.engine.lines,
+    humanScore: 4200,
+    rules: 'attack',
+    botTrajectory: traj
+  });
+  assert.ok(rlOut.rlTrainedSteps > 0, 'Expected RL backpropagation steps on bot duel trajectory');
+
+  // Verify tier scaling: Master gets strongest neural influence, Easy stays gently capped <= 0.15
+  const easyCal = repo.getCalibratedProfile({ playerMmr: 1000, difficulty: 'easy' });
+  const matchCal = repo.getCalibratedProfile({ playerMmr: 1050, difficulty: 'match' });
+  const masterCal = repo.getCalibratedProfile({ playerMmr: 1050, difficulty: 'master' });
+  assert.ok(masterCal.neuralScale > matchCal.neuralScale);
+  assert.ok(matchCal.neuralScale > easyCal.neuralScale);
+  assert.ok(easyCal.neuralScale <= 0.15);
+
+  // Verify Admin observatory insights & isolated neural reset
+  const evo = repo.getDetailedEvolution();
+  assert.equal(evo.neural.humanEpisodes, 1);
+  assert.equal(evo.neural.botDuelEpisodes, 1);
+  assert.equal(evo.neural.probes.length, 5);
+
+  repo.resetLearning('neural');
+  const afterNeuralReset = repo.getDetailedEvolution();
+  assert.equal(afterNeuralReset.neural.totalEpisodes, 0);
+  assert.equal(afterNeuralReset.totalGamesLearned, 1, 'Resetting neural net must preserve bucket games');
 });

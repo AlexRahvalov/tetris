@@ -61,6 +61,10 @@ export class PlayerTelemetryTracker {
       pieceType: engine.current.type,
       boardRows: encodeBoardBinaryRows(engine.board),
       holesBefore: holes,
+      pendingGarbage:
+        typeof engine.getPendingGarbageCount === 'function'
+          ? engine.getPendingGarbageCount()
+          : 0,
       spawnAt: nowMs,
       firstInputAt: 0,
       actions: 0,
@@ -142,7 +146,11 @@ export class PlayerTelemetryTracker {
         b: turn.boardRows,
         p: locked.type,
         r: locked.type === 'O' ? 0 : ((Math.floor(Number(locked.rot) || 0) % 4) + 4) % 4,
-        x: Math.floor(Number(locked.x) || 0)
+        x: Math.floor(Number(locked.x) || 0),
+        seq: this.piecesPlaced,
+        sc: engine ? Math.max(0, Math.floor(Number(engine.score) || 0)) : 0,
+        ln: engine ? Math.max(0, Math.floor(Number(engine.lines) || 0)) : 0,
+        gb: turn.pendingGarbage || 0
       };
       this._sampleSeenCount++;
       if (this.samples.length < MAX_TELEMETRY_SAMPLES) {

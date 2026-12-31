@@ -1,4 +1,5 @@
 import { DEFAULT_HEURISTIC_WEIGHTS, WEIGHT_KEYS, sanitizeWeights } from './features.js';
+import { computeNeuralScale, sanitizeNeuralModel } from './neural.js';
 
 export const BOT_DIFFICULTIES = Object.freeze({
   EASY: 'easy',
@@ -100,6 +101,8 @@ export function buildPriorBotProfile(targetMmr, tier, shownMmr = targetMmr) {
     learnedAlpha: 0,
     sampleGames: 0,
     winrateOffsetMmr: 0,
+    neuralScale: 0,
+    neuralModel: null,
     weights: { ...DEFAULT_HEURISTIC_WEIGHTS }
   };
 }
@@ -131,6 +134,13 @@ export function calibrateBotProfile(
   const effectiveMmr = clamp(shownMmr + winrateOffsetMmr, 650, 1800);
   const targetPrior = buildPriorBotProfile(effectiveMmr, tier, shownMmr);
 
+  const rawNeural = learnedContext?.neuralModel || null;
+  const hasNeuralData = Boolean(
+    rawNeural && ((rawNeural.humanEpisodes || 0) + (rawNeural.botDuelEpisodes || 0)) > 0
+  );
+  const neuralModel = hasNeuralData ? sanitizeNeuralModel(rawNeural) : null;
+  const neuralScale = neuralModel ? computeNeuralScale(neuralModel, tier, effectiveMmr) : 0;
+
   const hasLocalOrWarmData =
     learnedContext &&
     ((learnedContext.sampleGames || 0) > 0 || (learnedContext.warmAlpha || 0) > 0);
@@ -139,7 +149,9 @@ export function calibrateBotProfile(
     return {
       ...targetPrior,
       winrateOffsetMmr,
-      warmBorrowed: false
+      warmBorrowed: false,
+      neuralScale,
+      neuralModel
     };
   }
 
@@ -264,6 +276,8 @@ export function calibrateBotProfile(
     warmBorrowed,
     sampleGames,
     winrateOffsetMmr,
+    neuralScale,
+    neuralModel,
     weights: blendedWeights
   };
 }

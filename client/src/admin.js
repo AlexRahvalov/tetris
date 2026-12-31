@@ -526,6 +526,126 @@ export function createAdminPanel({ rootEl, net, onBack, showToast }) {
         ? `${bot.totalHumanWins} : ${bot.totalBotWins}`
         : '0 : 0';
 
+    const neural = bot.neural || null;
+    const neuralLossPts = (neural?.history || [])
+      .filter((h) => Number.isFinite(Number(h.loss)))
+      .map((h) => Number(Number(h.loss).toFixed(3)));
+    const neuralRewPts = (neural?.history || []).map((h) =>
+      Number((Number(h.reward || 0) * 100).toFixed(1))
+    );
+    const neuralProbesHtml =
+      neural?.probes?.length > 0
+        ? `<div class="admin-weights-grid">${neural.probes
+            .map((pr) => {
+              const dv = Number(pr.deltaV) || 0;
+              const isNeg = dv < 0;
+              const barPct = Math.max(4, Math.min(100, (Math.abs(dv) / 8.0) * 100));
+              const sign = dv > 0 ? '+' : '';
+              return `
+                <div class="admin-weight-row">
+                  <div class="admin-weight-head">
+                    <span>${escapeHtml(pr.label)}</span>
+                    <span>${sign}${dv.toFixed(2)} ΔV <span class="admin-metric-prior">(${isNeg ? 'избегает' : dv > 0.05 ? 'поощряет' : 'нейтрально'})</span></span>
+                  </div>
+                  <div class="admin-weight-bars" title="Поправка нейросети в диапазоне [-8..+8]">
+                    <div class="admin-weight-bar-cur ${isNeg ? 'is-penalty' : ''}" style="width: ${barPct.toFixed(1)}%"></div>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}</div>`
+        : '';
+
+    const neuralCardHtml = neural
+      ? `
+        <section class="admin-card">
+          <div class="admin-card-head">
+            <h3 class="admin-card-title"><span class="group-square sq-green"></span>Самообучающаяся нейросеть ценности и RL (${escapeHtml(neural.architecture)})</h3>
+            <button
+              type="button"
+              class="admin-btn is-danger ${ui.armedConfirmKey === 'rbot-neural' ? 'is-armed' : ''}"
+              data-adm-act="reset-bot-neural"
+            >
+              ${ui.armedConfirmKey === 'rbot-neural' ? 'Сбросить веса нейросети?' : 'Сбросить нейросеть'}
+            </button>
+          </div>
+
+          <div class="admin-progress-box">
+            <div class="admin-progress-top">
+              <span>Влияние нейросети на принятие решений (Value + RL)</span>
+              <span>${neural.maturityPct || 0}% (эпизодов: ${neural.totalEpisodes || 0} · градиентов: ${neural.gradientSteps || 0})</span>
+            </div>
+            <div class="admin-progress-track">
+              <div class="admin-progress-fill" style="width: ${neural.maturityPct || 0}%"></div>
+            </div>
+          </div>
+
+          <div class="admin-compare-grid">
+            <div class="admin-metric-box">
+              <span class="admin-metric-name">Траектории игроков</span>
+              <div class="admin-metric-vals">
+                <span>${neural.humanEpisodes || 0}</span>
+              </div>
+              <span class="admin-metric-prior">Оценка выживаемости партий</span>
+            </div>
+            <div class="admin-metric-box">
+              <span class="admin-metric-name">Собственные бои бота (RL)</span>
+              <div class="admin-metric-vals">
+                <span>${neural.botDuelEpisodes || 0}</span>
+              </div>
+              <span class="admin-metric-prior">${
+                neural.avgBotPppEma !== null
+                  ? `КПД бота: ${neural.avgBotPppEma} очк./фиг.`
+                  : 'Обучение на своих победах и завалах'
+              }</span>
+            </div>
+            <div class="admin-metric-box">
+              <span class="admin-metric-name">Ошибка прогноза (Value Loss)</span>
+              <div class="admin-metric-vals">
+                <span>${neural.valueLossEma !== null ? neural.valueLossEma.toFixed(3) : '—'}</span>
+                ${
+                  neural.lossImprovementPct !== null && neural.lossImprovementPct !== 0
+                    ? `<span class="admin-delta ${neural.lossImprovementPct > 0 ? 'is-up' : 'is-down'}">${neural.lossImprovementPct > 0 ? '−' : '+'}${Math.abs(neural.lossImprovementPct)}% ошибки</span>`
+                    : ''
+                }
+              </div>
+              <span class="admin-metric-prior">${
+                neural.initialLossBaseline !== null
+                  ? `Старт ошибки: ${neural.initialLossBaseline.toFixed(3)}`
+                  : 'Ждёт новых партий'
+              }</span>
+            </div>
+            <div class="admin-metric-box">
+              <span class="admin-metric-name">Индекс награды в дуэлях (RL)</span>
+              <div class="admin-metric-vals">
+                <span>${(neural.duelRewardEma || 0) >= 0 ? '+' : ''}${((neural.duelRewardEma || 0) * 100).toFixed(1)}%</span>
+              </div>
+              <span class="admin-metric-prior">Баланс выживания и атак</span>
+            </div>
+          </div>
+
+          ${neuralProbesHtml}
+
+          ${
+            neuralLossPts.length > 0
+              ? `
+                <div class="admin-charts-grid">
+                  <div class="admin-chart-card">
+                    <span class="admin-metric-name">Снижение ошибки прогноза (Loss)</span>
+                    ${renderSparklineSvg(neuralLossPts, { color: 'var(--blue-ink)', minHint: 0 })}
+                  </div>
+                  <div class="admin-chart-card">
+                    <span class="admin-metric-name">Индекс награды эпизодов (%)</span>
+                    ${renderSparklineSvg(neuralRewPts, { color: 'var(--piece-s)', minHint: -100, maxHint: 100, suffix: '%' })}
+                  </div>
+                </div>
+              `
+              : ''
+          }
+        </section>
+      `
+      : '';
+
     return `
       <div class="admin-kpi-grid">
         <div class="admin-kpi-card">
@@ -560,6 +680,8 @@ export function createAdminPanel({ rootEl, net, onBack, showToast }) {
         </div>
         ${duelsByDiffHtml}
       </section>
+
+      ${neuralCardHtml}
 
       <section class="admin-card">
         <div class="admin-card-head">
@@ -879,6 +1001,13 @@ export function createAdminPanel({ rootEl, net, onBack, showToast }) {
         if (!armTwoStepConfirm('reset-all-comp')) return;
         const res = await net.adminResetAllCompetitive();
         showToast?.(`Сезон 1×1 сброшен (игроков: ${res?.resetUsers || 0})`);
+        await refresh(false);
+        return;
+      }
+      if (act === 'reset-bot-neural') {
+        if (!armTwoStepConfirm('rbot-neural')) return;
+        await net.adminResetBotLearning('neural');
+        showToast?.('Нейросеть самообучения сброшена');
         await refresh(false);
         return;
       }
